@@ -14,10 +14,12 @@ import {
   SERVER_WEB_INDEX_RELPATH,
   activateRelease,
   alreadyHandledRequest,
+  autostartHoldPath,
   checkAgentStatus,
   checkServiceEligibility,
   downloadArtifactBundle,
   emitCommitStatus,
+  ensureManagedServicesActive,
   fetchEligibleWorkflowRun,
   generateDropInContent,
   newestSuccessfulRequest,
@@ -67,6 +69,120 @@ test("checkServiceEligibility: inactive or unreachable systemd fails closed", ()
       /not active/,
     );
   }
+});
+
+test("ensureManagedServicesActive: starts the inactive unit and reports it", () => {
+  const calls = [];
+  let daemonActive = false;
+  const runCommand = (cmd, args) => {
+    calls.push(args);
+    if (args[1] === "is-active") {
+      const service = args[3];
+      return {
+        status: service === "paseo.service" && !daemonActive ? 3 : 0,
+        stdout: "",
+        stderr: "",
+      };
+    }
+    if (args[1] === "start") {
+      daemonActive = true;
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    return { status: 0, stdout: "", stderr: "" };
+  };
+
+  const result = ensureManagedServicesActive({
+    systemctlPath: "/usr/bin/systemctl",
+    services: ["paseo.service", "paseo-web-ui.service"],
+    holdFilePath: "/nonexistent/autostart-hold",
+    runCommand,
+  });
+
+  assert.deepEqual(result, { action: "started", started: ["paseo.service"], inactive: [] });
+  const startCalls = calls.filter((args) => args[1] === "start");
+  assert.deepEqual(startCalls, [["--user", "start", "paseo.service"]]);
+});
+
+test("ensureManagedServicesActive: leaves active units untouched", () => {
+  const calls = [];
+  const runCommand = (cmd, args) => {
+    calls.push(args);
+    return { status: 0, stdout: "", stderr: "" };
+  };
+
+  const result = ensureManagedServicesActive({
+    systemctlPath: "/usr/bin/systemctl",
+    services: ["paseo.service", "paseo-web-ui.service"],
+    holdFilePath: "/nonexistent/autostart-hold",
+    runCommand,
+  });
+
+  assert.deepEqual(result, { action: "active", started: [], inactive: [] });
+  assert.equal(
+    calls.some((args) => args[1] === "start"),
+    false,
+  );
+});
+
+test("ensureManagedServicesActive: hold file keeps stopped units down", async () => {
+  await withTempDir("autostart-hold-", (dir) => {
+    const holdFilePath = path.join(dir, "autostart-hold");
+    fs.writeFileSync(holdFilePath, "", "utf8");
+
+    const calls = [];
+    const runCommand = (cmd, args) => {
+      calls.push(args);
+      if (args[1] === "is-active") return { status: 3, stdout: "inactive\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    const result = ensureManagedServicesActive({
+      systemctlPath: "/usr/bin/systemctl",
+      services: ["paseo.service", "paseo-web-ui.service"],
+      holdFilePath,
+      runCommand,
+    });
+
+    assert.deepEqual(result, {
+      action: "held",
+      started: [],
+      inactive: ["paseo.service", "paseo-web-ui.service"],
+    });
+    assert.equal(
+      calls.some((args) => args[1] === "start"),
+      false,
+    );
+
+    // The hold only suppresses starting: running units stay reported as active.
+    fs.rmSync(holdFilePath);
+    const running = ensureManagedServicesActive({
+      systemctlPath: "/usr/bin/systemctl",
+      services: ["paseo.service"],
+      holdFilePath,
+      runCommand: () => ({ status: 0, stdout: "", stderr: "" }),
+    });
+    assert.deepEqual(running, { action: "active", started: [], inactive: [] });
+  });
+});
+
+test("ensureManagedServicesActive: a start that does not converge fails loudly", () => {
+  const runCommand = (cmd, args) => {
+    if (args[1] === "is-active") return { status: 3, stdout: "inactive\n", stderr: "" };
+    if (args[1] === "start")
+      return { status: 1, stdout: "", stderr: "Job for paseo.service failed" };
+    return { status: 0, stdout: "", stderr: "" };
+  };
+
+  assert.throws(
+    () =>
+      ensureManagedServicesActive({
+        systemctlPath: "/usr/bin/systemctl",
+        services: ["paseo.service", "paseo-web-ui.service"],
+        holdFilePath: "/nonexistent/autostart-hold",
+        runCommand,
+      }),
+    /Failed to start inactive systemd service\(s\): paseo\.service, paseo-web-ui\.service \(Job for paseo\.service failed\)/,
+  );
 });
 
 function createMockTarGz(files) {
@@ -1523,6 +1639,91 @@ test("runDaemonUpdate: --check mode is nonmutating and reports eligibility", asy
     assert.equal(fs.existsSync(path.join(config.root, "releases")), false);
     assert.equal(fs.existsSync(path.join(config.root, "current")), false);
     assert.equal(fs.existsSync(path.join(config.systemdUserDir, `${config.service}.d`)), false);
+  });
+});
+
+// 8b. An externally stopped daemon is restarted instead of failing the tick forever
+test("runDaemonUpdate: restarts an externally stopped daemon and gateway, then keeps checking", async () => {
+  await withTempDir("recover-stopped-", async (dir) => {
+    const config = makeMockConfig(dir);
+    const configPath = path.join(dir, "config.json");
+    fs.writeFileSync(configPath, JSON.stringify(config), "utf8");
+
+    const active = new Map([
+      ["paseo.service", false],
+      ["paseo-web-ui.service", false],
+    ]);
+    const started = [];
+
+    const mockRunCommand = (cmd, args) => {
+      if (args[0] === "auth" && args[1] === "status")
+        return { status: 0, stdout: "ok", stderr: "" };
+      if (args[0] === "api" && args[1].startsWith("repos/"))
+        return { status: 0, stdout: "ok", stderr: "" };
+      if (cmd === config.systemctlPath && args[1] === "is-active")
+        return { status: active.get(args[3]) ? 0 : 3, stdout: "", stderr: "" };
+      if (cmd === config.systemctlPath && args[1] === "start") {
+        for (const service of args.slice(2)) {
+          started.push(service);
+          active.set(service, true);
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "ls")
+        return {
+          status: 0,
+          stdout: JSON.stringify([{ shortId: "1", status: "idle" }]),
+          stderr: "",
+        };
+      if (args[0] === "run" && args[1] === "list")
+        return { status: 0, stdout: JSON.stringify([]), stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    const result = await runDaemonUpdate({
+      configPath,
+      runCommand: mockRunCommand,
+      sleep: async () => {},
+    });
+
+    assert.equal(result.status, "waiting");
+    assert.deepEqual(started, ["paseo.service", "paseo-web-ui.service"]);
+    assert.equal(active.get("paseo.service"), true);
+
+    const status = readStatusFile(config.root);
+    assert.equal(status.lastRecovery.action, "started");
+    assert.deepEqual(status.lastRecovery.started, ["paseo.service", "paseo-web-ui.service"]);
+  });
+});
+
+test("runDaemonUpdate: an autostart hold reports held and skips update checks", async () => {
+  await withTempDir("recover-held-", async (dir) => {
+    const config = makeMockConfig(dir);
+    const configPath = path.join(dir, "config.json");
+    fs.writeFileSync(configPath, JSON.stringify(config), "utf8");
+    fs.mkdirSync(config.root, { recursive: true });
+    fs.writeFileSync(autostartHoldPath(config.root), "", "utf8");
+
+    const ghCalls = [];
+    const mockRunCommand = (cmd, args) => {
+      if (cmd === config.ghPath) ghCalls.push(args);
+      if (cmd === config.systemctlPath && args[1] === "is-active")
+        return { status: 3, stdout: "inactive\n", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    const result = await runDaemonUpdate({
+      configPath,
+      runCommand: mockRunCommand,
+      sleep: async () => {},
+    });
+
+    assert.equal(result.status, "held");
+    assert.deepEqual(ghCalls, []);
+    const status = readStatusFile(config.root);
+    assert.equal(status.lastRecovery.action, "held");
+    assert.deepEqual(status.lastRecovery.inactive, ["paseo.service", "paseo-web-ui.service"]);
+    assert.match(status.message, /autostart hold/);
   });
 });
 

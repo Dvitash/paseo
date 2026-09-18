@@ -62,6 +62,7 @@ export function installUpdater({ repository = "Dvitash/paseo", activate = false 
     root,
     paseoHome: path.join(home, ".paseo"),
     service: "paseo.service",
+    webUiService: "paseo-web-ui.service",
     nodePath: process.execPath,
     npmPath: executable("npm"),
     ghPath,

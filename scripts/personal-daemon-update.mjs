@@ -12,6 +12,7 @@ export const CLI_DIST_RELPATH = "node_modules/@getpaseo/cli/dist/index.js";
 export const RELEASE_COMPLETE_FILENAME = ".release-complete.json";
 export const DROPIN_FILENAME = "90-personal-release.conf";
 export const DEFAULT_RESTART_TIMEOUT_MS = 120000;
+export const DEFAULT_WEB_UI_SERVICE = "paseo-web-ui.service";
 
 export function defaultRunCommand(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -31,6 +32,26 @@ export function defaultRunCommand(command, args, options = {}) {
 
 export function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function assertManagedServiceName(name) {
+  if (
+    typeof name !== "string" ||
+    !/^[a-zA-Z0-9_.-]+\.service$/.test(name) ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    path.basename(name) !== name
+  ) {
+    throw new Error(
+      `Invalid service name: must be a safe .service basename without path traversal (${name})`,
+    );
+  }
+  return name;
+}
+
+export function resolveManagedServices(config) {
+  const webUiService = config.webUiService || DEFAULT_WEB_UI_SERVICE;
+  return webUiService === config.service ? [config.service] : [config.service, webUiService];
 }
 
 export function validateConfig(config) {
@@ -72,15 +93,9 @@ export function validateConfig(config) {
     throw new Error(`Invalid installedAt timestamp: ${config.installedAt}`);
   }
 
-  if (
-    !/^[a-zA-Z0-9_.-]+\.service$/.test(config.service) ||
-    config.service.includes("/") ||
-    config.service.includes("\\") ||
-    path.basename(config.service) !== config.service
-  ) {
-    throw new Error(
-      `Invalid service name: must be a safe .service basename without path traversal (${config.service})`,
-    );
+  assertManagedServiceName(config.service);
+  if (config.webUiService !== undefined) {
+    assertManagedServiceName(config.webUiService);
   }
 
   const absPathKeys = [
@@ -139,6 +154,98 @@ export function checkServiceEligibility({
     throw new Error(`Systemd user service is not active: ${service}`);
   }
   return true;
+}
+
+function isServiceActive({ systemctlPath, service, runCommand }) {
+  return runCommand(systemctlPath, ["--user", "is-active", "--quiet", service]).status === 0;
+}
+
+export function autostartHoldPath(root) {
+  return path.join(root, "autostart-hold");
+}
+
+/**
+ * Restart managed units that an external `systemctl --user stop` (or a crash) left inactive.
+ *
+ * Nothing else brings them back: systemd never restarts explicitly stopped units, and the web UI
+ * gateway is only PartOf the daemon, so starting the daemon alone leaves the tailnet endpoint
+ * dead. Creating the autostart hold file is the operator opt-out: the units stay stopped and the
+ * tick reports the hold instead of updating.
+ */
+export function ensureManagedServicesActive({
+  systemctlPath,
+  services,
+  holdFilePath,
+  runCommand = defaultRunCommand,
+}) {
+  const inactive = services.filter(
+    (service) => !isServiceActive({ systemctlPath, service, runCommand }),
+  );
+  if (inactive.length === 0) {
+    return { action: "active", started: [], inactive: [] };
+  }
+
+  if (holdFilePath && fs.existsSync(holdFilePath)) {
+    return { action: "held", started: [], inactive };
+  }
+
+  const start = runCommand(systemctlPath, ["--user", "start", ...inactive]);
+  const failed = inactive.filter(
+    (service) => !isServiceActive({ systemctlPath, service, runCommand }),
+  );
+  if (failed.length > 0) {
+    const detail = (start.stderr || start.stdout || "").trim();
+    throw new Error(
+      `Failed to start inactive systemd service(s): ${failed.join(", ")}${
+        detail ? ` (${detail})` : ""
+      }`,
+    );
+  }
+
+  return { action: "started", started: inactive, inactive: [] };
+}
+
+function recordServiceRecovery(root, recovery) {
+  writeStatusFile(root, {
+    ...readStatusFile(root),
+    message:
+      recovery.action === "started"
+        ? `Restarted inactive systemd service(s): ${recovery.started.join(", ")}`
+        : `Left inactive systemd service(s) stopped for autostart hold: ${recovery.inactive.join(", ")}`,
+    lastRecovery: {
+      at: new Date().toISOString(),
+      action: recovery.action,
+      started: recovery.started,
+      inactive: recovery.inactive,
+    },
+  });
+}
+
+function recoverInactiveServices({ config, runCommand }) {
+  const services = resolveManagedServices(config);
+  let recovery;
+  try {
+    recovery = ensureManagedServicesActive({
+      systemctlPath: config.systemctlPath,
+      services,
+      holdFilePath: autostartHoldPath(config.root),
+      runCommand,
+    });
+  } catch (recoveryError) {
+    writeStatusFile(config.root, {
+      ...readStatusFile(config.root),
+      state: "error",
+      error: recoveryError.message,
+      lastRecovery: { at: new Date().toISOString(), action: "failed", services },
+      updatedAt: new Date().toISOString(),
+    });
+    throw recoveryError;
+  }
+
+  if (recovery.action !== "active") {
+    recordServiceRecovery(config.root, recovery);
+  }
+  return recovery;
 }
 
 export function checkSideChatsDirectory(paseoHome) {
@@ -910,6 +1017,17 @@ export async function runDaemonUpdate({
   checkExecutable(config.ghPath, "ghPath");
   checkExecutable(config.systemctlPath, "systemctlPath");
   checkExecutable(config.currentCli, "currentCli");
+
+  if (!checkOnly) {
+    const recovery = recoverInactiveServices({ config, runCommand });
+    if (recovery.action === "held") {
+      return {
+        status: "held",
+        message: `Autostart hold at ${autostartHoldPath(config.root)}; skipped update checks for inactive service(s): ${recovery.inactive.join(", ")}`,
+      };
+    }
+  }
+
   checkServiceEligibility({
     systemctlPath: config.systemctlPath,
     service: config.service,
