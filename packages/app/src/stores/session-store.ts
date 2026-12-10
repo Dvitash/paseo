@@ -82,6 +82,8 @@ export interface Agent {
   provider: AgentProvider;
   status: AgentLifecycleStatus;
   backgroundWork?: AgentBackgroundWorkSummary;
+  /** Likely next user messages the provider predicted after the last run, most likely first. */
+  composerPredictions?: string[];
   turn: TurnLiveness;
   createdAt: Date;
   updatedAt: Date;

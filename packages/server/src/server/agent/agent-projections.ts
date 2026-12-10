@@ -169,6 +169,9 @@ export function toAgentPayload(
     archivedAt: options?.archivedAt ?? null,
     ...visibilityFlags(agent),
     ...projectSessionMetrics(agent.sessionMetrics),
+    ...(agent.composerPredictions?.length
+      ? { composerPredictions: [...agent.composerPredictions] }
+      : {}),
   };
 
   const usageScopeKey = projectUsageScopeKey(agent);

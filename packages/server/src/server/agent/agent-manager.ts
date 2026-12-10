@@ -738,6 +738,8 @@ interface ManagedAgentBase {
   pendingReplacement: boolean;
   persistence: AgentPersistenceHandle | null;
   lastUserMessageAt: Date | null;
+  /** Likely next user messages the provider predicted after the last run, most likely first. */
+  composerPredictions?: string[] | null;
   activeTurnId: string | null;
   activeTurnStartedAt: Date | null;
   lastUsage?: AgentUsage;
@@ -6975,6 +6977,16 @@ export class AgentManager {
           ? this.backgroundWork.clear(agent.id)
           : this.backgroundWork.apply(agent.id, event.items);
       this.publishBackgroundWork(agent.id, items);
+      return;
+    }
+    if (event.type === "composer_predictions") {
+      if (
+        JSON.stringify(event.choices ?? null) === JSON.stringify(agent.composerPredictions ?? null)
+      ) {
+        return;
+      }
+      agent.composerPredictions = event.choices;
+      this.emitState(agent, { persist: false });
       return;
     }
     // Resolve notice membership before selecting the foreground run's waiters.

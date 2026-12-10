@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vi
 import {
   createOmpIntegrationExtensionFile,
   OMP_BACKGROUND_WORK_STATUS_KEY,
+  OMP_COMPOSER_PREDICTIONS_STATUS_KEY,
   parseOmpBackgroundWorkStatus,
+  parseOmpComposerPredictionsStatus,
   type OmpIntegrationExtensionFile,
 } from "./integration-extension.js";
 
@@ -304,5 +306,217 @@ describe("parseOmpBackgroundWorkStatus", () => {
     ["a job without a label", '{"v":1,"jobs":[{"id":"bg_1","type":"bash"}]}'],
   ])("returns null for %s", (_description, text) => {
     expect(parseOmpBackgroundWorkStatus(text, { canStop: true })).toBeNull();
+  });
+});
+
+interface PredictionModule {
+  parseComposerPredictions: (reply: unknown, max?: number) => string[] | undefined;
+}
+
+interface SideTurnRequest {
+  promptText: string;
+  minimizeEffort?: boolean;
+  purpose?: string;
+  signal?: AbortSignal;
+}
+
+async function loadPredictionParser(): Promise<PredictionModule["parseComposerPredictions"]> {
+  extensionFile = await createOmpIntegrationExtensionFile();
+  // The generated module is what OMP loads, so its own parser is the one under test.
+  const module = (await import(pathToFileURL(extensionFile.path).href)) as PredictionModule;
+  return module.parseComposerPredictions;
+}
+
+function createPredictionSession() {
+  const requests: SideTurnRequest[] = [];
+  const replies: Array<{ resolve: (replyText: string) => void; reject: (error: Error) => void }> =
+    [];
+  const setStatus = vi.fn();
+  const ctx = {
+    ui: { setStatus },
+    runEphemeralTurn: (request: SideTurnRequest) => {
+      requests.push(request);
+      return new Promise<{ replyText: string }>((resolve, reject) => {
+        replies.push({ resolve: (replyText) => resolve({ replyText }), reject });
+      });
+    },
+  };
+  return { ctx, requests, replies, setStatus };
+}
+
+function fireEvent(host: FakeHost, event: { type: string }, ctx: unknown): void {
+  const handler = host.handlers.get(event.type);
+  if (!handler) throw new Error(`No handler registered for ${event.type}`);
+  handler(event, ctx as FakeContext);
+}
+
+const settledRun = {
+  type: "agent_end",
+  messages: [
+    { role: "user", content: "fix the bug" },
+    { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Fixed." }] },
+  ],
+};
+
+function predictionStatuses(setStatus: Mock): Array<string | undefined> {
+  return setStatus.mock.calls
+    .filter((call) => call[0] === OMP_COMPOSER_PREDICTIONS_STATUS_KEY)
+    .map((call) => call[1] as string | undefined);
+}
+
+describe("OMP composer prediction parser", () => {
+  test("strips list markers and wrapping quotes and keeps the most likely first", async () => {
+    const parse = await loadPredictionParser();
+
+    expect(parse('1. "run the tests"\n2) commit it\n- `open a PR`\n• ship')).toEqual([
+      "run the tests",
+      "commit it",
+      "open a PR",
+      "ship",
+    ]);
+  });
+
+  test("keeps at most four alternatives", async () => {
+    const parse = await loadPredictionParser();
+
+    expect(parse("a1\nb2\nc3\nd4\ne5")).toEqual(["a1", "b2", "c3", "d4"]);
+  });
+
+  test("declines the whole prediction when the first line skips", async () => {
+    const parse = await loadPredictionParser();
+
+    expect(parse("NO_PREDICTION\nrun the tests")).toBeUndefined();
+    expect(parse("  \n")).toBeUndefined();
+    expect(parse(undefined)).toBeUndefined();
+  });
+
+  test("drops a preamble line, rambling lines and repeats up to case and punctuation", async () => {
+    const parse = await loadPredictionParser();
+
+    expect(
+      parse(
+        [
+          "Here are some options:",
+          "Run the tests.",
+          "run the tests",
+          "x".repeat(501),
+          "ship it",
+        ].join("\n"),
+      ),
+    ).toEqual(["Run the tests.", "ship it"]);
+  });
+
+  test("never offers a secret placeholder", async () => {
+    const parse = await loadPredictionParser();
+
+    expect(parse("use $$SECRET1234$$ now\nkeep going")).toEqual(["keep going"]);
+  });
+});
+
+describe("OMP composer prediction extension", () => {
+  test("predicts after a settled run and publishes the parsed choices", async () => {
+    const host = await installExtension();
+    const session = createPredictionSession();
+
+    fireEvent(host, settledRun, session.ctx);
+    await vi.waitFor(() => expect(session.requests).toHaveLength(1));
+    session.replies[0].resolve("run the tests\ncommit it");
+
+    await vi.waitFor(() =>
+      expect(predictionStatuses(session.setStatus)).toEqual([
+        JSON.stringify({ v: 1, choices: ["run the tests", "commit it"] }),
+      ]),
+    );
+    expect(session.requests[0]).toEqual(
+      expect.objectContaining({ minimizeEffort: true, purpose: "composer-prediction" }),
+    );
+    expect(session.requests[0].promptText).toContain("NO_PREDICTION");
+  });
+
+  test.each([
+    ["a run that will continue", { ...settledRun, willContinue: true }],
+    ["a failed run", { type: "agent_end", messages: [{ role: "assistant", stopReason: "error" }] }],
+    [
+      "a stopped run",
+      { type: "agent_end", messages: [{ role: "assistant", stopReason: "aborted" }] },
+    ],
+    ["a run without a reply", { type: "agent_end", messages: [{ role: "user" }] }],
+  ])("does not predict after %s", async (_description, event) => {
+    const host = await installExtension();
+    const session = createPredictionSession();
+
+    fireEvent(host, event, session.ctx);
+    await Promise.resolve();
+
+    expect(session.requests).toEqual([]);
+  });
+
+  test("does not predict for a subagent session", async () => {
+    const host = await installExtension();
+    const session = createPredictionSession();
+
+    fireEvent(host, settledRun, { ...session.ctx, agent: { kind: "sub" } });
+    await Promise.resolve();
+
+    expect(session.requests).toEqual([]);
+  });
+
+  test("a new run aborts the side turn in flight and never publishes its reply", async () => {
+    const host = await installExtension();
+    const session = createPredictionSession();
+    fireEvent(host, settledRun, session.ctx);
+    await vi.waitFor(() => expect(session.requests).toHaveLength(1));
+
+    fireEvent(host, { type: "agent_start" }, session.ctx);
+    session.replies[0].resolve("run the tests");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(session.requests[0].signal?.aborted).toBe(true);
+    expect(predictionStatuses(session.setStatus)).toEqual([]);
+  });
+
+  test("a new run clears the shown prediction", async () => {
+    const host = await installExtension();
+    const session = createPredictionSession();
+    fireEvent(host, settledRun, session.ctx);
+    await vi.waitFor(() => expect(session.requests).toHaveLength(1));
+    session.replies[0].resolve("run the tests");
+    await vi.waitFor(() => expect(predictionStatuses(session.setStatus)).toHaveLength(1));
+
+    fireEvent(host, { type: "agent_start" }, session.ctx);
+
+    expect(predictionStatuses(session.setStatus).at(-1)).toBeUndefined();
+    expect(predictionStatuses(session.setStatus)).toHaveLength(2);
+  });
+
+  test("a failed side turn publishes nothing and does not throw", async () => {
+    const host = await installExtension();
+    const session = createPredictionSession();
+
+    expect(() => fireEvent(host, settledRun, session.ctx)).not.toThrow();
+    await vi.waitFor(() => expect(session.requests).toHaveLength(1));
+    session.replies[0].reject(new Error("rate limited"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(predictionStatuses(session.setStatus)).toEqual([]);
+  });
+});
+
+describe("parseOmpComposerPredictionsStatus", () => {
+  test("reads the published choices", () => {
+    expect(
+      parseOmpComposerPredictionsStatus(JSON.stringify({ v: 1, choices: ["run it", "ship it"] })),
+    ).toEqual(["run it", "ship it"]);
+  });
+
+  test.each([
+    ["a cleared status", undefined],
+    ["text that is not JSON", "not json"],
+    ["an unsupported version", '{"v":2,"choices":["run it"]}'],
+    ["no choices", '{"v":1,"choices":[]}'],
+    ["too many choices", '{"v":1,"choices":["a","b","c","d","e"]}'],
+    ["a blank choice", '{"v":1,"choices":["  "]}'],
+  ])("returns null for %s", (_description, text) => {
+    expect(parseOmpComposerPredictionsStatus(text)).toBeNull();
   });
 });

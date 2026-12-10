@@ -96,9 +96,11 @@ import { createOmpInstallation } from "./installation.js";
 import { listOmpImportableSessions, readOmpImportSessionConfig } from "./session-descriptor.js";
 import {
   OMP_BACKGROUND_WORK_STATUS_KEY,
+  OMP_COMPOSER_PREDICTIONS_STATUS_KEY,
   isOmpBackgroundJobKillOutput,
   ompBackgroundJobKillCommand,
   parseOmpBackgroundWorkStatus,
+  parseOmpComposerPredictionsStatus,
 } from "./integration-extension.js";
 import type { OmpRuntime, OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
 import { OmpMcpBridge } from "./mcp-bridge.js";
@@ -794,6 +796,8 @@ export class OmpAgentSession implements AgentSession {
   private readonly backgroundWorkWaiters = new Set<() => void>();
   private backgroundJobKillsInFlight = 0;
   private readonly backgroundJobKillRequestIds = new Set<string>();
+  /** Likely next user messages from the integration extension, most likely first. */
+  private composerPredictions: string[] | null = null;
 
   private readonly usageSessionKey = randomUUID();
 
@@ -981,6 +985,7 @@ export class OmpAgentSession implements AgentSession {
     this.activeTurnHasUserMessage = false;
     this.activePromptRequestId = null;
     this.clearNoTurnBuffers();
+    this.clearComposerPredictions();
     const payload = await convertPromptInput(prompt, { model: this.state.model });
     if (this.closed) throw new Error("OMP session is closed");
     if (this.activeTurnId !== turnId) return { turnId };
@@ -1198,6 +1203,7 @@ export class OmpAgentSession implements AgentSession {
         this.config.modeId = modeId;
         this.runtimeDead = false;
         this.clearBackgroundWork();
+        this.clearComposerPredictions();
         this.attachRuntime(next);
         this.subagentIndex.clear(old);
         await oldHostTools?.close();
@@ -1358,6 +1364,19 @@ export class OmpAgentSession implements AgentSession {
     this.wakeBackgroundWorkWaiters();
   }
 
+  private handleComposerPredictionsStatus(statusText: unknown): void {
+    const choices = parseOmpComposerPredictionsStatus(statusText);
+    if (JSON.stringify(choices) === JSON.stringify(this.composerPredictions)) return;
+    this.composerPredictions = choices;
+    this.emit({ type: "composer_predictions", provider: this.provider, choices });
+  }
+
+  private clearComposerPredictions(): void {
+    if (!this.composerPredictions) return;
+    this.composerPredictions = null;
+    this.emit({ type: "composer_predictions", provider: this.provider, choices: null });
+  }
+
   async interrupt(): Promise<void> {
     const turnId = this.activeTurnId;
     const runtime = this.runtimeSession;
@@ -1418,6 +1437,7 @@ export class OmpAgentSession implements AgentSession {
     this.cancelNoTurnPromptCompletion();
     this.clearPendingExtensionUiRequests();
     this.clearBackgroundWork();
+    this.clearComposerPredictions();
     try {
       await this.runtimeSession.close();
     } finally {
@@ -1825,6 +1845,10 @@ export class OmpAgentSession implements AgentSession {
       this.handleBackgroundWorkStatus(event.statusText);
       return;
     }
+    if (event.method === "setStatus" && event.statusKey === OMP_COMPOSER_PREDICTIONS_STATUS_KEY) {
+      this.handleComposerPredictionsStatus(event.statusText);
+      return;
+    }
     if (event.method === "cancel") {
       if (event.targetId) this.closeExtensionUiRequest(event.targetId);
       return;
@@ -2151,6 +2175,7 @@ export class OmpAgentSession implements AgentSession {
     void this.hostTools?.close();
     this.usagePoller.stopTurn();
     this.clearBackgroundWork();
+    this.clearComposerPredictions();
     if (!this.activeTurnId) {
       this.flushActiveAssistantContent(undefined);
       this.activeAssistantMessageId = null;
@@ -2208,6 +2233,7 @@ export class OmpAgentSession implements AgentSession {
         this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
         this.clearNoTurnBuffers();
+        this.clearComposerPredictions();
         this.emit({
           type: "thread_started",
           provider: this.provider,

@@ -544,6 +544,33 @@ describe("OMP agent client and session", () => {
     expect(omp.backgroundWorkUpdates()).toHaveLength(1);
   });
 
+  test("offers the extension's composer predictions and drops them when the next prompt starts", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    const status = (statusText: string | undefined) =>
+      omp.emit({
+        type: "extension_ui_request",
+        id: `prediction-${statusText ?? "clear"}`,
+        method: "setStatus",
+        statusKey: "paseo:next-prompt",
+        statusText,
+      });
+
+    status(JSON.stringify({ v: 1, choices: ["run the tests", "commit it"] }));
+    status(JSON.stringify({ v: 1, choices: ["run the tests", "commit it"] }));
+    status("not json");
+    status(JSON.stringify({ v: 1, choices: ["ship it"] }));
+    await omp.requireStartTurn("ship it");
+
+    expect(omp.composerPredictionUpdates()).toEqual([
+      ["run the tests", "commit it"],
+      null,
+      ["ship it"],
+      null,
+    ]);
+    expect(omp.timeline()).toEqual([]);
+  });
+
   test("stops an idle OMP background job with the kill command once it leaves the inventory", async () => {
     const omp = new OmpHarness();
     await omp.start({ modeId: "ask" }, createToolCatalog());

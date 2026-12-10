@@ -581,6 +581,12 @@ export class OmpHarness {
     return this.events.flatMap((event) => (event.type === "background_work" ? [event.items] : []));
   }
 
+  composerPredictionUpdates() {
+    return this.events.flatMap((event) =>
+      event.type === "composer_predictions" ? [event.choices] : [],
+    );
+  }
+
   processExit(error: string): void {
     this.omp.latestSession().emit({ type: "process_exit", error });
   }

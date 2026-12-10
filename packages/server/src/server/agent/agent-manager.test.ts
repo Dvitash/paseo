@@ -17201,6 +17201,61 @@ test("folds provider background work and clears it when the agent closes", async
   expect(manager.getAgentBackgroundWorkSummary(snapshot.id)).toBeUndefined();
 });
 
+test("shows provider composer predictions on the agent snapshot until the provider clears them", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-composer-predictions-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let activeSession: TestAgentSession | null = null;
+  class PredictionClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      activeSession = new TestAgentSession(config);
+      return activeSession;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new PredictionClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000203",
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const events: AgentManagerEvent[] = [];
+  manager.subscribe((event) => events.push(event), { agentId: snapshot.id, replayState: false });
+
+  activeSession?.pushEvent({
+    type: "composer_predictions",
+    provider: "codex",
+    choices: ["run the tests", "commit it"],
+  });
+
+  await vi.waitFor(() =>
+    expect(toAgentPayload(manager.getAgent(snapshot.id)!).composerPredictions).toEqual([
+      "run the tests",
+      "commit it",
+    ]),
+  );
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "agent_state",
+      agent: expect.objectContaining({ composerPredictions: ["run the tests", "commit it"] }),
+    }),
+  );
+  expect(
+    events.some(
+      (event) => event.type === "agent_stream" && event.event.type === "composer_predictions",
+    ),
+  ).toBe(false);
+
+  activeSession?.pushEvent({ type: "composer_predictions", provider: "codex", choices: null });
+
+  await vi.waitFor(() =>
+    expect(toAgentPayload(manager.getAgent(snapshot.id)!)).not.toHaveProperty(
+      "composerPredictions",
+    ),
+  );
+});
+
 test("does not deliver an internal agent's background work to global subscribers", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-background-work-internal-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

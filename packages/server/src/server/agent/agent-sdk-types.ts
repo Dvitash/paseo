@@ -532,6 +532,12 @@ export type AgentStreamEvent =
       items: import("./background-work/index.js").AgentBackgroundWorkInput[] | null;
     }
   | {
+      /** Likely next user messages, most likely first; null clears them. Never in the timeline. */
+      type: "composer_predictions";
+      provider: AgentProvider;
+      choices: string[] | null;
+    }
+  | {
       /**
        * Account usage the provider saw while working. The daemon merges it into the cached report
        * of the account the agent runs under; it never reaches the timeline.

@@ -63,6 +63,7 @@ import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
+import { resolvePredictionGhost, type PredictionGhost } from "@/composer/prediction";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
@@ -212,6 +213,8 @@ export interface MessageInputProps {
   onSubmitLoadingPress?: () => void;
   /** Intercept key press events before default handling. Return true to prevent default. */
   onKeyPress?: (event: ComposerKeyPressEvent) => boolean;
+  /** Likely next messages, most likely first, offered as dim text after the caret. */
+  predictions?: readonly string[] | null;
   /** Reports selection updates from user input and programmatic replacements. */
   onSelectionChange?: (selection: { start: number; end: number }) => void;
   onFocusChange?: (focused: boolean) => void;
@@ -728,6 +731,7 @@ interface ComposerTextSurfaceProps {
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
+  predictionGhost: (PredictionGhost & { draft: string }) | null;
 }
 
 /**
@@ -806,7 +810,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         initialValue={props.value}
         placeholderTone="extraMuted"
         onChangeText={handleTextChange}
-        placeholder={props.placeholder}
+        placeholder={props.predictionGhost ? "" : props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
         onFocus={props.onFocus}
         onBlur={props.onBlur}
@@ -821,7 +825,23 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onPasteError={props.onPasteError}
         autoFocus={props.autoFocus}
       />
-      {shouldShowFocusHint ? (
+      {props.predictionGhost ? (
+        <Text
+          accessible={false}
+          pointerEvents="none"
+          style={[textInputStyle, styles.predictionGhost]}
+          testID="composer-prediction-ghost"
+        >
+          <Text style={styles.predictionGhostDraft}>{props.predictionGhost.draft}</Text>
+          {props.predictionGhost.suffix}
+          {props.predictionGhost.more > 0 ? (
+            <Text style={styles.predictionGhostHint}>
+              {`  Tab \u00b7 ${props.predictionGhost.more} more`}
+            </Text>
+          ) : null}
+        </Text>
+      ) : null}
+      {shouldShowFocusHint && !props.predictionGhost ? (
         <Text
           key={focusHintLabel}
           style={[styles.focusHintText, focusHintWidth === undefined && styles.unmeasuredFocusHint]}
@@ -1417,6 +1437,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const [webTextArea, setWebTextArea] = useState<HTMLElement | null>(null);
     const appliedTextReplacementKeyRef = useRef(textReplacement.key);
     const webTextareaRef = useRef<HTMLElement | null>(null);
+    const predictions = props.predictions;
+    const predictionsRef = useRef(predictions);
+    predictionsRef.current = predictions;
+    // Draft and caret as the ghost last saw them; tracked only while predictions are offered.
+    const [predictionInput, setPredictionInput] = useState<ComposerInputSnapshot | null>(null);
+    const trackPredictionInput = useCallback(() => {
+      if (!predictionsRef.current) return;
+      setPredictionInput({ text: valueRef.current, selection: { ...selectionRef.current } });
+    }, []);
+    useEffect(() => {
+      setPredictionInput(
+        predictions ? { text: valueRef.current, selection: { ...selectionRef.current } } : null,
+      );
+    }, [predictions]);
+    const predictionGhost = useMemo(() => {
+      if (!predictionInput || readOnly) return null;
+      const ghost = resolvePredictionGhost(predictions, predictionInput);
+      return ghost ? { ...ghost, draft: predictionInput.text } : null;
+    }, [predictions, predictionInput, readOnly]);
     const updateLiveTextPresence = useCallback((text: string) => {
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
@@ -1509,6 +1548,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
         selectionRef.current = selection ?? { start: nextText.length, end: nextText.length };
+        trackPredictionInput();
         if (nextText === "") {
           textInputRef.current?.reset();
         } else {
@@ -1523,6 +1563,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onSelectionChangeCallback,
         updateComposerHeightForText,
         updateLiveTextPresence,
+        trackPredictionInput,
       ],
     );
 
@@ -1914,9 +1955,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         const start = event.nativeEvent.selection?.start ?? 0;
         const end = event.nativeEvent.selection?.end ?? start;
         selectionRef.current = { start, end };
+        trackPredictionInput();
         onSelectionChangeCallback?.({ start, end });
       },
-      [onSelectionChangeCallback],
+      [onSelectionChangeCallback, trackPredictionInput],
     );
 
     const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
@@ -2024,10 +2066,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       (nextValue: string) => {
         updateComposerHeightForText?.(valueRef.current, nextValue);
         valueRef.current = nextValue;
+        trackPredictionInput();
         updateLiveTextPresence(nextValue);
         onChangeText(nextValue);
       },
-      [onChangeText, updateComposerHeightForText, updateLiveTextPresence],
+      [onChangeText, trackPredictionInput, updateComposerHeightForText, updateLiveTextPresence],
     );
 
     const handleInputFocus = useCallback(() => {
@@ -2229,6 +2272,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             textInputStyle={textInputStyle}
             readOnlyTextStyle={readOnlyTextStyle}
             placeholder={placeholder ?? t("composer.placeholders.fallback")}
+            predictionGhost={predictionGhost}
             accessibilityLabel={t(mode.accessibilityLabelKey)}
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
@@ -2285,6 +2329,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         hasLiveText,
         value,
         focusInputKeys,
+        predictionGhost,
       ],
     );
     const leadingEdge = resolveComposerLeadingEdge({
@@ -2543,6 +2588,17 @@ const styles = StyleSheet.create((theme: Theme) => ({
     opacity: 0.5,
   },
   unmeasuredFocusHint: { opacity: 0 },
+  predictionGhost: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    color: theme.colors.foregroundMuted,
+    opacity: 0.6,
+    overflow: "hidden",
+  },
+  predictionGhostDraft: { color: "transparent" },
+  predictionGhostHint: { fontSize: theme.fontSize.sm },
   textInput: {
     // Preserve the controls when an ancestor constrains an overlong draft.
     flexShrink: 1,

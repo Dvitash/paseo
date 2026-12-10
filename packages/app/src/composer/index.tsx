@@ -147,6 +147,7 @@ import { resolveActiveSendBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
+import { acceptPrediction } from "@/composer/prediction";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import {
   ComposerKeyboardScopeProvider,
@@ -308,6 +309,7 @@ function buildRealtimeVoiceButtonStyle(pressed: boolean, voiceButtonDisabled: bo
 }
 
 const EMPTY_METRICS: AgentMetric[] = [];
+const EMPTY_PREDICTIONS: readonly string[] = [];
 
 const EMPTY_AGENT_STATE = {
   provider: null,
@@ -1230,6 +1232,12 @@ function ComposerContentImpl({
   const { settings: appSettings } = useAppSettings();
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
+  const composerPredictions = useSessionStore(
+    useShallow(
+      (state) =>
+        state.sessions[serverId]?.agents?.get(agentId)?.composerPredictions ?? EMPTY_PREDICTIONS,
+    ),
+  );
   const supportsProviderSwitching = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providerSwitching === true,
   );
@@ -1742,6 +1750,11 @@ function ComposerContentImpl({
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
   const isAgentRunning = hasActiveTurn;
+  // Predictions answer the last run, so they are offered only while the agent waits for the user.
+  const offeredPredictions =
+    !isAgentRunning && agentState.status === "idle" && !readOnly && composerPredictions.length > 0
+      ? composerPredictions
+      : null;
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
   const hasPendingPermission = useSessionStore((state) => {
@@ -2111,10 +2124,16 @@ function ComposerContentImpl({
     [attachments, buildOutgoingAttachments, runComposerClientCommand, sendMessageWithContent],
   );
 
-  // An open autocomplete owns the arrows; otherwise they may recall sent messages.
+  // An open autocomplete owns the arrows; otherwise they may accept a prediction or recall sent messages.
   const handleCommandKeyPress = useCallback(
     (event: ComposerKeyPressEvent) => {
       if (autocompleteRef.current?.onKeyPress(event)) return true;
+      const predicted = acceptPrediction(offeredPredictions, event);
+      if (predicted !== null) {
+        event.preventDefault();
+        replaceUserInput(predicted);
+        return true;
+      }
       const recalledText = recall.handleKeyPress(event, () =>
         selectAgentSentMessages(useSessionStore.getState().sessions[serverId], agentId),
       );
@@ -2123,7 +2142,7 @@ function ComposerContentImpl({
       replaceUserInput(recalledText);
       return true;
     },
-    [agentId, recall, replaceUserInput, serverId],
+    [agentId, offeredPredictions, recall, replaceUserInput, serverId],
   );
 
   const cancelButtonStyle = useCallback(
@@ -2593,6 +2612,7 @@ function ComposerContentImpl({
         onQueue={supportsQueue ? handleQueue : undefined}
         onSubmitLoadingPress={submitLoadingPressHandler}
         onKeyPress={handleCommandKeyPress}
+        predictions={offeredPredictions}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
         onHeightChange={onComposerHeightChange}
