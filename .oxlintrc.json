@@ -708,6 +708,23 @@
       }
     },
     {
+      // Ported verbatim from oh-my-pi's auto-graph; kept in omp's shape so later omp changes port cleanly.
+      "files": [
+        "packages/app/src/components/markdown/table-chart/table-data.ts",
+        "packages/app/src/components/markdown/table-chart/chart-plan.ts",
+        "packages/app/src/components/markdown/table-chart/chart-svg.ts"
+      ],
+      "rules": {
+        "complexity": "off",
+        "max-depth": "off",
+        "no-control-regex": "off",
+        "no-nested-ternary": "off",
+        "no-shadow": "off",
+        "oxc/no-map-spread": "off",
+        "unicorn/no-array-reverse": "off"
+      }
+    },
+    {
       "files": ["**/e2e/**/fixtures.ts"],
       "rules": {
         "no-empty-pattern": "off"
