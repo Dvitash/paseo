@@ -213,6 +213,8 @@ export interface DispatchComposerAgentMessageInput {
   activeTurnBehavior?: ActiveTurnBehavior;
   activeTurnId?: string;
   currentProvider?: AgentProvider | null;
+  /** The agent's continue shortcuts: sent alone, they add no message, so none is shown. */
+  continueShortcuts?: readonly string[];
   currentModel?: string | null;
   stagedProviderSwitch?: StagedProviderSwitch | null;
   onProviderSwitchCommitted?: (agent: AgentSnapshotPayload | undefined) => void | Promise<void>;
@@ -240,6 +242,36 @@ function buildPendingProviderSwitch(
     toModel: input.stagedProviderSwitch.model,
     timestamp,
   });
+}
+
+const NO_CONTINUE_SHORTCUTS: readonly string[] = [];
+// OMP's own defaults, for an OMP agent whose snapshot does not list them (no live session yet).
+const OMP_DEFAULT_CONTINUE_SHORTCUTS: readonly string[] = [".", "c"];
+
+/** Texts that, sent alone with no attachments, continue the agent without a user message. */
+export function resolveContinueShortcuts(
+  agent: { provider: string; continueShortcuts?: readonly string[] } | undefined,
+): readonly string[] {
+  if (agent?.continueShortcuts) return agent.continueShortcuts;
+  return agent?.provider === "omp" ? OMP_DEFAULT_CONTINUE_SHORTCUTS : NO_CONTINUE_SHORTCUTS;
+}
+
+// A continue shortcut adds no message to the conversation, so it gets no pending bubble.
+const NO_PENDING_BUBBLE: MessageSubmissionWriter = {
+  begin: () => undefined,
+  accept: () => undefined,
+  reject: () => "rejected",
+};
+
+function submissionFor(
+  input: DispatchComposerAgentMessageInput,
+  providerSwitch: ProviderSwitchItem | undefined,
+): MessageSubmissionWriter {
+  const continues =
+    !providerSwitch &&
+    input.attachments.length === 0 &&
+    input.continueShortcuts?.includes(input.text.trim()) === true;
+  return continues ? NO_PENDING_BUBBLE : input.submission;
 }
 
 function isQueuedDeliveryResult(result: unknown): boolean {
@@ -271,7 +303,8 @@ export async function dispatchComposerAgentMessage(
       : {}),
   });
   const pendingProviderSwitch = buildPendingProviderSwitch(input, clientMessageId, timestamp);
-  input.submission.begin(
+  const submission = submissionFor(input, pendingProviderSwitch);
+  submission.begin(
     input.agentId,
     userMessage,
     pendingProviderSwitch ? { providerSwitch: pendingProviderSwitch } : undefined,
@@ -291,11 +324,11 @@ export async function dispatchComposerAgentMessage(
         attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
       });
       if (isQueuedDeliveryResult(result)) {
-        input.submission.reject(input.agentId, clientMessageId);
+        submission.reject(input.agentId, clientMessageId);
         input.onProviderSwitchQueued?.();
         return;
       }
-      input.submission.accept(input.agentId, clientMessageId);
+      submission.accept(input.agentId, clientMessageId);
       await input.onProviderSwitchCommitted?.(result.agent);
       return;
     }
@@ -306,12 +339,12 @@ export async function dispatchComposerAgentMessage(
       attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
     });
     if (isQueuedDeliveryResult(result)) {
-      input.submission.reject(input.agentId, clientMessageId);
+      submission.reject(input.agentId, clientMessageId);
       return;
     }
-    input.submission.accept(input.agentId, clientMessageId);
+    submission.accept(input.agentId, clientMessageId);
   } catch (error) {
-    input.submission.reject(input.agentId, clientMessageId);
+    submission.reject(input.agentId, clientMessageId);
     if (error instanceof AgentProviderSwitchError && error.agent) {
       await input.onProviderSwitchCommitted?.(error.agent);
     }

@@ -84,6 +84,8 @@ export interface Agent {
   backgroundWork?: AgentBackgroundWorkSummary;
   /** Likely next user messages the provider predicted after the last run, most likely first. */
   composerPredictions?: string[];
+  /** Texts that, sent alone with no attachments, continue the agent without a user message. */
+  continueShortcuts?: string[];
   turn: TurnLiveness;
   createdAt: Date;
   updatedAt: Date;

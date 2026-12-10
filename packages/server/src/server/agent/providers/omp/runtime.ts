@@ -80,6 +80,8 @@ export interface OmpRuntimeSession {
     message: string,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
   ): Promise<void>;
+  /** Continue the conversation without a user message, as OMP's continue shortcut does. */
+  resume(): Promise<void>;
   handoff(customInstructions?: string): Promise<void>;
   respondToExtensionUiRequest(id: string, response: OmpExtensionUiResponse): void;
   cancelExtensionUiRequest(id: string): void;

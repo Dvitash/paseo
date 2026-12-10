@@ -122,6 +122,12 @@ function projectUsageScopeKey(agent: ManagedAgent): string | undefined {
   return usageSession ? `${usageSession.sessionKey}:${usageSession.model ?? ""}` : undefined;
 }
 
+// An empty list is sent too: it means the shortcut is off, not that the session does not say.
+function projectContinueShortcuts(agent: ManagedAgent): { continueShortcuts?: string[] } {
+  const shortcuts = agent.session?.continueShortcuts;
+  return shortcuts ? { continueShortcuts: [...shortcuts] } : {};
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -172,6 +178,7 @@ export function toAgentPayload(
     ...(agent.composerPredictions?.length
       ? { composerPredictions: [...agent.composerPredictions] }
       : {}),
+    ...projectContinueShortcuts(agent),
   };
 
   const usageScopeKey = projectUsageScopeKey(agent);

@@ -1058,6 +1058,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
   /** Likely next user messages, most likely first, offered as composer ghost text while idle. */
   composerPredictions: z.array(z.string()).optional(),
+  /** Texts that, sent alone with no attachments, continue the agent without a user message. */
+  continueShortcuts: z.array(z.string()).optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),

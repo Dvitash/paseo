@@ -540,6 +540,9 @@ function mapEntryMessage(entry: OmpSessionEntry): OmpAgentMessage | null {
       return null;
     }
     if (message.role === "developer") {
+      // OMP's continue shortcut runs as a synthetic, user-initiated developer prompt; the live
+      // timeline shows nothing for it, so neither does history.
+      if (message.synthetic === true && message.userInitiated === true) return null;
       const content = message.content;
       if (
         Array.isArray(content) &&

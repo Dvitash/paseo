@@ -4575,7 +4575,7 @@ export class AgentManager {
     }
     onAccepted?.();
     this.touchUpdatedAt(agent);
-    if (options?.clientMessageId) {
+    if (options?.clientMessageId && handler.recordsPrompt !== false) {
       await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
         uploadedImages: options.uploadedImages,
       });

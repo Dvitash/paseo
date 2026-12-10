@@ -104,6 +104,7 @@ import { focusWithRetries } from "@/utils/web-focus";
 import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
+  resolveContinueShortcuts,
   enqueueComposerAgentMessage,
   openComposerAttachment,
   pickAndPersistImages,
@@ -1238,6 +1239,9 @@ function ComposerContentImpl({
         state.sessions[serverId]?.agents?.get(agentId)?.composerPredictions ?? EMPTY_PREDICTIONS,
     ),
   );
+  const continueShortcuts = useSessionStore(
+    useShallow((state) => resolveContinueShortcuts(state.sessions[serverId]?.agents?.get(agentId))),
+  );
   const supportsProviderSwitching = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providerSwitching === true,
   );
@@ -1675,7 +1679,8 @@ function ComposerContentImpl({
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
       const sessionState = useSessionStore.getState().sessions[serverId];
-      const liveProvider = sessionState?.agents.get(targetAgentId)?.provider;
+      const targetAgent = sessionState?.agents.get(targetAgentId);
+      const liveProvider = targetAgent?.provider;
       const canSwitch = sessionState?.serverInfo?.features?.providerSwitching === true;
       const pendingSwitch = canSwitch ? getStagedProviderSwitch(serverId, targetAgentId) : null;
       const stagedProviderSwitch =
@@ -1694,7 +1699,8 @@ function ComposerContentImpl({
           }),
           submission: createMessageSubmissionWriter(serverId),
           currentProvider: liveProvider ?? null,
-          currentModel: sessionState?.agents.get(targetAgentId)?.model ?? null,
+          continueShortcuts: resolveContinueShortcuts(targetAgent),
+          currentModel: targetAgent?.model ?? null,
           stagedProviderSwitch,
           onProviderSwitchCommitted: async (agent) => {
             if (agent) {
@@ -1809,7 +1815,12 @@ function ComposerContentImpl({
         attachments: outgoingAttachments,
         hasExternalContent,
         allowEmptySubmit,
-        forceSend: stagedSwitch && isAgentRunning ? false : forceSend,
+        // A continue shortcut never queues: like OMP, it continues the running turn at once.
+        forceSend:
+          (!stagedSwitch &&
+            outgoingAttachments.length === 0 &&
+            continueShortcuts.includes(outgoingMessage.trim())) ||
+          (stagedSwitch && isAgentRunning ? false : forceSend),
         submitBehavior,
         isAgentRunning: isAgentRunning && supportsQueue,
         // Parent-managed submits are still valid submit paths even when the
@@ -1850,6 +1861,7 @@ function ComposerContentImpl({
       beginSubmit,
       clearDraft,
       completeSubmit,
+      continueShortcuts,
       enqueueMessage,
       getDraftRevision,
       hasExternalContent,

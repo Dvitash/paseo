@@ -103,6 +103,91 @@ test("an idle follow-up is submitted as a prompt so OMP can start a turn", async
   ]);
 });
 
+function userMessageTexts(events: AgentStreamEvent[]): string[] {
+  return events.flatMap((event) =>
+    event.type === "timeline" && event.item.type === "user_message" ? [event.item.text] : [],
+  );
+}
+
+function turnOutcomes(events: AgentStreamEvent[]): AgentStreamEvent[] {
+  return events.filter(
+    (event) => event.type === "turn_completed" || event.type === "turn_canceled",
+  );
+}
+
+test("an idle continue shortcut resumes OMP in a turn with no user message", async () => {
+  const runtime = new FakeOmp();
+  runtime.queueSessionSetup((session) => {
+    session.state = { ...session.state, continueShortcuts: [".", "go"] };
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const session = await client.createSession({ provider: "omp", cwd: process.cwd() });
+  onTestFinished(() => session.close());
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  const omp = runtime.latestSession();
+
+  expect(session.continueShortcuts).toEqual([".", "go"]);
+  expect(session.tryHandleOutOfBand?.("c")).toBeNull();
+  const handler = session.tryHandleOutOfBand?.(" go ");
+  expect(handler?.recordsPrompt).toBe(false);
+  await handler!.run({ emit: () => {} });
+  expect(omp.resumeRequests).toBe(1);
+  expect(omp.prompts).toEqual([]);
+
+  omp.emit({ type: "agent_start" });
+  omp.beginTurn();
+  omp.streamAssistantText("continuing");
+  omp.finishTurn({
+    role: "assistant",
+    content: [{ type: "text", text: "continuing" }],
+    responseId: "omp-assistant-1",
+  });
+  await vi.waitFor(() => expect(turnOutcomes(events)).toHaveLength(1));
+  const lifecycle = events.filter((event) => isTurnLifecycle(event.type));
+  expect(lifecycle.map((event) => event.type)).toEqual(["turn_started", "turn_completed"]);
+  expect(userMessageTexts(events)).toEqual([]);
+});
+
+test("a continue shortcut mid-turn continues the same turn instead of settling the stopped run", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const session = await client.createSession({ provider: "omp", cwd: process.cwd() });
+  onTestFinished(() => session.close());
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  const omp = runtime.latestSession();
+
+  const { turnId } = await session.startTurn("work");
+  omp.emit({ type: "agent_start" });
+  omp.beginTurn();
+  omp.acceptPrompt("work");
+  omp.streamAssistantText("partial");
+  // OMP stops the run, then starts its continuation before acknowledging the resume.
+  omp.onResume = () => {
+    omp.emit({ type: "agent_end", messages: [ABORTED_TERMINAL_RESPONSE] });
+    omp.emit({ type: "agent_start" });
+    omp.beginTurn();
+  };
+  const handler = session.tryHandleOutOfBand?.(".");
+  expect(handler?.recordsPrompt).toBe(false);
+  await handler!.run({ emit: () => {} });
+  expect(omp.resumeRequests).toBe(1);
+  expect(omp.steerRequests).toEqual([]);
+
+  omp.streamAssistantText("continued", "omp-assistant-2");
+  omp.finishTurn({
+    role: "assistant",
+    content: [{ type: "text", text: "continued" }],
+    responseId: "omp-assistant-2",
+  });
+  await vi.waitFor(() => expect(turnOutcomes(events)).toHaveLength(1));
+  expect(turnOutcomes(events)).toEqual([
+    expect.objectContaining({ type: "turn_completed", turnId }),
+  ]);
+  expect(userMessageTexts(events)).toEqual(["work"]);
+});
+
 test("OMP ready timeout defaults to 20 seconds and RPC timeout overrides both", () => {
   expect(resolveOmpProviderOptions({}).runtimeOptions).toMatchObject({
     readyTimeoutMs: 20_000,

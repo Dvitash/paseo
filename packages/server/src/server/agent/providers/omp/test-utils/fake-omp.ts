@@ -163,6 +163,10 @@ export class FakeOmpSession implements OmpRuntimeSession {
   readonly handoffRequests: Array<{ customInstructions?: string }> = [];
   readonly steerRequests: Array<{ message: string; imageCount: number }> = [];
   steerError: Error | null = null;
+  resumeRequests = 0;
+  resumeError: Error | null = null;
+  /** Plays what OMP emits before it acknowledges a resume. */
+  onResume: (() => void) | null = null;
   readonly hostToolSetRequests: OmpRpcHostToolDefinition[][] = [];
   readonly hostToolResults: OmpRpcHostToolResult[] = [];
   readonly hostToolUpdates: OmpRpcHostToolUpdate[] = [];
@@ -449,6 +453,12 @@ export class FakeOmpSession implements OmpRuntimeSession {
   ): Promise<void> {
     this.steerRequests.push({ message, imageCount: images?.length ?? 0 });
     if (this.steerError) throw this.steerError;
+  }
+
+  async resume(): Promise<void> {
+    this.resumeRequests += 1;
+    if (this.resumeError) throw this.resumeError;
+    this.onResume?.();
   }
 
   sendHostToolResult(result: OmpRpcHostToolResult): void {

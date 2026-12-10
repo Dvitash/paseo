@@ -183,9 +183,19 @@ export interface OmpNoTurnScheduler {
 const OMP_NO_TURN_SETTLE_MS = 5_000;
 const OMP_PROVIDER_IDLE_DEADLINE_MS = 600_000;
 const OMP_FAST_INACTIVE_MESSAGE = "Fast is enabled but does not apply to this model.";
+const DEFAULT_OMP_CONTINUE_SHORTCUTS: readonly string[] = [".", "c"];
 const OMP_BACKGROUND_JOB_STOP_TIMEOUT_MS = 15_000;
 // OMP before this version consumes `/jobs kill` as a plain `/jobs` listing without cancelling.
 const OMP_BACKGROUND_JOB_KILL_MIN_VERSION = "18.8.8";
+
+/** A continue sent while a turn runs, until OMP has admitted the continuation. */
+interface OmpResumingTurn {
+  turnId: string;
+  /** The run generation when the continue was sent; a new run means the continuation started. */
+  generation: number;
+  /** The end of the run OMP stopped to continue, held back from settling the turn. */
+  heldEnd: OmpAgentMessage[] | null;
+}
 
 interface OmpPromptPayload {
   text: string;
@@ -762,6 +772,9 @@ export class OmpAgentSession implements AgentSession {
   private readonly pendingNoTurnOutputs: Array<{ turnId: string; message: string }> = [];
   private activePromptRequestId: string | null = null;
   private activePromptAgentInvoked: boolean | null = null;
+  /** Counts OMP runs (agent_start), so an idle wait for an earlier run's end can tell it was superseded. */
+  private agentRunGeneration = 0;
+  private resumingTurn: OmpResumingTurn | null = null;
   private activePromptError: string | null = null;
   private readonly pendingPromptResults = new Map<string, OmpPromptResult>();
   private pendingNoTurnCompletionAbort: AbortController | null = null;
@@ -1102,6 +1115,74 @@ export class OmpAgentSession implements AgentSession {
 
   private takeClientMessage(): { clientMessageId: string | null; text: string } | undefined {
     return this.pendingClientMessages.shift();
+  }
+
+  /** OMP's continue shortcuts; OMPs that predate the setting use `.` and `c`. */
+  get continueShortcuts(): readonly string[] {
+    return this.state.continueShortcuts ?? DEFAULT_OMP_CONTINUE_SHORTCUTS;
+  }
+
+  /** An idle continue: a turn of its own that OMP runs with no user message. */
+  private async startResume(): Promise<void> {
+    if (this.activeTurnId) throw new Error("An OMP turn is already active");
+    this.lastProviderActivityAt = Date.now();
+    const turnId = randomUUID();
+    this.activeTurnId = turnId;
+    this.turnMeter.begin(Date.now());
+    this.activeAssistantMessageId = null;
+    this.activeAssistantContent.reset();
+    this.activeTurnTerminalAssistantMessage = null;
+    this.messagesAwaitingAsyncWork = null;
+    this.activeTurnStarted = false;
+    this.activeTurnHasUserMessage = false;
+    this.clearNoTurnBuffers();
+    this.clearComposerPredictions();
+    this.usagePoller.startTurn();
+    this.outOfBandTurnStartAnnounced = true;
+    this.emit({ type: "turn_started", provider: this.provider, turnId });
+    try {
+      if (this.runtimeDead) await this.replaceRuntime(this.currentModeId ?? "full");
+      if (this.closed) throw new Error("OMP session is closed");
+      await this.runtimeSession.resume();
+    } catch (error) {
+      if (this.activeTurnId !== turnId) return;
+      this.usagePoller.stopTurn();
+      this.resetActiveTurn({ terminalizeWork: true });
+      this.emit({
+        type: "turn_failed",
+        provider: this.provider,
+        turnId,
+        error: toDiagnosticErrorMessage(error),
+      });
+    }
+  }
+
+  /**
+   * A continue while running: OMP stops the run and continues it, all within this turn. The
+   * stopped run's end is held back so it does not settle the turn the continuation goes on in.
+   */
+  private async resumeActiveTurn(turnId: string): Promise<void> {
+    const resuming: OmpResumingTurn = {
+      turnId,
+      generation: this.agentRunGeneration,
+      heldEnd: null,
+    };
+    this.resumingTurn = resuming;
+    this.lastProviderActivityAt = Date.now();
+    try {
+      await this.runtimeSession.resume();
+    } finally {
+      if (this.resumingTurn === resuming) this.resumingTurn = null;
+      // No continuation started (OMP refused, or it is still to start): settle on the held end;
+      // a run that starts later supersedes this wait.
+      if (
+        resuming.heldEnd &&
+        this.activeTurnId === turnId &&
+        this.agentRunGeneration === resuming.generation
+      ) {
+        void this.completeTurnAfterProviderIdle(turnId, resuming.heldEnd);
+      }
+    }
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -1499,11 +1580,22 @@ export class OmpAgentSession implements AgentSession {
     return mapOmpRuntimeSlashCommands(commands);
   }
 
-  tryHandleOutOfBand(
-    prompt: AgentPromptInput,
-  ): { run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void> } | null {
+  tryHandleOutOfBand(prompt: AgentPromptInput): {
+    run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
+    recordsPrompt?: boolean;
+  } | null {
     if (typeof prompt !== "string") {
       return null;
+    }
+    if (this.continueShortcuts.includes(prompt.trim())) {
+      this.live = true;
+      return {
+        recordsPrompt: false,
+        run: async () => {
+          if (this.activeTurnId) await this.resumeActiveTurn(this.activeTurnId);
+          else await this.startResume();
+        },
+      };
     }
     const parsed = this.parseSlashCommandInput(prompt);
     if (!parsed) {
@@ -2222,6 +2314,10 @@ export class OmpAgentSession implements AgentSession {
     this.flushActiveAssistantContent(turnId);
     // A state request is processed after OMP's RPC loop becomes promptable,
     // so do not advertise Paseo idle until it reports that transition.
+    if (this.resumingTurn && this.resumingTurn.turnId === turnId) {
+      this.resumingTurn.heldEnd = terminalMessages;
+      return;
+    }
     void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
   }
 
@@ -2231,6 +2327,7 @@ export class OmpAgentSession implements AgentSession {
     switch (event.type) {
       case "agent_start":
         this.messagesAwaitingAsyncWork = null;
+        this.agentRunGeneration += 1;
         this.activeTurnStarted = true;
         this.clearNoTurnBuffers();
         this.clearComposerPredictions();
@@ -2613,7 +2710,13 @@ export class OmpAgentSession implements AgentSession {
     turnId: string | undefined,
     messages: OmpAgentMessage[],
   ): Promise<void> {
-    while (!this.closed && this.activeTurnStarted && this.currentTurnIdForEvent() === turnId) {
+    const generation = this.agentRunGeneration;
+    const current = (): boolean =>
+      !this.closed &&
+      this.activeTurnStarted &&
+      this.currentTurnIdForEvent() === turnId &&
+      this.agentRunGeneration === generation;
+    while (current()) {
       // A question or approval waiting for the user is not a hung provider.
       // Wait for the card to settle instead of counting the wait as silence.
       if (this.pendingExtensionUiRequests.size > 0) {
@@ -2628,7 +2731,7 @@ export class OmpAgentSession implements AgentSession {
       try {
         const state = await this.runtimeSession.getState();
         this.installState(state);
-        if (this.closed || !this.activeTurnStarted || this.currentTurnIdForEvent() !== turnId) {
+        if (!current()) {
           // An interrupt settled this turn while the state check was in flight.
           return;
         }

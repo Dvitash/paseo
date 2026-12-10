@@ -317,6 +317,10 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     await this.request({ type: "steer", message, ...(images?.length ? { images } : {}) });
   }
 
+  async resume(): Promise<void> {
+    await this.request({ type: "resume" });
+  }
+
   async handoff(customInstructions?: string): Promise<void> {
     await this.request({
       type: "handoff",

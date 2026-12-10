@@ -946,7 +946,12 @@ export interface AgentSession {
    */
   tryHandleOutOfBand?(prompt: AgentPromptInput): {
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
+    /** False when the prompt adds no message to the conversation, such as a continue
+     * shortcut; the daemon then records no user message for it. */
+    recordsPrompt?: boolean;
   } | null;
+  /** Texts that, sent alone with no images, continue the conversation without a user message. */
+  readonly continueShortcuts?: readonly string[];
 }
 
 export type FetchCatalogOptions = { providerOptions?: ProviderOptions } & (
