@@ -173,7 +173,8 @@ to other devices. Use `scope: "host"` for data clients should share through the 
 ## Match the app's density
 
 Render with React Native primitives. The SDK exports no sidebar-view rows, sections, lists,
-badges or drag helpers. The existing header/footer item kit is a separate surface.
+badges or drag helpers. The existing header/footer item kit is a separate surface. For an agent's
+status, render [`AgentStatusIcon`](reference.md#render-an-icon) so the row matches the agent's tab.
 
 For a dense row use a minimum height of 28, horizontal padding of 12, a 12-point primary label
 with 16-point line height and an 11-point secondary label. Use these supplied tokens:

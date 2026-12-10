@@ -1424,6 +1424,20 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 
 未知的 Provider 会渲染 Paseo 的标准 Provider 回退图标。
 
+`AgentStatusIcon` 按 Agent 标签页的样子渲染 Agent：Provider 图标加上运行环、待输入提示、需关注圆点或失败圆点。它从引用所在的主机读取 Agent，因此在侧边栏视图中可跨主机使用。它按侧边栏背景绘制；在填充 `colors.surface2` 的选中行上请传入 `selected`。
+
+```tsx
+<AgentStatusIcon agent={agentRef} size={14} selected={active} />
+```
+
+| 属性       | 类型       | 是否必填 | 行为                                                         |
+| ---------- | ---------- | -------- | ------------------------------------------------------------ |
+| `agent`    | `AgentRef` | 是       | 该 Agent，来自 `useAgents()` 或侧边栏视图的 `active.agent`。 |
+| `size`     | `number`   | 否       | 图标的宽度和高度。默认为 14，与标签栏一致。                  |
+| `selected` | `boolean`  | 否       | 在 `colors.surface2` 行上以全亮度绘制图标。默认为 false。    |
+
+早于此 API 的应用没有 `AgentStatusIcon`，该导出为 undefined。
+
 ## 聊天底部栏项 {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` 会在插件所在主机上每个可交互的滚动聊天底部注册一个按 Agent 渲染的组件，并返回一个清理函数。适用于随对话一起滚动、而不是固定悬停在 Composer 上方的实时 Agent 状态、后续提示或操作卡片。
