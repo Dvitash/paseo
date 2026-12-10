@@ -20,8 +20,14 @@ const config = getDefaultConfig(projectRoot);
 if (!config.resolver.assetExts.includes("woff2")) {
   config.resolver.assetExts.push("woff2");
 }
-// The suffix invalidates transform caches written before inline requires.
-config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires`;
+// The suffix invalidates transform caches written before inline requires. The project root keeps
+// each checkout's entries apart in the shared cache (os.tmpdir()/metro-cache). Metro keys a
+// transform by the file's path relative to the project root, but babel-preset-expo inlines
+// EXPO_ROUTER_APP_ROOT relative to the file's real path. When node_modules is a symlink into
+// another checkout, expo-router's _ctx files have the same key in every checkout at the same depth,
+// so one checkout would reuse another's route directory and, if that one was deleted, export an
+// app with no routes ("No routes found").
+config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires:${projectRoot}`;
 
 // Inline requires: a named, default or namespace import becomes a `require` at each use, so a
 // module evaluates when the code that uses it first runs, not when the bundle loads. Cold start
