@@ -32,6 +32,7 @@ import { MarkdownStreamingContext } from "./streaming-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
 
 import { MermaidFence, splitMermaidFences } from "./fence/mermaid";
+import { splitTableCharts, TableChart } from "./table-chart";
 
 export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
@@ -76,6 +77,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Draw a chart under each finished table that reads as numeric (assistant answers). */
+  tableCharts?: boolean;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -182,6 +185,7 @@ const MarkdownPart = memo(function MarkdownPart({
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
+  tableCharts = false,
   commandHints = null,
   imageOccurrence,
   ...imageContext
@@ -257,21 +261,24 @@ const MarkdownPart = memo(function MarkdownPart({
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
   });
   const closeImage = useStableEvent(() => setImage(null));
-  const segments = useMemo(
-    () =>
-      isWeb ? [{ kind: "markdown", id: "0", source: markdown }] : splitMermaidFences(markdown),
-    [markdown],
-  );
+  const segments = useMemo(() => {
+    const blocks = isWeb
+      ? [{ kind: "markdown", id: "0", source: markdown }]
+      : splitMermaidFences(markdown);
+    // A streaming part may still be growing a table: chart only closed blocks, planned once each.
+    return tableCharts && !streaming ? withTableCharts(blocks) : blocks;
+  }, [markdown, streaming, tableCharts]);
   return (
     <MarkdownStreamingContext.Provider value={streaming}>
       <LinkMenu describeLink={describeLink}>
         <MarkdownBlockStack imageSources={imageSources}>
-          {segments.map((segment) =>
-            segment.kind === "mermaid" ? (
-              <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
-            ) : (
+          {segments.map((segment) => {
+            const key = `${segment.kind}:${segment.id}`;
+            if (segment.kind === "mermaid") return <MermaidFence key={key} code={segment.source} />;
+            if (segment.kind === "chart") return <TableChart key={key} svg={segment.source} />;
+            return (
               <MarkdownText
-                key={`${segment.kind}:${segment.id}`}
+                key={key}
                 markdown={segment.source}
                 uniProps={pickMarkdownStyle(compact, muted)}
                 flavor="github"
@@ -287,11 +294,39 @@ const MarkdownPart = memo(function MarkdownPart({
                 onImagePress={pressImage}
                 renderers={isWeb ? WEB_RENDERERS : undefined}
               />
-            ),
-          )}
+            );
+          })}
         </MarkdownBlockStack>
       </LinkMenu>
       {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
     </MarkdownStreamingContext.Provider>
   );
 });
+
+interface MarkdownSegment {
+  kind: string;
+  id: string;
+  source: string;
+}
+
+/** `blocks` with a chart (its SVG as `source`) after each top-level table worth charting. */
+function withTableCharts(blocks: readonly MarkdownSegment[]): MarkdownSegment[] {
+  const out: MarkdownSegment[] = [];
+  for (const block of blocks) {
+    if (block.kind !== "markdown") {
+      out.push(block);
+      continue;
+    }
+    splitTableCharts(block.source).forEach((segment, at) => {
+      // The text before the first chart keeps the block's key, so completing a message
+      // re-renders it in place.
+      const id = at === 0 ? block.id : `${block.id}.${at}`;
+      out.push(
+        segment.kind === "chart"
+          ? { kind: "chart", id, source: segment.svg }
+          : { kind: "markdown", id, source: segment.source },
+      );
+    });
+  }
+  return out;
+}
