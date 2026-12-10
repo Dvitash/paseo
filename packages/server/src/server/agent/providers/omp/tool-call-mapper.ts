@@ -100,21 +100,61 @@ function mapOmpExtendedToolDetail(
 
 function mapOmpWaitDetail(result: OmpToolResult): ToolCallDetail {
   const text = extractTextFromToolResult(result)?.trim();
-  const jobs = resultDetails(result)?.jobs;
-  const firstJob = Array.isArray(jobs) ? jobs.find(isRecord) : undefined;
-  const jobType = firstString(firstJob?.type);
-  const jobStatus = firstString(firstJob?.status);
-  const jobLabel = firstString(firstJob?.label, firstJob?.id);
-  const label =
-    jobType && jobStatus && jobLabel
-      ? `${jobType} ${jobStatus}: ${jobLabel}`
-      : (text?.split("\n", 1)[0] ?? "Waiting for background work");
+  const details = resultDetails(result);
+  const jobs = Array.isArray(details?.jobs) ? details.jobs.filter(isRecord) : [];
+  if (jobs.length > 0) {
+    return mapOmpWaitJobsDetail(jobs, text);
+  }
+  const waited = isRecord(details?.waited) ? details.waited : undefined;
+  const sender = firstString(waited?.from);
+  if (sender) {
+    return {
+      type: "plain_text",
+      label: `Message from ${sender}`,
+      text: firstString(waited?.body) ?? text,
+      icon: "bot",
+    };
+  }
+  if (details?.interrupted === true) {
+    return { type: "plain_text", label: "Interrupted by a message", text };
+  }
+  return {
+    type: "plain_text",
+    label: text?.split("\n", 1)[0] ?? "Waiting for background work",
+    text,
+  };
+}
+
+/** `name · status`, led by the job that settled during the wait; the others are counted. */
+function mapOmpWaitJobsDetail(
+  jobs: Record<string, unknown>[],
+  text: string | undefined,
+): ToolCallDetail {
+  const primary = jobs.find((job) => job.status !== "running") ?? jobs[0];
+  const othersRunning = jobs.filter((job) => job !== primary && job.status === "running").length;
+  const othersSettled = jobs.length - 1 - othersRunning;
+  const rawStatus = firstString(primary.status);
+  const status = rawStatus ? (WAIT_JOB_STATUS_TEXT[rawStatus] ?? rawStatus) : undefined;
+  const label = [
+    firstString(primary.intent, primary.label, primary.id) ?? "Background job",
+    status,
+    othersSettled > 0 ? `${othersSettled} more settled` : undefined,
+    othersRunning > 0 ? `${othersRunning} still running` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return {
     type: "plain_text",
     label,
-    text: firstString(firstJob?.resultText, firstJob?.errorText) ?? text,
+    text: firstString(primary.resultText, primary.errorText) ?? text,
+    icon: primary.type === "task" ? "bot" : "square_terminal",
   };
 }
+
+const WAIT_JOB_STATUS_TEXT: Record<string, string> = {
+  running: "still running",
+  completed: "done",
+};
 
 function mapOmpAskDetail(rawArgs: unknown, result: OmpToolResult): ToolCallDetail {
   const args = isRecord(rawArgs) ? rawArgs : {};

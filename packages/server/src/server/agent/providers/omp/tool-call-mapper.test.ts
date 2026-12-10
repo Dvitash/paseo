@@ -242,7 +242,54 @@ describe("OMP tool call mapper", () => {
           },
         }),
       ),
-    ).toEqual({ type: "plain_text", label: `bash completed: ${command}`, text: "finished" });
+    ).toEqual({
+      type: "plain_text",
+      label: `${command} · done`,
+      text: "finished",
+      icon: "square_terminal",
+    });
+  });
+
+  test("leads a wait row with the job that settled, then counts the rest", () => {
+    const wait = (jobs: unknown[]) =>
+      mapOmpToolDetail(
+        parseToolArgs("wait", {}),
+        parseToolResult({ content: [{ type: "text", text: "snapshot" }], details: { jobs } }),
+      );
+    const job = (id: string, status: string, resultText?: string) => ({
+      id,
+      type: "task",
+      status,
+      label: id,
+      resultText,
+    });
+    expect(wait([job("FixTrendsHeaderAndReady", "running")])).toMatchObject({
+      label: "FixTrendsHeaderAndReady · still running",
+      icon: "bot",
+    });
+    expect(
+      wait([job("MirrorRepo", "running"), job("Seed", "running"), job("Wire", "completed", "ok")]),
+    ).toEqual({
+      type: "plain_text",
+      label: "Wire · done · 2 still running",
+      text: "ok",
+      icon: "bot",
+    });
+  });
+
+  test("names the sender of a message a wait received", () => {
+    const waited = { from: "ArenaAstra", to: "Main", body: "Arena exported" };
+    expect(
+      mapOmpToolDetail(
+        parseToolArgs("wait", {}),
+        parseToolResult({ content: [{ type: "text", text: "Arena" }], details: { waited } }),
+      ),
+    ).toEqual({
+      type: "plain_text",
+      label: "Message from ArenaAstra",
+      text: "Arena exported",
+      icon: "bot",
+    });
   });
 
   test("maps web search and URL reads to search and fetch", () => {
