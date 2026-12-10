@@ -161,6 +161,25 @@ const test = daemonTest.extend<{
 
       await page.addInitScript(
         ({ daemon, preferences, seedNonce: nonce, extraHostsKey, onboardingCompleted }) => {
+          // This fork hides the workspace tab strip by default, and specs drive it: any app
+          // settings a spec or this seed writes keep the strip shown unless they set it.
+          const appSettingsKey = "@paseo:app-settings";
+          const setStorageItem = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (key: string, value: string) {
+            if (key !== appSettingsKey) return setStorageItem.call(this, key, value);
+            let stored: unknown = null;
+            try {
+              stored = JSON.parse(value);
+            } catch {
+              // Malformed seeds stay as written.
+            }
+            const next =
+              stored && typeof stored === "object" && !("workspaceTabBarVisible" in stored)
+                ? JSON.stringify({ ...stored, workspaceTabBarVisible: true })
+                : value;
+            return setStorageItem.call(this, key, next);
+          };
+
           // `addInitScript` runs on every navigation (including reloads). Some tests intentionally
           // override storage and reload; they can opt out of seeding for the *next* navigation by
           // setting this flag before the reload.

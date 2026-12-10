@@ -228,6 +228,26 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.chatOutlineEnabled).toBe(false);
   });
 
+  it("hides the workspace tab bar by default", async () => {
+    const deps = makeDeps();
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.workspaceTabBarVisible).toBe(false);
+  });
+
+  it("loads a visible workspace tab bar preference", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ workspaceTabBarVisible: true }),
+      }),
+    });
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.workspaceTabBarVisible).toBe(true);
+  });
+
   it("uses Enter to send by default", async () => {
     const deps = makeDeps();
 

@@ -37,6 +37,10 @@ export function ChatSection() {
     (chatOutlineEnabled: boolean) => void updateSettings({ chatOutlineEnabled }),
     [updateSettings],
   );
+  const changeWorkspaceTabBar = useCallback(
+    (workspaceTabBarVisible: boolean) => void updateSettings({ workspaceTabBarVisible }),
+    [updateSettings],
+  );
 
   return (
     <View>
@@ -63,6 +67,16 @@ export function ChatSection() {
               onValueChange={changeChatOutline}
             />
           )}
+        </SettingsCard>
+      </SettingsSection>
+      <SettingsSection title={t("settings.appearance.tabBar.sectionTitle")}>
+        <SettingsCard>
+          <SettingsSwitch
+            label={t("settings.appearance.tabBar.title")}
+            hint={t("settings.appearance.tabBar.description")}
+            value={settings.workspaceTabBarVisible}
+            onValueChange={changeWorkspaceTabBar}
+          />
         </SettingsCard>
       </SettingsSection>
     </View>

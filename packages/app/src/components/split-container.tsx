@@ -48,6 +48,7 @@ import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
 import {
   WorkspaceDesktopTabsRow,
   useWorkspaceNewTabKeyboardAction,
+  useWorkspaceTabBarVisible,
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -788,6 +789,7 @@ const SplitPaneView = memo(function SplitPaneView({
     ownsKeyboardShortcuts: isFocused && isWorkspaceFocused,
     createNewTab,
   });
+  const tabBarVisible = useWorkspaceTabBarVisible(Boolean(focusModeEnabled));
   const compactHeader = useMemo(
     () =>
       ownsWorkspaceHeader
@@ -815,46 +817,48 @@ const SplitPaneView = memo(function SplitPaneView({
       >
         <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
           {ownsWorkspaceHeader ? renderMainHeader?.() : null}
-          <WindowChromeRegion corners={focusModeEnabled ? "both" : "none"}>
-            <TitlebarDragSurface style={styles.paneTabsDragSurface}>
-              <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
-                <WorkspaceDesktopTabsRow
-                  paneId={pane.id}
-                  isFocused={isFocused && isWorkspaceFocused}
-                  tabs={desktopTabRowItems}
-                  normalizedServerId={normalizedServerId}
-                  normalizedWorkspaceId={normalizedWorkspaceId}
-                  setHoveredCloseTabKey={setHoveredCloseTabKey}
-                  onNavigateTab={onNavigateTab}
-                  onCloseTab={onCloseTab}
-                  onCopyResumeCommand={onCopyResumeCommand}
-                  onCopyAgentId={onCopyAgentId}
-                  onCopyTerminalId={onCopyTerminalId}
-                  onReloadAgent={onReloadAgent}
-                  onRenameTab={onRenameTab}
-                  onCloseTabsToLeft={handleCloseTabsToLeft}
-                  onCloseTabsToRight={handleCloseTabsToRight}
-                  onCloseOtherTabs={handleCloseOtherTabs}
-                  onCreateNewTab={onCreateNewTab}
-                  onReorderTabs={handleReorderTabs}
-                  ownsKeyboardShortcuts={false}
-                  externalDndContext
-                  activeDragTabId={activeDragTabId}
-                  tabDropPreviewIndex={
-                    tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
-                  }
-                  showPaneSplitActions={!focusModeEnabled}
-                  showPaneMaximizeAction={workspaceHasMultiplePanes && !focusModeEnabled}
-                  paneMaximized={paneId === maximizedPaneId}
-                  onTogglePaneMaximized={handleTogglePaneMaximized}
-                  onSplitRight={handleSplitRight}
-                  onSplitDown={handleSplitDown}
-                  focusModeEnabled={Boolean(focusModeEnabled)}
-                  onExitFocusMode={onExitFocusMode}
-                />
-              </WindowChromeSafeArea>
-            </TitlebarDragSurface>
-          </WindowChromeRegion>
+          {tabBarVisible ? (
+            <WindowChromeRegion corners={focusModeEnabled ? "both" : "none"}>
+              <TitlebarDragSurface style={styles.paneTabsDragSurface}>
+                <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
+                  <WorkspaceDesktopTabsRow
+                    paneId={pane.id}
+                    isFocused={isFocused && isWorkspaceFocused}
+                    tabs={desktopTabRowItems}
+                    normalizedServerId={normalizedServerId}
+                    normalizedWorkspaceId={normalizedWorkspaceId}
+                    setHoveredCloseTabKey={setHoveredCloseTabKey}
+                    onNavigateTab={onNavigateTab}
+                    onCloseTab={onCloseTab}
+                    onCopyResumeCommand={onCopyResumeCommand}
+                    onCopyAgentId={onCopyAgentId}
+                    onCopyTerminalId={onCopyTerminalId}
+                    onReloadAgent={onReloadAgent}
+                    onRenameTab={onRenameTab}
+                    onCloseTabsToLeft={handleCloseTabsToLeft}
+                    onCloseTabsToRight={handleCloseTabsToRight}
+                    onCloseOtherTabs={handleCloseOtherTabs}
+                    onCreateNewTab={onCreateNewTab}
+                    onReorderTabs={handleReorderTabs}
+                    ownsKeyboardShortcuts={false}
+                    externalDndContext
+                    activeDragTabId={activeDragTabId}
+                    tabDropPreviewIndex={
+                      tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
+                    }
+                    showPaneSplitActions={!focusModeEnabled}
+                    showPaneMaximizeAction={workspaceHasMultiplePanes && !focusModeEnabled}
+                    paneMaximized={paneId === maximizedPaneId}
+                    onTogglePaneMaximized={handleTogglePaneMaximized}
+                    onSplitRight={handleSplitRight}
+                    onSplitDown={handleSplitDown}
+                    focusModeEnabled={Boolean(focusModeEnabled)}
+                    onExitFocusMode={onExitFocusMode}
+                  />
+                </WindowChromeSafeArea>
+              </TitlebarDragSurface>
+            </WindowChromeRegion>
+          ) : null}
         </AdaptiveWorkspaceChrome>
 
         <View style={styles.paneContent}>

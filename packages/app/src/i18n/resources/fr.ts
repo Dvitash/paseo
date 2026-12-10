@@ -3191,6 +3191,12 @@ export const fr: TranslationResources = {
         title: "Plan de la discussion",
         description: "Afficher un plan pour naviguer entre les prompts",
       },
+      tabBar: {
+        sectionTitle: "Onglets",
+        title: "Barre d'onglets",
+        description:
+          "Afficher la rangée d'onglets d'agents et de terminaux sous l'en-tête de l'espace de travail",
+      },
       sidebar: {
         view: {
           title: "Vue de la barre latérale",

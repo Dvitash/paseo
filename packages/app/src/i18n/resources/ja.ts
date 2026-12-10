@@ -3150,6 +3150,11 @@ export const ja: TranslationResources = {
         title: "チャットのアウトライン",
         description: "プロンプト間を移動するためのアウトラインを表示します",
       },
+      tabBar: {
+        sectionTitle: "タブ",
+        title: "タブバー",
+        description: "ワークスペースのヘッダーの下にエージェントとターミナルのタブ列を表示します",
+      },
       sidebar: {
         view: {
           title: "サイドバーのビュー",

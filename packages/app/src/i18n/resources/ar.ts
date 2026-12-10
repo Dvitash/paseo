@@ -3158,6 +3158,11 @@ export const ar: TranslationResources = {
         title: "مخطط المحادثة",
         description: "عرض مخطط للتنقل بين المطالبات",
       },
+      tabBar: {
+        sectionTitle: "علامات التبويب",
+        title: "شريط علامات التبويب",
+        description: "إظهار صف علامات تبويب الوكلاء والطرفيات أسفل رأس مساحة العمل",
+      },
       sidebar: {
         view: {
           title: "عرض الشريط الجانبي",
