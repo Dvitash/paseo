@@ -3087,6 +3087,11 @@ export const zhCN: TranslationResources = {
         title: "聊天大纲",
         description: "显示用于在提示词之间跳转的大纲",
       },
+      tabBar: {
+        sectionTitle: "标签页",
+        title: "标签栏",
+        description: "在工作区标题下方显示智能体和终端标签页行",
+      },
       sidebar: {
         view: {
           title: "侧边栏视图",

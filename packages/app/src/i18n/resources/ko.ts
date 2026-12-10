@@ -3201,6 +3201,11 @@ export const ko: TranslationResources = {
         title: "채팅 개요",
         description: "프롬프트 사이를 이동하기 위한 개요 표시",
       },
+      tabBar: {
+        sectionTitle: "탭",
+        title: "탭 바",
+        description: "작업 공간 헤더 아래에 에이전트 및 터미널 탭 행 표시",
+      },
       sidebar: {
         view: {
           title: "사이드바 보기",

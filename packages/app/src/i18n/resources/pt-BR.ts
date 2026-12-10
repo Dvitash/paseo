@@ -3171,6 +3171,12 @@ export const ptBR: TranslationResources = {
         title: "Estrutura do chat",
         description: "Mostrar uma estrutura para navegar entre prompts",
       },
+      tabBar: {
+        sectionTitle: "Abas",
+        title: "Barra de abas",
+        description:
+          "Mostrar a linha de abas de agentes e terminais abaixo do cabeçalho do espaço de trabalho",
+      },
       sidebar: {
         view: {
           title: "Visualização da barra lateral",

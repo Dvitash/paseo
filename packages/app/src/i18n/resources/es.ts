@@ -3189,6 +3189,12 @@ export const es: TranslationResources = {
         title: "Esquema del chat",
         description: "Muestra un esquema para saltar entre instrucciones",
       },
+      tabBar: {
+        sectionTitle: "Pestañas",
+        title: "Barra de pestañas",
+        description:
+          "Muestra la fila de pestañas de agentes y terminales bajo el encabezado del espacio de trabajo",
+      },
       sidebar: {
         view: {
           title: "Vista de la barra lateral",

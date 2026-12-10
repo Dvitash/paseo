@@ -38,6 +38,7 @@ import type {
 } from "@/components/draggable-list.types";
 import { isNative, isWeb } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import { useSettings } from "@/hooks/use-settings";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -1026,6 +1027,15 @@ export function useWorkspaceNewTabKeyboardAction({
 }) {
   const actionScope = useActionScope("paseo/workspace-pane", { active: ownsKeyboardShortcuts });
   useActionHandler("paseo/workspace.tab.menu.open", createNewTab, { scope: actionScope });
+}
+
+/**
+ * Whether the main workspace tab strip renders. Focus mode hides the workspace header, so the
+ * strip stays there: it holds the exit button and the window's drag and traffic-light area.
+ */
+export function useWorkspaceTabBarVisible(focusModeEnabled: boolean): boolean {
+  const tabBarVisible = useSettings((settings) => settings.workspaceTabBarVisible);
+  return tabBarVisible || focusModeEnabled;
 }
 
 export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {

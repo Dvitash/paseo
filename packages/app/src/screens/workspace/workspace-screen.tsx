@@ -142,6 +142,7 @@ import {
 import {
   WorkspaceDesktopTabsRow,
   useWorkspaceNewTabKeyboardAction,
+  useWorkspaceTabBarVisible,
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
@@ -3228,6 +3229,7 @@ function WorkspaceScreenContent({
     ownsKeyboardShortcuts: ownsFallbackKeyboardShortcuts,
     createNewTab: createFallbackTab,
   });
+  const desktopTabBarVisible = useWorkspaceTabBarVisible(desktopFocusModeEnabled);
   const compactHeaderLayout = resolveCompactHeaderLayout({
     header: compactWorkspaceHeader,
     activeTab: activeTabDescriptor,
@@ -3259,7 +3261,7 @@ function WorkspaceScreenContent({
           {fullWorkspaceActions}
           {renderWorkspaceScreenHeader()}
 
-          {shouldRenderDesktopPaneFallback ? (
+          {shouldRenderDesktopPaneFallback && desktopTabBarVisible ? (
             <NewTabLauncherProvider value={newTabLauncher}>
               <WorkspaceDesktopTabsRow
                 paneId={focusedPaneIdOrUndefined}

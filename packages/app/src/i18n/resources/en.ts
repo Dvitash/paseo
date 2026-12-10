@@ -3276,6 +3276,11 @@ export const en = {
         title: "Chat outline",
         description: "Show an outline for jumping between prompts",
       },
+      tabBar: {
+        sectionTitle: "Tabs",
+        title: "Tab bar",
+        description: "Show the row of agent and terminal tabs under the workspace header",
+      },
       sidebar: {
         view: {
           title: "Sidebar view",
