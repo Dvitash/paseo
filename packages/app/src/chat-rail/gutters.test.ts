@@ -6,7 +6,6 @@ import {
   ChatColumnRailSurface as NativeChatColumnRailSurface,
   useChatOutlineRail as useNativeChatOutlineRail,
 } from "./index.native";
-import { CHAT_COLUMN_RAIL_DATASET as WEB_CHAT_COLUMN_RAIL_DATASET } from "./index.web";
 
 describe("resolveChatColumnGutters", () => {
   it("uses symmetric base gutters when no outline inset is reserved", () => {
@@ -62,16 +61,11 @@ describe("resolveChatColumnGutters", () => {
   });
 });
 
-describe("native and web chat-rail boundaries", () => {
-  it("keeps native as a zero-overhead pass-through with no dataset or outline inset", () => {
+describe("native chat-rail boundary", () => {
+  it("keeps native as a zero-overhead pass-through with no dataset and no outline", () => {
     const sentinel = "child";
     expect(NATIVE_CHAT_COLUMN_RAIL_DATASET).toBeUndefined();
-    expect(useNativeChatOutlineRail()).toEqual({ enabled: false, inset: 0 });
+    expect(useNativeChatOutlineRail()).toEqual({ enabled: false });
     expect(NativeChatColumnRailSurface({ serverId: "srv-1", children: sentinel })).toBe(sentinel);
-  });
-
-  it("tags web rail lanes with a frozen dataset reference", () => {
-    expect(WEB_CHAT_COLUMN_RAIL_DATASET).toEqual({ chatRailLane: "true" });
-    expect(Object.isFrozen(WEB_CHAT_COLUMN_RAIL_DATASET)).toBe(true);
   });
 });

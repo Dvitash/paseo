@@ -6,16 +6,11 @@ export interface ChatColumnRailSurfaceProps {
 }
 
 export interface ChatOutlineRailState {
-  /** Whether the chat outline feature is enabled for this pane (independent of pane width). */
+  /** Whether the chat outline feature is enabled for this pane. */
   readonly enabled: boolean;
-  /** Left gutter inset currently reserved for the outline rail (`0` or `44` on web). */
-  readonly inset: number;
 }
 
-const DISABLED_CHAT_OUTLINE_RAIL: ChatOutlineRailState = Object.freeze({
-  enabled: false,
-  inset: 0,
-});
+const DISABLED_CHAT_OUTLINE_RAIL: ChatOutlineRailState = Object.freeze({ enabled: false });
 
 /**
  * Marker for chat surfaces (composer, track bar, callouts) that share the pane's

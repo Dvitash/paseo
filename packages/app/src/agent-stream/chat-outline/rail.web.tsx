@@ -2,17 +2,19 @@ import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore }
 import { Pressable, Text, View, type PointerEvent as RNPointerEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { CHAT_OUTLINE_RAIL_LEFT, CHAT_OUTLINE_RAIL_WIDTH } from "./geometry";
+import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { createChatOutlineHoverIntent } from "./hover-intent";
 import type { ChatOutlineMark } from "./model";
 import type { ChatOutlineRailProps } from "./rail";
 
-// A scrollbar-style map of the conversation: every mark sits where its row sits in the
-// timeline. Blue lines are your prompts, gray lines the agent's replies. Hover tracking lives
-// on the rail and the slots, never on the Pressable inside them. See docs/hover.md.
-const RAIL_WIDTH = CHAT_OUTLINE_RAIL_WIDTH;
-const RAIL_LEFT = CHAT_OUTLINE_RAIL_LEFT;
-const RAIL_INSET = 12;
+// A scrollbar-style map of the conversation, drawn over the chat's overlay scrollbar: every
+// mark sits where its row sits in the timeline. Blue lines are your prompts, gray lines the
+// agent's replies. The rail lets presses between marks through to the scrollbar. Hover
+// tracking lives on the rail and the slots, never on the Pressable inside them. See
+// docs/hover.md.
+const RAIL_WIDTH = 28;
+const RAIL_INSET = 4;
+const LINE_RIGHT = (WEB_SCROLLBAR_SIZE_PX - 4) / 2;
 const SLOT_HEIGHT = 8;
 const LINE_HEIGHT = 2;
 const PROMPT_WIDTH = 14;
@@ -175,26 +177,29 @@ const ChatOutlineMarkSlot = memo(function ChatOutlineMarkSlot({
 const styles = StyleSheet.create((theme) => ({
   rail: {
     position: "absolute",
-    left: RAIL_LEFT,
+    right: 0,
     top: RAIL_INSET,
     bottom: RAIL_INSET,
     width: RAIL_WIDTH,
-    zIndex: 2,
+    // Above the overlay scrollbar (zIndex 10), so marks win where they sit on its track.
+    zIndex: 11,
+    pointerEvents: "box-none",
   },
   // Each slot is centred on its mark's position, so the hit target sits on the line.
   slot: {
     position: "absolute",
-    left: 0,
+    right: 0,
     width: RAIL_WIDTH,
     height: SLOT_HEIGHT,
     marginTop: -SLOT_HEIGHT / 2,
   },
+  // Lines end at the scrollbar thumb's right edge and grow leftward.
   target: {
     width: "100%",
     height: "100%",
-    alignItems: "flex-start",
+    alignItems: "flex-end",
     justifyContent: "center",
-    paddingLeft: theme.spacing[1],
+    paddingRight: LINE_RIGHT,
   },
   line: {
     height: LINE_HEIGHT,
@@ -223,7 +228,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   preview: {
     position: "absolute",
-    left: RAIL_WIDTH + PREVIEW_GAP,
+    right: RAIL_WIDTH + PREVIEW_GAP,
     top: "50%",
     marginTop: -PREVIEW_HEIGHT / 2,
     width: PREVIEW_WIDTH,
