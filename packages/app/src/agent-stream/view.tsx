@@ -1271,9 +1271,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             </MessageOuterSpacingProvider>
             {outlineInset > 0 && chatOutline.prompts.length >= 2 ? (
               <ChatOutlineRail
-                prompts={chatOutline.prompts}
+                marks={chatOutline.marks}
+                promptCount={chatOutline.prompts.length}
                 activePrompt={chatOutline.activePrompt}
                 onJumpToPrompt={chatOutline.jumpToPrompt}
+                onJumpToMessage={chatOutline.jumpToMessage}
               />
             ) : null}
             <ScrollToBottomButton

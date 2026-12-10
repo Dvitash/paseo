@@ -1,9 +1,11 @@
-import type { ActivePromptSource, ChatOutlinePrompt } from "./model";
+import type { ActivePromptSource, ChatOutlineMark } from "./model";
 
 export interface ChatOutlineRailProps {
-  prompts: ChatOutlinePrompt[];
+  marks: ChatOutlineMark[];
+  promptCount: number;
   activePrompt: ActivePromptSource;
   onJumpToPrompt: (seq: number) => void;
+  onJumpToMessage: (messageId: string) => void;
 }
 
 // The outline is a wide-layout pointer affordance. Native navigates the transcript by

@@ -6,23 +6,54 @@ export function shouldAcceptPromptIndexEpoch(timelineEpoch: string, indexEpoch: 
   return timelineEpoch === indexEpoch;
 }
 
-/**
- * Slots further than this from the pointer keep their resting size, so a long rail
- * magnifies a local band instead of swelling the whole column.
- */
-export const OUTLINE_MAGNIFY_RADIUS = 3;
+export interface ChatOutlineReply {
+  seq: number;
+  messageId: string;
+}
+
+export type ChatOutlineMark =
+  | { kind: "prompt"; seq: number; offset: number; index: number; preview: string }
+  | { kind: "reply"; seq: number; offset: number; messageId: string };
 
 /**
- * Dock-style falloff: 1 under the pointer, easing to 0 at the radius. The raised cosine
- * has no corner at either end, so sweeping the rail reads as one bulge travelling with
- * the pointer rather than a band switching on and off.
+ * Places every mark on the rail by its timeline position, 0 at the first row and 1 at the
+ * newest, the way a scrollbar places its thumb. Prompts come from the complete daemon index;
+ * replies only from loaded history, one per turn (its first assistant message).
  */
-export function promptTickMagnification(slotDistance: number): number {
-  const distance = Math.abs(slotDistance);
-  if (!Number.isFinite(distance) || distance >= OUTLINE_MAGNIFY_RADIUS) {
-    return 0;
+export function layoutChatOutlineMarks(
+  prompts: readonly ChatOutlinePrompt[],
+  replies: readonly ChatOutlineReply[],
+  latestSeq: number,
+): ChatOutlineMark[] {
+  if (prompts.length === 0) return [];
+  const first = Math.min(prompts[0].seq, replies[0]?.seq ?? Number.POSITIVE_INFINITY);
+  const last = Math.max(latestSeq, prompts[prompts.length - 1].seq);
+  const span = last - first;
+  const offsetOf = (seq: number) => (span <= 0 ? 0 : (seq - first) / span);
+  const marks: ChatOutlineMark[] = [];
+  let replyIndex = 0;
+  for (let index = 0; index < prompts.length; index += 1) {
+    const prompt = prompts[index];
+    const nextPromptSeq = prompts[index + 1]?.seq ?? Number.POSITIVE_INFINITY;
+    marks.push({
+      kind: "prompt",
+      seq: prompt.seq,
+      offset: offsetOf(prompt.seq),
+      index,
+      preview: prompt.preview,
+    });
+    while (replyIndex < replies.length && replies[replyIndex].seq <= prompt.seq) replyIndex += 1;
+    const reply = replies[replyIndex];
+    if (reply && reply.seq < nextPromptSeq) {
+      marks.push({
+        kind: "reply",
+        seq: reply.seq,
+        offset: offsetOf(reply.seq),
+        messageId: reply.messageId,
+      });
+    }
   }
-  return (1 + Math.cos((Math.PI * distance) / OUTLINE_MAGNIFY_RADIUS)) / 2;
+  return marks;
 }
 
 /**

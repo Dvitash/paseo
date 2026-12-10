@@ -8,10 +8,13 @@ import type { StreamItem } from "@/types/stream";
 import type { StreamViewportHandle } from "../strategy";
 import {
   createActivePromptPublisher,
+  layoutChatOutlineMarks,
   resolveActivePromptSeq,
   shouldAcceptPromptIndexEpoch,
   type ActivePromptSource,
+  type ChatOutlineMark,
   type ChatOutlinePrompt,
+  type ChatOutlineReply,
 } from "./model";
 
 const NO_PROMPTS: ChatOutlinePrompt[] = [];
@@ -40,8 +43,10 @@ export interface UseChatOutlineInput {
 
 export interface ChatOutline {
   prompts: ChatOutlinePrompt[];
+  marks: ChatOutlineMark[];
   activePrompt: ActivePromptSource;
   jumpToPrompt: (seq: number) => void;
+  jumpToMessage: (messageId: string) => void;
   reportReadingPosition: (seq: number | null) => void;
 }
 
@@ -53,6 +58,23 @@ function latestPromptSeqIn(items: StreamItem[], timelineEpoch: string | null): n
     }
   }
   return latest;
+}
+
+/** Loaded assistant messages of this timeline, oldest first, and the newest loaded seq. */
+function collectReplies(
+  items: StreamItem[],
+  timelineEpoch: string | null,
+): { replies: ChatOutlineReply[]; latestSeq: number } {
+  const replies: ChatOutlineReply[] = [];
+  let latestSeq = -1;
+  for (const item of items) {
+    const cursor = item.timelineCursor;
+    if (!cursor || cursor.epoch !== timelineEpoch) continue;
+    latestSeq = Math.max(latestSeq, cursor.seq);
+    if (item.kind === "assistant_message") replies.push({ seq: cursor.seq, messageId: item.id });
+  }
+  replies.sort((left, right) => left.seq - right.seq);
+  return { replies, latestSeq };
 }
 
 function findLoadedItem(
@@ -221,5 +243,27 @@ export function useChatOutline({
       });
   });
 
-  return { prompts, activePrompt, jumpToPrompt, reportReadingPosition };
+  // Streamed deltas only change the head, so the tail's replies are collected once per page.
+  const tailReplies = useMemo(
+    () => collectReplies(loadedTail, timelineEpoch),
+    [loadedTail, timelineEpoch],
+  );
+  const marks = useMemo(() => {
+    if (prompts.length === 0) return [];
+    const headReplies = collectReplies(loadedHead, timelineEpoch);
+    return layoutChatOutlineMarks(
+      prompts,
+      headReplies.replies.length === 0
+        ? tailReplies.replies
+        : [...tailReplies.replies, ...headReplies.replies],
+      Math.max(tailReplies.latestSeq, headReplies.latestSeq),
+    );
+  }, [loadedHead, prompts, tailReplies, timelineEpoch]);
+
+  const jumpToMessage = useStableEvent((messageId: string) => {
+    if (revealLoadedMessage?.(messageId)) return;
+    viewportRef.current?.scrollToMessage?.(messageId);
+  });
+
+  return { prompts, marks, activePrompt, jumpToPrompt, jumpToMessage, reportReadingPosition };
 }

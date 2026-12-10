@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   createActivePromptPublisher,
+  layoutChatOutlineMarks,
   shouldAcceptPromptIndexEpoch,
-  promptTickMagnification,
   resolveActivePromptSeq,
-  OUTLINE_MAGNIFY_RADIUS,
   type ChatOutlinePrompt,
 } from "./model";
 
@@ -19,19 +18,28 @@ function prompt(seq: number): ChatOutlinePrompt {
   return { seq, timestamp: new Date(seq).toISOString(), preview: `prompt ${seq}` };
 }
 
-describe("promptTickMagnification", () => {
-  it("peaks under the pointer and decays to nothing at the radius", () => {
-    expect(promptTickMagnification(0)).toBe(1);
-    expect(promptTickMagnification(OUTLINE_MAGNIFY_RADIUS)).toBe(0);
-    expect(promptTickMagnification(OUTLINE_MAGNIFY_RADIUS + 10)).toBe(0);
+describe("layoutChatOutlineMarks", () => {
+  it("places prompts and the first reply of each turn by timeline position", () => {
+    const marks = layoutChatOutlineMarks(
+      [prompt(0), prompt(10)],
+      [
+        { seq: 2, messageId: "a" },
+        { seq: 5, messageId: "b" },
+        { seq: 12, messageId: "c" },
+      ],
+      20,
+    );
+    expect(marks.map((mark) => [mark.kind, mark.seq, mark.offset])).toEqual([
+      ["prompt", 0, 0],
+      ["reply", 2, 0.1],
+      ["prompt", 10, 0.5],
+      ["reply", 12, 0.6],
+    ]);
   });
 
-  it("falls off monotonically and symmetrically around the pointer", () => {
-    const above = [0, 1, 2, 3].map((distance) => promptTickMagnification(distance));
-    const below = [0, -1, -2, -3].map((distance) => promptTickMagnification(distance));
-
-    expect(above).toEqual(below);
-    expect(above).toEqual([...above].sort((left, right) => right - left));
+  it("skips replies of turns outside the loaded history", () => {
+    const marks = layoutChatOutlineMarks([prompt(4), prompt(8)], [{ seq: 9, messageId: "x" }], 9);
+    expect(marks.filter((mark) => mark.kind === "reply").map((mark) => mark.seq)).toEqual([9]);
   });
 });
 
