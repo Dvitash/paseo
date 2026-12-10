@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { WEB_SCROLLBAR_RESTING_OPACITY, WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
+import {
+  OVERLAY_SCROLLBAR_EDGE_INSET_PX,
+  OVERLAY_SCROLLBAR_THUMB_PX,
+  WEB_SCROLLBAR_RESTING_OPACITY,
+} from "@/styles/web-scrollbar";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { computeOverlayScrollbarGeometry, scrollOffsetFromThumbDrag } from "./geometry";
 
-const THUMB_WIDTH = WEB_SCROLLBAR_SIZE_PX - 4;
-const GRAB_WIDTH = 12;
+// The thumb sits inset from the edge, centred in a grab region that is as wide as the overlay.
+const OVERLAY_WIDTH = OVERLAY_SCROLLBAR_THUMB_PX + OVERLAY_SCROLLBAR_EDGE_INSET_PX * 2;
 
 export interface OverlayScrollbarMetrics {
   offset: number;
@@ -129,21 +133,21 @@ const styles = StyleSheet.create((theme) => ({
     top: 0,
     right: 0,
     bottom: 0,
-    width: WEB_SCROLLBAR_SIZE_PX,
+    width: OVERLAY_WIDTH,
     zIndex: 10,
   },
   thumbRegion: {
     position: "absolute",
     top: 0,
-    right: -(GRAB_WIDTH - WEB_SCROLLBAR_SIZE_PX) / 2,
-    width: GRAB_WIDTH,
+    right: 0,
+    width: OVERLAY_WIDTH,
     alignItems: "center",
     justifyContent: "center",
     touchAction: "none",
     userSelect: "none",
   },
   thumb: {
-    width: THUMB_WIDTH,
+    width: OVERLAY_SCROLLBAR_THUMB_PX,
     height: "100%",
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.foregroundExtraMuted,

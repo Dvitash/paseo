@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore }
 import { Pressable, Text, View, type PointerEvent as RNPointerEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
+import { OVERLAY_SCROLLBAR_EDGE_INSET_PX } from "@/styles/web-scrollbar";
 import { createChatOutlineHoverIntent } from "./hover-intent";
 import type { ChatOutlineMark } from "./model";
 import type { ChatOutlineRailProps } from "./rail";
@@ -14,7 +14,7 @@ import type { ChatOutlineRailProps } from "./rail";
 // docs/hover.md.
 const RAIL_WIDTH = 28;
 const RAIL_INSET = 4;
-const LINE_RIGHT = (WEB_SCROLLBAR_SIZE_PX - 4) / 2;
+const LINE_RIGHT = OVERLAY_SCROLLBAR_EDGE_INSET_PX;
 const SLOT_HEIGHT = 8;
 const LINE_HEIGHT = 2;
 const PROMPT_WIDTH = 14;
