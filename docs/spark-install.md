@@ -51,6 +51,13 @@ ExecStart=/home/dvitash/.local/opt/paseo-own/bin/paseo daemon run --home /home/d
 Then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`. To go back to
 upstream, delete the file and run the same commands.
 
+## Build from a separate checkout
+
+To build a commit while the main checkout holds someone's uncommitted work, use a git worktree
+and let the script run its own `npm ci` there (no `--skip-ci`). Never symlink `node_modules` from
+another checkout: Expo Router then finds no route files and the exported web UI and desktop app
+fail with "No routes found".
+
 ## Try a build without touching the live daemon
 
 ```bash
