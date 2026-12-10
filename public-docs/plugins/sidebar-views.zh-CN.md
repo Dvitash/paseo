@@ -126,7 +126,7 @@ await paseo.terminals.ref(terminalRef).kill();
 
 ## 匹配应用的信息密度 {#match-the-apps-density}
 
-使用 React Native 原语绘制界面。SDK 不导出侧边栏视图的行、分区、列表、徽标或拖拽辅助组件。现有页眉和页脚组件包属于独立界面。
+使用 React Native 原语绘制界面。SDK 不导出侧边栏视图的行、分区、列表、徽标或拖拽辅助组件。现有页眉和页脚组件包属于独立界面。要显示 Agent 状态，请渲染 [`AgentStatusIcon`](reference.md#render-an-icon)，让该行与 Agent 标签页一致。
 
 紧凑行的最小高度为 28，水平内边距为 12；主标签字号为 12、行高为 16，次标签字号为 11。使用以下主题令牌：
 

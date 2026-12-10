@@ -20,6 +20,7 @@ import type {
 } from "react-native";
 import type { PluginIconProps } from "../icons.js";
 import type { PluginIcon, PluginProviderIconProps } from "./contracts.js";
+import type { AgentRef } from "../refs.js";
 
 export interface ModalProps {
   title: string;
@@ -62,6 +63,18 @@ export type IconProps = Partial<PluginIconProps> &
 export declare const Icon: ComponentType<IconProps>;
 /** Renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider. */
 export declare const ProviderIcon: ComponentType<PluginProviderIconProps>;
+export interface AgentStatusIconProps {
+  agent: AgentRef;
+  /** Icon width and height. Defaults to 14, the tab bar's size. */
+  size?: number;
+  /** Draw it for a selected row: full-strength icon over a `colors.surface2` fill. Defaults to false. */
+  selected?: boolean;
+}
+/**
+ * The agent's provider icon with its running, needs-input, attention, or failure mark, exactly as
+ * the agent's tab shows it. Drawn for the sidebar surface. Undefined in apps older than this API.
+ */
+export declare const AgentStatusIcon: ComponentType<AgentStatusIconProps>;
 export declare const Modal: ModalComponent;
 export declare function useToast(): ToastApi;
 export interface StreamedTextProps extends Omit<TextProps, "children"> {

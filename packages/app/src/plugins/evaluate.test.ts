@@ -957,8 +957,9 @@ describe("evaluatePluginClientBundle", () => {
         `(function(require) {
       const shared = require("@getpaseo/plugin");
       const client = require("@getpaseo/plugin/client");
-      const { AgentChat, ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
+      const { AgentChat, AgentStatusIcon, ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
       if (typeof AgentChat !== "function") throw new Error("AgentChat");
+      if (typeof AgentStatusIcon !== "function") throw new Error("AgentStatusIcon");
       if (typeof Markdown !== "function") throw new Error("Markdown");
       if (typeof ExternalLink !== "function") throw new Error("ExternalLink");
       if (typeof Loading !== "function") throw new Error("Loading");

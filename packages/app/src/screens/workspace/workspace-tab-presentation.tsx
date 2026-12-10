@@ -1,5 +1,5 @@
 import type { Theme } from "@/styles/theme";
-import { StatusIcon } from "@/components/status-icon";
+import { PanelStatusIcon } from "@/components/panel-status-icon";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import Check from "lucide-react-native/icons/check";
@@ -134,23 +134,22 @@ const ThemedCheckIcon = withUnistyles(Check);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 export function WorkspaceTabIcon({
   presentation,
-  active = false,
-  size = 14,
+  active,
+  size,
   strokeWidth,
   statusDotBorderColor,
   backdrop,
 }: WorkspaceTabIconProps): ReactElement {
-  const Icon = presentation.icon;
-  const iconColor = active ? styles.iconActive.color : styles.iconInactive.color;
   return (
-    <StatusIcon
+    <PanelStatusIcon
+      icon={presentation.icon}
       statusBucket={presentation.statusBucket}
+      active={active}
       size={size}
+      strokeWidth={strokeWidth}
       statusDotBorderColor={statusDotBorderColor}
       backdrop={backdrop}
-    >
-      <Icon size={size} color={iconColor} strokeWidth={strokeWidth} />
-    </StatusIcon>
+    />
   );
 }
 
@@ -227,12 +226,6 @@ export function WorkspaceTabOptionRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  iconActive: {
-    color: theme.colors.foreground,
-  },
-  iconInactive: {
-    color: theme.colors.foregroundMuted,
-  },
   optionRow: {
     flexDirection: "row",
     alignItems: "center",

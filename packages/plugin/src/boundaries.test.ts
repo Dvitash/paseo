@@ -1254,6 +1254,41 @@ describe("agent chat SDK boundary", () => {
   });
 });
 
+describe("agent status icon SDK boundary", () => {
+  it("exposes AgentStatusIcon and its props from client UI", () => {
+    expect(
+      typeErrors(`
+      import { useAgents, type AgentRef, type PluginClientContext } from "@getpaseo/plugin/client";
+      import { AgentStatusIcon, type AgentStatusIconProps } from "@getpaseo/plugin/client/ui";
+
+      function Row({ agent }: { agent: AgentRef }) {
+        const props: AgentStatusIconProps = { agent, size: 14, selected: true };
+        return (
+          <>
+            <AgentStatusIcon {...props} />
+            <AgentStatusIcon agent={agent} />
+            {/* @ts-expect-error agent is required */}
+            <AgentStatusIcon size={14} />
+            {/* @ts-expect-error agent is a ref, not an ID */}
+            <AgentStatusIcon agent="agent-1" />
+          </>
+        );
+      }
+
+      function View() {
+        const agents: readonly AgentRef[] = useAgents();
+        return <>{agents.map((agent) => <Row key={agent.key} agent={agent} />)}</>;
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addSidebarView({ id: "agents", title: "Agents", Component: View });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("composer pill item SDK boundary", () => {
   it("types addComposerPillItem, PluginComposerPillItemProps, and ComposerPill", () => {
     expect(

@@ -1795,6 +1795,23 @@ when rendering across hosts, such as in a sidebar view.
 
 Unknown providers render Paseo's standard provider fallback.
 
+`AgentStatusIcon` renders an agent the way its tab does: the provider icon with the running ring,
+needs-input alert, attention dot, or failure dot. It reads the agent from the ref's host, so it
+works across hosts in a sidebar view. It is drawn for the sidebar surface; pass `selected` on a row
+filled with `colors.surface2`.
+
+```tsx
+<AgentStatusIcon agent={agentRef} size={14} selected={active} />
+```
+
+| Prop       | Type       | Required | Behavior                                                          |
+| ---------- | ---------- | -------- | ----------------------------------------------------------------- |
+| `agent`    | `AgentRef` | Yes      | The agent, from `useAgents()` or a sidebar view's `active.agent`. |
+| `size`     | `number`   | No       | Icon width and height. Defaults to 14, the tab bar's size.        |
+| `selected` | `boolean`  | No       | Full-strength icon over a `colors.surface2` row. Defaults false.  |
+
+Apps older than this API have no `AgentStatusIcon`; the export is undefined there.
+
 ## Chat footer items {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` registers a per-agent component at the bottom of each interactive scrolling chat on the plugin's host and returns a cleanup function. Use it for live per-agent status, follow-up prompts, or action cards that scroll with the conversation instead of staying pinned above the composer.

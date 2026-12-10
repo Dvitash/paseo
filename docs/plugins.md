@@ -264,7 +264,10 @@ plugin surface. `ProviderIcon` resolves a built-in, catalog, or host-scoped plug
 defaulting to the installation's host when `hostId` is omitted; unknown providers render the
 standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
 installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
-Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
+`AgentStatusIcon` is the agent tab's icon: `useAgentDescriptor` (`agent-presentation`) for the
+icon and status bucket, drawn by `PanelStatusIcon` (`components/panel-status-icon.tsx`), which
+`WorkspaceTabIcon` also renders through. Change agent status drawing there, not in the kit.
+The module's controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
 `<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
 [host UI contract](../public-docs/plugins/reference.md#host-ui).
 Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
