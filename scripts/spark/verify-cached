@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Runs `verify` (the file beside this one) from its cached bytecode.
+
+Python compiles a script it is given on every run, which for `verify` is
+about half of its start. The board runs it every second and for every click,
+so it starts it here instead: loaded as a module, Python keeps the compiled
+copy in `__pycache__` and compiles again only when the source changes.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "verify")
+loader = importlib.machinery.SourceFileLoader("verify", path)
+verify = importlib.util.module_from_spec(importlib.util.spec_from_loader("verify", loader))
+sys.argv[0] = path
+loader.exec_module(verify)
+verify.main()

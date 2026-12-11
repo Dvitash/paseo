@@ -1,0 +1,9 @@
+{
+  "id": "verify-board",
+  "name": "Projects",
+  "description": "The Roblox game verify board: slices to check, approve or send back, orchestrators, quick actions and notes.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.20.3"
+  }
+}

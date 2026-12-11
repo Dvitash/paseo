@@ -51,6 +51,30 @@ ExecStart=/home/dvitash/.local/opt/paseo-own/bin/paseo daemon run --home /home/d
 Then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`. To go back to
 upstream, delete the file and run the same commands.
 
+## Projects board
+
+The board plugin, orchestrator and slice commands run directly from `scripts/spark` in this checkout.
+Install the fork first. On Spark, use the same account that owns the worktrees and the daemon.
+
+```bash
+cd ~/Projects/paseo-own
+npm ci --prefix scripts/spark/verify-board --ignore-scripts
+ln -sfn "$PWD/scripts/spark/verify" "$HOME/.local/bin/verify"
+cli="$HOME/.local/opt/paseo-own/bin/paseo"
+"$cli" daemon config set agents.providers.omp.command "[\"$PWD/scripts/spark/paseo-omp\"]"
+"$cli" daemon reload
+"$cli" plugin install "$PWD/scripts/spark/verify-board"
+```
+
+The plugin finds the board watcher beside the real `verify` executable. Keep the symlink pointed
+at this checkout. Reload the plugin with `"$cli" plugin reload verify-board` after changing plugin
+code. Existing OMP hubs load extension changes on their next session reload. Keep the existing
+OMP workflow tools installed for slice creation. Worktrees and board data stay under `~/worktrees`.
+
+From a project checkout, run `verify hub-digest` to see its open slices and `verify hub-models` for
+the live provider catalog. Use `verify hub-model SLICE` to check a chat's settings. A provider
+switch starts a turn and requires a continuation prompt.
+
 ## Build from a separate checkout
 
 To build a commit while the main checkout holds someone's uncommitted work, use a git worktree

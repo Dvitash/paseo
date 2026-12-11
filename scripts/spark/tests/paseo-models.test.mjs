@@ -1,0 +1,97 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { catalog, sliceSettings, summary, validate } from "../paseo-models.mjs";
+
+function fixture() {
+  const agent = {
+    id: "a",
+    cwd: "/work",
+    provider: "omp",
+    model: "vendor/model",
+    thinkingOptionId: "high",
+    labels: { verify: "1", verify_repo: "game", verify_role: "slice", verify_slice: "lane" },
+  };
+  const entries = [
+    {
+      provider: "omp",
+      enabled: true,
+      models: [{ id: agent.model, thinkingOptions: [{ id: "high" }] }],
+    },
+    {
+      provider: "codex",
+      enabled: false,
+      models: [{ id: "model", thinkingOptions: [{ id: "ultra" }] }],
+    },
+    { provider: "extra", enabled: true, models: [{ id: "new" }] },
+  ];
+  const client = {
+    getProvidersSnapshot: async () => ({ entries }),
+    listAvailableProviders: async () => ({
+      providers: entries.map((p) => ({ provider: p.provider, available: true })),
+    }),
+    listProviderModels: async (provider) => entries.find((p) => p.provider === provider),
+    fetchAgent: async () => ({ agent: { ...agent } }),
+  };
+  return { client, entries, agent };
+}
+const input = {
+  repo: "game",
+  slice: "lane",
+  agentId: "a",
+  provider: "codex",
+  model: "model",
+  thinking: "ultra",
+  prompt: "Continue",
+};
+
+test("provider toggles and custom models are read on each call", async () => {
+  const { client, entries } = fixture();
+  assert.equal((await catalog(client, {}))[1].models, undefined);
+  await assert.rejects(validate(client, input), /disabled/);
+  entries[1].enabled = true;
+  assert.equal(await validate(client, input), "model");
+  assert.match((await summary(client, {}))[1], /ultra/);
+  assert.deepEqual((await catalog(client, {}))[2].models[0].thinking, []);
+  await assert.rejects(validate(client, { ...input, provider: "omp" }), /exact model/);
+  await assert.rejects(validate(client, { ...input, thinking: "high" }), /ultra/);
+  entries[1].enabled = false;
+  await assert.rejects(validate(client, input), /disabled/);
+});
+
+test("switch is scoped, preserves chat identity and reports the observed result", async () => {
+  const { client, entries, agent } = fixture();
+  entries[1].enabled = true;
+  await assert.rejects(sliceSettings(client, { ...input, repo: "other" }), /matching/);
+  await assert.rejects(sliceSettings(client, { ...input, prompt: undefined }), /prompt/);
+  client.switchAgentProvider = async (id, opts) => {
+    assert.equal(id, "a");
+    assert.equal(opts.activeTurnBehavior, "queue");
+    return { deliveryStatus: "queued" };
+  };
+  assert.equal((await sliceSettings(client, input)).outcome, "queued");
+  client.switchAgentProvider = async () => ({});
+  assert.equal((await sliceSettings(client, input)).outcome, "mismatch");
+  client.switchAgentProvider = async (_, opts) => Object.assign(agent, opts);
+  assert.equal((await sliceSettings(client, input)).outcome, "confirmed");
+});
+
+test("same-provider updates use exact IDs and re-read the effort", async () => {
+  const { client, entries, agent } = fixture();
+  entries[0].models.push({ id: "vendor/next", thinkingOptions: [{ id: "adaptive" }] });
+  client.setAgentModel = async (_, model, options) => {
+    assert.equal(options.expectedProvider, "omp");
+    agent.model = model;
+  };
+  client.setAgentThinkingOption = async (_, thinking) => {
+    agent.thinkingOptionId = thinking;
+  };
+  const result = await sliceSettings(client, {
+    ...input,
+    prompt: undefined,
+    provider: "omp",
+    model: "vendor/next",
+    thinking: "adaptive",
+  });
+  assert.equal(result.outcome, "confirmed");
+  assert.equal(result.thinking, "adaptive");
+});

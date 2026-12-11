@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Verify board default "Play dev" for game repos: runs the repo's deploy-dev
+# quick action first when dev may not hold origin/main, then opens the dev
+# universe's root place in Sober on the Omarchy machine in front of the user
+# (~/.local/bin/roblox-play, from the dotfiles).
+#
+# Dev holds origin/main when the last deploy-dev run succeeded, started after
+# origin/main's commit, and no per-slice action (a slice's "Play on dev")
+# started after it.
+#
+# Usage: play-dev REPO   (run in the repo's main checkout)
+set -euo pipefail
+repo=${1:?usage: play-dev REPO}
+actions=$HOME/worktrees/$repo/_media/.actions
+
+# The dev universe: universe.toml's [environments.dev], else the Dev or
+# Staging block of Config/Places.luau.
+universe=$(awk '/^\[environments\.dev\]/ { d = 1; next } /^\[/ { d = 0 }
+  d && match($0, /universe_id *= *[0-9]+/) { s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print s; exit }' \
+  universe.toml 2>/dev/null || true)
+if [ -z "$universe" ]; then
+  for f in */src/ReplicatedStorage/Config/Places.luau; do
+    [ -f "$f" ] || continue
+    universe=$(awk '/^ *(Dev|Staging) *= *\{/ { d = 1; next } d && /\}/ { exit }
+      d && match($0, /UniverseId *= *[0-9]+/) { s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print s; exit }' "$f")
+    [ -n "$universe" ] && break
+  done
+fi
+[[ ${universe:-} =~ ^[1-9][0-9]*$ ]] || { echo "no dev universe in universe.toml or Config/Places.luau"; exit 1; }
+
+# Target machine: VERIFY_HOST from the clicking Herdr board when it matches a
+# known host; otherwise probe both machines in the background while the deploy
+# runs (an asleep laptop costs its whole ConnectTimeout) and pick the one with
+# Herdr focused (or an old Tern :18009 connection), else the first reachable.
+hosts=(legion daniel-pc)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+target=
+for host in "${hosts[@]}"; do
+  if [ "${VERIFY_HOST:-}" = "$host" ]; then target=$host; break; fi
+done
+if [ -z "$target" ]; then
+  for host in "${hosts[@]}"; do
+    ssh -n -o ConnectTimeout=3 -o BatchMode=yes "$host" \
+      'export XDG_RUNTIME_DIR=/run/user/$(id -u) HYPRLAND_INSTANCE_SIGNATURE=$(ls -t "/run/user/$(id -u)/hypr" 2>/dev/null | head -1); (hyprctl activewindow -j 2>/dev/null | grep -qi "\"herdr\"" || ss -tn state established "( dport = :18009 )" | grep -q :18009) && echo active || echo up' \
+      >"$tmp/$host" 2>/dev/null &
+  done
+fi
+curl -fsS --max-time 10 "https://develop.roblox.com/v1/universes/$universe" >"$tmp/universe" &
+
+git fetch -q origin main
+main_at=$(git log -1 --format=%ct origin/main)
+stale=$(python3 - "$actions" "$main_at" <<'PY'
+import json, sys
+from pathlib import Path
+d, main_at = Path(sys.argv[1]), float(sys.argv[2])
+def run(p):
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+dep = run(d / "deploy-dev.json")
+fresh = dep.get("status") == "ok" and dep.get("started", 0) >= main_at
+slice_after = any(run(p).get("started", 0) > dep.get("started", 0) for p in d.glob("*@*.json"))
+print("no" if fresh and not slice_after else "yes")
+PY
+)
+if [ "$stale" = yes ]; then
+  echo "Dev is behind origin/main $(git rev-parse --short origin/main): deploying"
+  verify --repo "$repo" action run deploy-dev --wait
+else
+  echo "Dev is at origin/main $(git rev-parse --short origin/main)"
+fi
+
+wait
+place=$(jq -r '.rootPlaceId // empty' "$tmp/universe" 2>/dev/null || true)
+[[ $place =~ ^[0-9]+$ ]] || { echo "could not read the root place of dev universe $universe"; exit 1; }
+if [ -z "$target" ]; then
+  reachable=
+  for host in "${hosts[@]}"; do
+    case $(<"$tmp/$host") in
+      active) target=$host; break ;;
+      up) reachable=${reachable:-$host} ;;
+    esac
+  done
+  target=${target:-$reachable}
+fi
+[ -n "$target" ] || { echo "neither legion nor daniel-pc is reachable"; exit 1; }
+
+echo "Opening dev place $place on $target"
+# ssh gets no session environment; point hyprctl and Sober at the live session.
+ssh -o BatchMode=yes "$target" bash -s "$place" <<'REMOTE'
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export HYPRLAND_INSTANCE_SIGNATURE=$(ls -t "$XDG_RUNTIME_DIR/hypr" | head -1)
+export WAYLAND_DISPLAY=$(cd "$XDG_RUNTIME_DIR" && ls wayland-* | grep -v lock | head -1)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+ROBLOX_PLAY_ASKED=1 ~/.local/bin/roblox-play "$1"
+REMOTE

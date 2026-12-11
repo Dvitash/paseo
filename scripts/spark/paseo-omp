@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Paseo's command for its omp provider (agents.providers.omp.command in
+# ~/.paseo/config.json). Paseo's own arguments come last ("$@"). Agents the
+# verify board starts (`verify` under Paseo, paseo_start) carry, in their launch
+# environment, which Paseo reuses on every reload and daemon restart:
+#   VERIFY_OMP_ARGS        omp arguments for every start, one per line
+#                          (--session-dir, the hub's -e and --append-system-prompt)
+#   VERIFY_OMP_FRESH_ARGS  only for the first start, when Paseo names no session
+#                          itself (--continue for an orchestrator)
+# Any other agent runs plain omp.
+if [[ -z "${VERIFY_OMP_ARGS:-}${VERIFY_OMP_FRESH_ARGS:-}" ]]; then
+  title_ext="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/paseo-omp-title.ts"
+  want_title=0
+  skip_title=0
+  prev=""
+  for a in "$@"; do
+    case "$a" in
+      --mode=rpc|--mode=rpc-ui) want_title=1 ;;
+      --no-session|--no-title|--no-tools|-p|--print) skip_title=1 ;;
+    esac
+    if [[ "$prev" == "--mode" && ( "$a" == "rpc" || "$a" == "rpc-ui" ) ]]; then
+      want_title=1
+    fi
+    prev="$a"
+  done
+  if ((want_title && !skip_title)) && [[ -f "$title_ext" ]]; then
+    exec omp --extension "$title_ext" "$@"
+  fi
+  exec omp "$@"
+fi
+extra=()
+[[ -n "${VERIFY_OMP_ARGS:-}" ]] && mapfile -t extra <<<"$VERIFY_OMP_ARGS"
+# Existing Paseo chats retain absolute helper paths in their launch environment.
+# Resolve only verify-owned files against this launcher when resuming them.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for i in "${!extra[@]}"; do
+  case "${extra[i]}" in
+    "$HOME"/Projects/*/spark/quiet.yml|"$HOME"/Projects/*/spark/verify-hub.ts|"$HOME"/Projects/*/spark/hub-prompt.md)
+      extra[i]="$here/${extra[i]##*/}" ;;
+  esac
+done
+fresh=1
+for a in "$@"; do
+  case "$a" in --session | --session=* | --no-session) fresh=0 ;; esac
+done
+if ((fresh)) && [[ -n "${VERIFY_OMP_FRESH_ARGS:-}" ]]; then
+  mapfile -t more <<<"$VERIFY_OMP_FRESH_ARGS"
+  extra+=("${more[@]}")
+fi
+unset VERIFY_OMP_ARGS VERIFY_OMP_FRESH_ARGS
+exec omp "${extra[@]}" "$@"

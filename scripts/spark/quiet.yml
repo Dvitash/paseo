@@ -1,0 +1,15 @@
+# omp settings for the sessions `verify` starts (orchestrators, slice agents
+# and reopened slices), on top of the user's config.yml. The verify board
+# says when one needs you, so they stay out of Tern's banners and inbox: Tern
+# shows a banner when a program reports over OSC 7501 that its turn ended,
+# and a toast for a terminal notification from a program that reports
+# nothing. For an orchestrator that finishes, the board reports to Tern in
+# its place (hub_notices in verify-board/host.luau).
+terminal:
+  programStatus: false
+completion:
+  notify: "off"
+ask:
+  notify: "off"
+pty:
+  notify: "off"

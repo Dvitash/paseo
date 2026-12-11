@@ -1,0 +1,65 @@
+#!/usr/bin/python3 -SE
+"""`verify board-wait` without loading verify: the Herdr board's long poll, sent
+straight to the running board watcher (`verify board-watch`) on its socket.
+When no watcher answers, it runs `verify-cached board-wait` with the same
+arguments, which starts one (or reads the boards itself).
+
+The socket's path is verify's watch_files(): keep the two in step."""
+import hashlib
+import json
+import os
+import socket
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def fallback():
+    os.execv(sys.executable, [sys.executable, os.path.join(HERE, "verify-cached"), "board-wait", *sys.argv[1:]])
+
+
+def main():
+    req = {"op": "wait", "since": -1, "focus": None, "timeout": 25.0, "cwd": os.getcwd(), "repo": None}
+    args = sys.argv[1:]
+    i = 0
+    try:
+        while i < len(args):
+            a = args[i]
+            if a == "--delta":
+                req["delta"] = True
+                i += 1
+                continue
+            if a not in ("--since", "--timeout", "--focus", "--repo", "--cwd") or i + 1 >= len(args):
+                fallback()
+            v = args[i + 1]
+            req[a[2:]] = int(v) if a == "--since" else float(v) if a == "--timeout" else v
+            i += 2
+    except ValueError:
+        fallback()
+    home = os.path.expanduser("~")
+    worktrees = os.path.normpath(os.environ["TERN_WORKTREES"]) if os.environ.get("TERN_WORKTREES") else (
+        os.path.join(home, "Worktrees") if not os.path.exists(os.path.join(home, "worktrees"))
+        and os.path.isdir(os.path.join(home, "Worktrees")) else os.path.join(home, "worktrees"))
+    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    base = os.path.join(run, "verify") if os.path.isdir(run) and os.access(run, os.W_OK) else os.path.join(home, ".cache", "verify")
+    key = hashlib.sha1(f"{home}\0{worktrees}".encode()).hexdigest()[:10]
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(2)
+        s.connect(os.path.join(base, f"board-watch-{key}.sock"))
+        s.settimeout(req["timeout"] + 10)
+        s.sendall((json.dumps(req) + "\n").encode())
+        chunks = []
+        while chunk := s.recv(1 << 20):
+            chunks.append(chunk)
+    except OSError:
+        s.close()
+        fallback()
+    s.close()
+    data = b"".join(chunks)
+    if not data.endswith(b"\n"):
+        fallback()
+    sys.stdout.buffer.write(data)
+
+
+main()
