@@ -1,6 +1,5 @@
 /* oxlint-disable complexity, no-nested-ternary, react-perf/jsx-no-new-array-as-prop, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop, react/no-array-index-key */
-import { useRpc } from "@getpaseo/plugin/client";
-import { openExternalUrl } from "@getpaseo/plugin/client";
+import { openExternalUrl, useAgent, useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -347,6 +346,17 @@ function History({ repo, id }: { repo: string; id: string }) {
   );
 }
 
+function AgentModel({ id }: { id: string }) {
+  const label = useAgent(id, ({ model, thinkingOptionId }) =>
+    model ? `${model.split("/").pop()} · ${thinkingOptionId || "default"}` : thinkingOptionId,
+  );
+  return label ? (
+    <T muted size={12} lines={1} style={{ marginLeft: "auto", flexShrink: 1 }}>
+      {label}
+    </T>
+  ) : null;
+}
+
 export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
   const { theme, act, busy, openTerminal, openChat, openPrompt } = useBoard();
   const [diff, setDiff] = useState(false);
@@ -529,6 +539,7 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
           {sl.where ? (
             <Btn small label="Desktop" onPress={() => void openExternalUrl(sl.where ?? "")} />
           ) : null}
+          {isAgent(pane) ? <AgentModel id={pane} /> : null}
         </Row>
       ) : null}
       {history ? <History repo={b.repo} id={sl.id} /> : null}
@@ -708,6 +719,7 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
         {sl.where ? (
           <Btn small label="Desktop" onPress={() => void openExternalUrl(sl.where ?? "")} />
         ) : null}
+        {isAgent(pane) ? <AgentModel id={pane} /> : null}
       </Row>
       {history ? <History repo={b.repo} id={sl.id} /> : null}
       {diff ? (
