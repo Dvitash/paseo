@@ -43,7 +43,6 @@ export function attention(sl: Slice): boolean {
   if (sl.merged && sl.status === "approved") return false;
   return (
     ["ready", "blocked", "failed", "asking"].includes(sl.status) ||
-    sl.stuck ||
     Boolean(sl.ask) ||
     Boolean(sl.live?.ask)
   );
@@ -72,8 +71,7 @@ export function hubBusy(b: Board): boolean {
 }
 
 export function gameState(b: Board): GameState {
-  if (b.slices.some((sl) => sl.stuck || (sl.status === "working" && sl.live?.stale)))
-    return "stalled";
+  if (b.slices.some((sl) => sl.status === "working" && sl.live?.stale)) return "stalled";
   if (attentionCount(b) > 0) return "needs";
   if (hubBusy(b) || b.slices.some((sl) => sl.live?.busy) || b.spawns.some((sp) => sp.live?.busy))
     return "working";
@@ -114,7 +112,6 @@ export function doing(b: Board): string {
 export type SectionId =
   | "asks"
   | "blocked"
-  | "stuck"
   | "landing"
   | "ready"
   | "working"
@@ -125,7 +122,6 @@ export type SectionId =
 export const SECTION_TITLES: Record<SectionId, string> = {
   asks: "Asks you",
   blocked: "Blocked or gave up",
-  stuck: "Approved, not landed",
   landing: "Landing",
   ready: "Ready to check",
   working: "In progress",
@@ -137,7 +133,6 @@ export const SECTION_TITLES: Record<SectionId, string> = {
 export const SECTION_ORDER: SectionId[] = [
   "asks",
   "blocked",
-  "stuck",
   "landing",
   "ready",
   "working",
@@ -149,7 +144,6 @@ export const SECTION_ORDER: SectionId[] = [
 export function sectionOf(sl: Slice): SectionId {
   if (sl.status === "asking" || sl.ask || sl.live?.ask) return "asks";
   if (sl.status === "blocked" || sl.status === "failed") return "blocked";
-  if (sl.stuck) return "stuck";
   if (sl.status === "approved" && !sl.merged && sl.landing?.state && sl.landing.state !== "landed")
     return "landing";
   if (sl.status === "ready") return "ready";

@@ -35,7 +35,6 @@ function StatusBadge({ sl }: { sl: Slice }) {
   if (sl.status === "ready") return <Badge label="ready" color={c.statusSuccess} />;
   if (sl.status === "failed") return <Badge label="gave up" color={c.statusDanger} />;
   if (sl.status === "blocked") return <Badge label="blocked" color={c.statusDanger} />;
-  if (sl.stuck) return <Badge label="not landed" color={c.statusWarning} />;
   if (sl.status === "working")
     return (
       <Badge
