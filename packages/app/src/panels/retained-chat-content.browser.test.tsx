@@ -13,7 +13,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import type { Root } from "react-dom/client";
 import { createRegistriesRoot } from "@/core-actions/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { PortalProvider } from "@gorhom/portal";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
@@ -134,53 +134,36 @@ for (const [runtime, Chat] of [
   });
 }
 
-it("keeps desktop layout effects through quick switches and freezes after sustained inactivity", () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    let mounts = 0;
-    function Content() {
-      const active = useRetainedPanelActive();
-      const [draft] = useState(() => "draft-" + (mounts + 1));
-      useLayoutEffect(() => {
-        mounts++;
-      }, []);
-      return (
-        <span>
-          {active ? "active" : "hidden"}:{draft}
-        </span>
-      );
-    }
-    const render = (active: boolean) =>
-      act(() =>
-        root.render(
-          <RetainedPanelActivity active={active}>
-            <DesktopChat>
-              <Content />
-            </DesktopChat>
-          </RetainedPanelActivity>,
-        ),
-      );
-    const wait = (ms: number) =>
-      act(() => {
-        vi.advanceTimersByTime(ms);
-      });
-    render(true);
-    render(false);
-    expect(container.textContent).toBe("hidden:draft-1");
-    wait(500);
-    render(true);
-    render(false);
-    wait(500);
-    render(true);
-    expect(mounts).toBe(1);
-    render(false);
-    wait(1000);
-    render(true);
-    expect(mounts).toBe(2);
-    expect(container.textContent).toBe("active:draft-1");
-  } finally {
-    vi.useRealTimers();
+it("keeps eight recent desktop chats ready and suspends the least recently hidden chat", () => {
+  const chatIds = Array.from({ length: 10 }, (_, id) => id);
+  const mounts = Array<number>(10).fill(0);
+  function Content({ id }: { id: number }) {
+    const [draft] = useState(() => "draft-" + id);
+    useLayoutEffect(() => {
+      mounts[id]++;
+    }, [id]);
+    return <span>{draft}</span>;
   }
+  const render = (selected: number) =>
+    act(() =>
+      root.render(
+        chatIds.map((id) => (
+          <RetainedPanelActivity key={id} active={id === selected}>
+            <DesktopChat>
+              <Content id={id} />
+            </DesktopChat>
+          </RetainedPanelActivity>
+        )),
+      ),
+    );
+  for (let id = 0; id < 9; id++) render(id);
+  render(0);
+  render(9);
+  render(0);
+  expect(mounts).toEqual(Array(10).fill(1));
+  render(1);
+  expect(mounts[1]).toBe(2);
+  expect(container.textContent).toContain("draft-1");
 });
 
 it("retains modified panels beyond the LRU cap and evicts them normally after save", () => {
@@ -312,6 +295,7 @@ describe("workspace sheet environment", () => {
 for (const [runtime, Chat] of [
   ["native", NativeChat],
   ["web", WebChat],
+  ["desktop", DesktopChat],
 ] as const) {
   it(`${runtime} ignores hidden stream chunks and reads the latest transcript on reveal`, async () => {
     const serverId = `hidden-stream-${runtime}`;

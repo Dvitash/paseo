@@ -626,16 +626,30 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const available = rowsHostRef.current?.getBoundingClientRect().width;
     return available ? Math.min(available, contentMaxWidth ?? available) : contentMaxWidth;
   };
-  const contentWidth = readContentWidth();
+  // Reading a hidden panel's DOM forces Chromium to lay out its skipped subtree.
+  // Retain the last visible dimensions until the panel can be measured again.
+  const lastVisibleSize = useRef({ contentWidth: contentMaxWidth, width: 0, height: 0 });
+  const {
+    contentWidth,
+    width: viewportWidth,
+    height: viewportHeight,
+  } = isActive
+    ? {
+        contentWidth: readContentWidth(),
+        width: scrollContainerRef.current?.clientWidth ?? 0,
+        height: scrollContainerRef.current?.clientHeight ?? 0,
+      }
+    : lastVisibleSize.current;
+  useLayoutEffect(() => {
+    if (isActive)
+      lastVisibleSize.current = { contentWidth, width: viewportWidth, height: viewportHeight };
+  }, [isActive, contentWidth, viewportWidth, viewportHeight]);
   const rowVirtualizer = useVirtualizer({
     count: segments.historyVirtualized.length,
     enabled: shouldUseVirtualizer,
     // History can become virtualized after the reader has already scrolled the mounted rows.
     initialOffset: () => scrollContainerRef.current?.scrollTop ?? 0,
-    initialRect: {
-      width: scrollContainerRef.current?.clientWidth ?? 0,
-      height: scrollContainerRef.current?.clientHeight ?? 0,
-    },
+    initialRect: { width: viewportWidth, height: viewportHeight },
     getScrollElement: () => scrollContainerRef.current,
     getItemKey: (index: number) => segments.historyVirtualized[index]?.id ?? index,
     estimateSize: (index: number) => {

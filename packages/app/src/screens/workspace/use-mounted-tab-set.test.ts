@@ -50,6 +50,22 @@ describe("useMountedTabSet", () => {
     expect(mountedIds(result)).toEqual(["third", "second"]);
   });
 
+  it("counts a modified tab only once when keeping recent chats", () => {
+    const { result, rerender } = renderHook(
+      (activeTabId: string) =>
+        useMountedTabSet({
+          activeTabId,
+          allTabIds: ["modified", "a", "b", "c"],
+          cap: 4,
+          retainedTabIds: new Set(["modified"]),
+        }),
+      { initialProps: "a" },
+    );
+    rerender("b");
+    rerender("c");
+    expect(mountedIds(result)).toEqual(["c", "modified", "b", "a"]);
+  });
+
   it("keeps retained panels mounted beyond the normal cap", () => {
     const { result, rerender } = renderHook(
       ({ activeTabId }) =>

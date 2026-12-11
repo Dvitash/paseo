@@ -7,23 +7,11 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
  * model keeps streaming. DOM nodes have no Fabric ownership to lose, so
  * suspension is safe here; native keeps the subtree live (see the base file).
  */
-export function RetainedChatContent({
-  children,
-  freezeDelayMs = 0,
-}: {
-  children: ReactNode;
-  freezeDelayMs?: number;
-}) {
+export function RetainedChatContent({ children }: { children: ReactNode }) {
   const active = useRetainedPanelActive();
   const [frozen, setFrozen] = useState(!active);
   // First let visibility-gated queries and animations receive active=false.
-  useEffect(() => {
-    if (active || freezeDelayMs === 0) {
-      setFrozen(!active);
-      return;
-    }
-    const timer = setTimeout(() => setFrozen(true), freezeDelayMs);
-    return () => clearTimeout(timer);
-  }, [active, freezeDelayMs]);
+  // The following commit freezes every chat subscriber while the model keeps streaming.
+  useEffect(() => setFrozen(!active), [active]);
   return <Freeze freeze={!active && frozen}>{children}</Freeze>;
 }

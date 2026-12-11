@@ -133,6 +133,17 @@ describe("reconcileRetainedWorkspaceSelections", () => {
     expect(retainedEntries).toEqual([retained("A", null)]);
   });
 
+  it("retains desktop workspaces by recency without scheduling an expiry timer", () => {
+    const policy = { activeSelection: workspace("A"), now: 86_400_000, inactiveTtlMs: Infinity };
+    const entries = reconcileRetainedWorkspaceSelections({
+      ...policy,
+      maxMountedWorkspaces: 2,
+      currentEntries: [retained("B", 100), retained("C", 0)],
+    });
+    expect(retainedWorkspaceIds(entries)).toEqual(["A", "B"]);
+    expect(getNextWorkspaceDeckExpirationDelay({ ...policy, entries })).toBeNull();
+  });
+
   it("expires an inactive workspace at the TTL boundary", () => {
     const retainedEntries = reconcileRetainedWorkspaceSelections({
       currentEntries: [retained("B", null), retained("A", 0)],

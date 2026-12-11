@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
 import { storeFetchedAgentDetail } from "@/panels/agent-detail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { selectVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
@@ -13,7 +13,7 @@ import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 /** Long enough that a pointer sweeping across a list does not prefetch every row it crosses. */
-export const HOVER_INTENT_DELAY_MS = 80;
+export const HOVER_INTENT_DELAY_MS = getIsElectron() ? 24 : 80;
 
 /**
  * One viewer of the timeline sync per host: the chats the pointer last rested on. They catch up
@@ -62,11 +62,16 @@ function subscribePrewarmedTab(listener: () => void): () => void {
 }
 
 /** The tab of this workspace the pointer last rested on, which its pane pre-renders. */
-export function usePrewarmedTabId(workspaceKey: string | null): string | null {
+export function usePrewarmedTabId(
+  workspaceKey: string | null,
+  mounted: ReadonlySet<string>,
+): string | null {
   return useSyncExternalStore(
     subscribePrewarmedTab,
     () =>
-      workspaceKey !== null && prewarmedTab?.workspaceKey === workspaceKey
+      workspaceKey !== null &&
+      prewarmedTab?.workspaceKey === workspaceKey &&
+      !mounted.has(prewarmedTab.tabId)
         ? prewarmedTab.tabId
         : null,
     () => null,
@@ -87,7 +92,10 @@ async function whenAgentChatReady(serverId: string, agentId: string): Promise<bo
     const session = useSessionStore.getState().sessions[serverId];
     if (!session?.viewedTimelineSync) return false;
     if (!session.agents.has(agentId) && !session.agentDetails.has(agentId)) return false;
-    const status = selectAgentTimelineState(session, agentId).status;
+    const timeline = selectAgentTimelineState(session, agentId);
+    const { status } = timeline;
+    // The visible panel can show these rows while the host confirms freshness.
+    if (getIsElectron() && status !== "cold" && timeline.items.length > 0) return true;
     return (
       (status === "synced" || status === "painted") &&
       session.viewedTimelineSync.getAgentTimelineStatus(agentId) === "ready"

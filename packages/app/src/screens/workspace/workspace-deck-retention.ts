@@ -118,6 +118,7 @@ export function getNextWorkspaceDeckExpirationDelay({
   now,
   inactiveTtlMs = WORKSPACE_DECK_INACTIVE_TTL_MS,
 }: GetNextWorkspaceDeckExpirationDelayInput): number | null {
+  if (inactiveTtlMs === Infinity) return null;
   let nextExpirationDelay: number | null = null;
 
   for (const entry of entries) {

@@ -1,6 +1,8 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { RetainedPanel } from "@/components/retained-panel";
+import { RetainedChatContent as DesktopChat } from "@/panels/retained-chat-content.electron";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
@@ -124,6 +126,7 @@ type OlderHistoryInput = Pick<
 >;
 
 interface MountTimelineOptions {
+  desktopPanel?: boolean;
   olderHistory?: OlderHistoryInput;
   isMobileBreakpoint?: boolean;
   historyVirtualized?: StreamItem[];
@@ -138,6 +141,7 @@ interface MountTimelineOptions {
 function mountTimeline(
   historyMounted: StreamItem[],
   {
+    desktopPanel,
     olderHistory,
     isMobileBreakpoint = true,
     historyVirtualized = [],
@@ -185,6 +189,12 @@ function mountTimeline(
     contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
     ...olderHistory,
   };
+  const show = (active: boolean) =>
+    root.render(
+      <RetainedPanel active={active}>
+        <DesktopChat>{strategy.render(currentInput)}</DesktopChat>
+      </RetainedPanel>,
+    );
   const render = (
     segments: Partial<StreamRenderInput["segments"]>,
     overrides: Partial<Omit<StreamRenderInput, "segments">> = {},
@@ -200,7 +210,8 @@ function mountTimeline(
         hasLiveHead: nextSegments.liveHead.length > 0,
       },
     };
-    root.render(strategy.render(currentInput));
+    if (desktopPanel) show(true);
+    else root.render(strategy.render(currentInput));
   };
   act(() => render({}));
 
@@ -213,6 +224,7 @@ function mountTimeline(
   };
 
   return {
+    show: (active: boolean) => act(() => show(active)),
     render: (
       segments: Partial<StreamRenderInput["segments"]>,
       overrides?: Partial<Omit<StreamRenderInput, "segments">>,
@@ -249,6 +261,29 @@ function mountTimeline(
       }),
   };
 }
+
+it("restores a desktop reader without jumping to the newest message", async () => {
+  host.style.position = "relative";
+  const timeline = mountTimeline(
+    Array.from({ length: 80 }, (_, index) => row(index)),
+    {
+      isMobileBreakpoint: false,
+      desktopPanel: true,
+    },
+  );
+  await timeline.settle();
+  timeline.scrollUp(600);
+  await timeline.settle();
+  const offset = timeline.scrollTop();
+  expect(offset).toBeGreaterThan(0);
+  const top = timeline.rowTop("message-64");
+  timeline.show(false);
+  await timeline.settle();
+  timeline.show(true);
+  expect(timeline.scrollTop()).toBe(offset);
+  await timeline.settle();
+  expect(timeline.rowTop("message-64")).toBe(top);
+});
 
 describe("web disclosure hold", () => {
   it.each([{ isMobileBreakpoint: true }, { isMobileBreakpoint: false }])(

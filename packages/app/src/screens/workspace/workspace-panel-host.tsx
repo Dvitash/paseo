@@ -127,6 +127,7 @@ export function WorkspacePanelHost({
           workspaceId: normalizedWorkspaceId,
         })
       : null,
+    mountedTabIds,
   );
   const renderedIds = useMemo(
     () => tabIds.filter((tabId) => mountedTabIds.has(tabId) || tabId === prewarmedTabId),

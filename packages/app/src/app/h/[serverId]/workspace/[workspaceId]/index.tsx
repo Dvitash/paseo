@@ -35,7 +35,7 @@ import {
   stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
 } from "@/utils/host-route-browser";
 import { prepareWorkspaceTab } from "@/utils/prepare-workspace-tab";
-import { isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
 import { RenderProfile } from "@/utils/render-profiler";
 
 function getParamValue(value: string | string[] | undefined): string {
@@ -146,6 +146,9 @@ function HostWorkspaceRouteContent() {
   return <WorkspaceDeck />;
 }
 
+// Electron evicts by recency alone. A long break should not discard the reading position.
+const inactiveTtlMs = getIsElectron() ? Infinity : undefined;
+
 function WorkspaceDeck() {
   // The compiler caches render-time Date.now() without this directive.
   "use no memo";
@@ -168,6 +171,7 @@ function WorkspaceDeck() {
         activeSelection,
         now: reconciliationNow,
         maxMountedWorkspaces: workspaceDeckRetentionLimit,
+        inactiveTtlMs,
       }),
     [activeSelection, reconciliationNow, retainedSelections],
   );
@@ -192,6 +196,7 @@ function WorkspaceDeck() {
   useEffect(() => {
     const expirationDelay = getNextWorkspaceDeckExpirationDelay({
       entries: nextRetainedSelections,
+      inactiveTtlMs,
       activeSelection,
       now: reconciliationNow,
     });
@@ -205,6 +210,7 @@ function WorkspaceDeck() {
           activeSelection,
           now: Date.now(),
           maxMountedWorkspaces: workspaceDeckRetentionLimit,
+          inactiveTtlMs,
         }),
       );
     }, expirationDelay + 1);

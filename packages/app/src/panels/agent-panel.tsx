@@ -57,7 +57,7 @@ import {
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
@@ -798,7 +798,8 @@ function ChatAgentContent({
         replicaTimelineStatus: timeline.status,
         hasImmediatelyRevealableHistory:
           timeline.status === "painted" ||
-          (timeline.status === "synced" && timeline.older === "none"),
+          (timeline.status === "synced" &&
+            (timeline.older === "none" || (getIsElectron() && timeline.items.length > 0))),
       };
     }),
   );
@@ -814,16 +815,15 @@ function ChatAgentContent({
     [viewedTimelineSync],
   );
   const readTimelineStatus = useCallback((): ViewedTimelineStatus => {
-    if (!agentId) return "ready";
+    if (!agentId || !isPaneVisible) return "ready";
     // Until the owner is published nothing has confirmed this chat, so its check has not begun.
     return viewedTimelineSync?.getAgentTimelineStatus(agentId) ?? "checking";
-  }, [agentId, viewedTimelineSync]);
-  const timelineStatus = useSyncExternalStore(
+  }, [agentId, isPaneVisible, viewedTimelineSync]);
+  const visibilityCatchUpStatus = useSyncExternalStore(
     subscribeToVisibilityCatchUp,
     readTimelineStatus,
     readTimelineStatus,
   );
-  const visibilityCatchUpStatus = isPaneVisible ? timelineStatus : "ready";
   const visibilityCatchUpError = readViewedTimelineError({
     agentId,
     status: visibilityCatchUpStatus,
