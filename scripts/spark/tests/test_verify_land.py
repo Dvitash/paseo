@@ -10,7 +10,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from pathlib import Path
 
 VERIFY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "verify")
 
@@ -50,6 +52,48 @@ class ApproveLand(unittest.TestCase):
 
     def claim(self):
         return json.loads(self.verify("notify-claim", "--session-file", self.session).stdout)
+
+    def test_board_lands_without_an_agent_and_skips_failed_or_withdrawn_work(self):
+        home = Path(self.home)
+        for sid in ("first", "withdrawn", "manual", "last"):
+            wt = home / "worktrees/demo" / sid
+            subprocess.run(["git", "-C", self.main, "worktree", "add", "-q", "-b", sid, str(wt)],
+                           env=self.env, check=True)
+            self.verify("start", sid, "--title", sid, "--worktree", str(wt))
+        self.verify("approve", "first", "--notify", "--land", "pr")
+        self.verify("approve", "withdrawn", "--notify")
+        self.verify("feedback", "withdrawn", "wait")
+        self.verify("approve", "manual")
+        policy = Path(self.main) / ".agents/local/land.toml"
+        policy.parent.mkdir(parents=True)
+        policy.write_text('mode = "merge"')
+        lander = home / ".omp/agent/tools/slice_lifecycle/land-approved.ts"
+        lander.parent.mkdir(parents=True)
+        lander.write_text("""import sys, json
+from pathlib import Path
+sid = sys.argv[sys.argv.index('--slice') + 1]
+with Path('calls').open('a') as log:
+    print(json.dumps(sys.argv), file=log)
+print(json.dumps({'status': 'failed' if sid == 'first' else 'landed', 'merged_ref': 'test'}))
+""")
+        (home / "bun").symlink_to(sys.executable)
+        (home / "systemd-run").symlink_to("/bin/false")
+        self.env["PATH"] = self.home + os.pathsep + self.env["PATH"]
+        self.env.pop("PI_SESSION_FILE", None)
+        self.verify("approve", "last", "--notify")
+        for _ in range(100):
+            if (Path(self.main) / "calls").exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue((Path(self.main) / "calls").exists())
+        # A concurrent recovery worker must never rerun a claim.
+        self.verify("land-pending")
+        calls = [json.loads(line) for line in (Path(self.main) / "calls").read_text().splitlines()]
+        self.assertEqual([argv[argv.index("--slice") + 1] for argv in calls], ["first", "last"])
+        self.assertEqual(calls[0][-2:], ["--mode", "pr"])
+        self.assertEqual(self.slice("first")["landing"]["state"], "needs-agent")
+        self.assertEqual(self.slice("last")["landing"]["state"], "landed")
+        self.assertNotEqual(self.verify("approve", "last", "--notify", check=False).returncode, 0)
 
     def test_approve_land_is_stored_and_claimed(self):
         self.verify("start", "sl", "--title", "Some work")

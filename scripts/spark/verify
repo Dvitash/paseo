@@ -138,6 +138,11 @@ landing; `notify-claim` hands it on as the claim's `land`. Until the lander
 records a landing state, `board --json` gives an approval waiting for its
 claim the landing state "pending".
 
+With a landing policy and the local lander installed, approve --notify starts
+a detached land-pending worker. It shares the claim and landing locks with
+the extension. Run verify land-pending to catch up on unclaimed approvals.
+Failed landings stay on the card for review and are never retried by this worker.
+
 The extension runs the lander through `verify land-run SLICE -- COMMAND...`,
 which records the result on the card itself, so a landing finishes even when
 the omp pane is closed mid-way. A landing the lander did not finish goes back
@@ -1264,6 +1269,8 @@ def cmd_approve(args) -> None:
         die("--land goes with --notify: it tells the lander how to land the approval")
     with locked(repo, cwd) as board:
         s = existing_or_branch(board, args.slice)
+        if s.get("merged") or (s.get("landing") or {}).get("state") in ("queued", "landing", "landed"):
+            die(f"{args.slice} is already landing or merged")
         if args.text:
             s["note"] = args.text
         s.pop("feedback", None)
@@ -1272,6 +1279,10 @@ def cmd_approve(args) -> None:
             mark_notify(s, "approve", args.text)
             if args.land:
                 s["notify_land"] = args.land
+    if args.notify and pending_landing(s) and (target := landing_target(board)):
+        checkout, _, _ = target
+        detach([sys.executable, str(Path(__file__).resolve()), "--repo", repo, "land-pending"],
+               cwd=checkout, log=board_path(repo).with_suffix(".landing.log"))
     print(f"{args.slice}: approved")
 
 
@@ -1406,6 +1417,51 @@ def cmd_landing(args) -> None:
     if args.state == "landed":
         record_closing(repo, board, s)
     print(f"{args.slice}: {args.state}")
+
+
+def pending_landing(s: dict) -> bool:
+    return (s.get("status") == "approved" and s.get("notify") == "pending"
+            and (s.get("notify_kind") or "approve") == "approve"
+            and s.get("kind") not in ("branch", "unpushed") and bool(s.get("branch"))
+            and not s.get("merged") and not s.get("landing"))
+
+
+def landing_target(board: dict) -> tuple[Path, str, Path] | None:
+    root = board["integration"].get("path")
+    lander = HOME / ".omp/agent/tools/slice_lifecycle/land-approved.ts"
+    bun = shutil.which("bun") or str(HOME / ".bun/bin/bun")
+    if root and (Path(root) / ".agents/local/land.toml").is_file() and lander.is_file() and os.access(bun, os.X_OK):
+        return Path(root), bun, lander
+    return None
+
+
+def cmd_land_pending(args) -> None:
+    """Drain notified approvals oldest first. Share the extension's lock and
+    claim each notice under the board lock only when its turn arrives."""
+    repo, cwd = ctx(args)
+    board = load(repo)
+    target = landing_target(board) if board else None
+    if not target:
+        die("landing requires an integration checkout with land.toml, Bun and land-approved.ts")
+    checkout, bun, lander = target
+    with open(board_path(repo).with_suffix(".landing.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        while True:
+            with locked(repo, cwd) as board:
+                s = min(filter(pending_landing, board["slices"]), key=lambda x: approved_at(x) or "", default=None)
+                if not s:
+                    return
+                sid = s["id"]
+                s["notify"], s["notify_sent_at"] = "sent", time.time()
+                s["landing"] = {"state": "landing", "at": int(time.time())}
+            command = [bun, str(lander), "--integration", str(checkout), "--slice", sid, "--scratch"]
+            if s.get("title"):
+                command.extend(["--title", s["title"]])
+            if s.get("notify_land"):
+                command.extend(["--mode", s["notify_land"]])
+            result = run_lander(command, checkout, 75 * 60)
+            record_landing(repo, checkout, sid, result)
+            print(json.dumps({"slice": sid, "status": result.get("status"), "reason": result.get("reason")}), flush=True)
 
 
 def cmd_land_run(args) -> None:
@@ -9873,6 +9929,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--url", help="the PR or merge link, once there is one")
     p.add_argument("--reason", help="why it needs the agent")
     p.set_defaults(fn=cmd_landing)
+
+    p = sub.add_parser("land-pending", help="process outstanding notified slice approvals without an agent")
+    p.set_defaults(fn=cmd_land_pending)
 
     p = sub.add_parser("land-run", help="run the lander on an approved slice and record what it did (omp extension)")
     p.add_argument("slice")
