@@ -57,6 +57,22 @@ function convertLegacyCodexOptions(
   return { ...preferences, codex: { ...codex, options } };
 }
 
+/**
+ * OMP keeps its own default thinking level (`defaultThinkingLevel`), which the daemon reports as
+ * each model's default. Remembering the last level picked on some agent would override it on every
+ * new one, so OMP's preferences never keep a thinking level.
+ */
+const PROVIDER_WITHOUT_THINKING_PREFERENCE = "omp";
+
+function dropUnrememberedThinking(
+  preferences: Record<string, ProviderPreferences>,
+): Record<string, ProviderPreferences> {
+  const entry = preferences[PROVIDER_WITHOUT_THINKING_PREFERENCE];
+  if (!entry?.thinkingByModel) return preferences;
+  const { thinkingByModel: _dropped, ...rest } = entry;
+  return { ...preferences, [PROVIDER_WITHOUT_THINKING_PREFERENCE]: rest };
+}
+
 const launchTargetSchema: z.ZodType<LaunchTarget> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("chat") }),
   z.strictObject({ kind: z.literal("terminal"), profileId: z.string() }),
@@ -67,6 +83,7 @@ export const FormPreferencesSchema = z.strictObject({
   providerPreferences: z
     .record(z.string(), providerPreferencesSchema)
     .transform(convertLegacyCodexOptions)
+    .transform(dropUnrememberedThinking)
     .optional(),
   // COMPAT(agentProfileFavoriteMigration): favourites were removed in v0.3.2.
   // Keep the legacy payload alive until every capable host has had a chance to
@@ -183,7 +200,12 @@ export function mergeProviderPreferences(args: {
     provider,
     providerPreferences: {
       ...existingProviderPreferences,
-      [provider]: applyProviderPreferenceUpdates(existing, updates),
+      [provider]: applyProviderPreferenceUpdates(
+        existing,
+        provider === PROVIDER_WITHOUT_THINKING_PREFERENCE
+          ? { ...updates, thinkingByModel: undefined }
+          : updates,
+      ),
     },
   };
 }

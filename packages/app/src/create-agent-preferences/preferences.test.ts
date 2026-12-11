@@ -9,6 +9,24 @@ import {
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
 describe("create agent preferences", () => {
+  it("never remembers a thinking level for OMP, which keeps its own default", () => {
+    const merged = mergeProviderPreferences({
+      preferences: {},
+      provider: "omp",
+      updates: { model: "anthropic/claude-opus-5-5", thinkingByModel: { x: "high" } },
+    });
+    expect(merged.providerPreferences?.omp).toEqual({ model: "anthropic/claude-opus-5-5" });
+
+    const stored = parseFormPreferences({
+      providerPreferences: {
+        omp: { model: "m", thinkingByModel: { m: "high" } },
+        codex: { model: "c", thinkingByModel: { c: "low" } },
+      },
+    });
+    expect(stored.providerPreferences?.omp).toEqual({ model: "m" });
+    expect(stored.providerPreferences?.codex?.thinkingByModel).toEqual({ c: "low" });
+  });
+
   it("keeps the selected mode after saving model and thinking", async () => {
     const storage = new FakeCreateAgentPreferenceStorage();
     const preferences = new CreateAgentPreferencesService(storage);
