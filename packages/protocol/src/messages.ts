@@ -2212,6 +2212,9 @@ export const ImportAgentRequestMessageSchema = z.object({
   // Daemons that predate this field ignore it and reuse that workspace.
   newWorkspace: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).optional(),
+  // Import a fork of the provider session (a new session holding a copy of its history)
+  // instead of the session itself. Daemons that predate this field import the session.
+  fork: z.boolean().optional(),
   requestId: z.string(),
 });
 

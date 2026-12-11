@@ -1101,6 +1101,14 @@ export interface AgentClient {
     context: ImportProviderSessionContext,
   ): Promise<ImportedProviderSession>;
   /**
+   * Forks a session the provider stored: a new session holding a copy of its history.
+   * Returns the new session's handle, for `importSession`.
+   */
+  forkSession?(
+    input: ImportProviderSessionInput,
+    context: ImportProviderSessionContext,
+  ): Promise<string>;
+  /**
    * Check availability in the catalogue target when supplied (CLI binary is installed).
    * Returns true if available, false otherwise.
    */

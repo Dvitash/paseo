@@ -12,6 +12,7 @@ import type {
   AgentSession,
   AgentStreamEvent,
   FetchCatalogOptions,
+  ImportProviderSessionContext,
   ProviderRefreshContext,
   ProviderCatalog,
   ResolveAgentCreateConfigInput,
@@ -553,6 +554,7 @@ function wrapClientProvider(
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
+  const forkSession = inner.forkSession?.bind(inner);
   const listControls = inner.listControls?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
@@ -563,6 +565,17 @@ function wrapClientProvider(
     convertLegacyOptions({ provider: inner.provider, options: configuredOptions });
   const withDefaults = (own: ProviderOptions | undefined) =>
     mergeProviderOptions(configuredDefaults(), own);
+  const innerImportContext = (
+    context: ImportProviderSessionContext,
+  ): ImportProviderSessionContext => ({
+    ...context,
+    config: {
+      ...context.config,
+      provider: inner.provider,
+      providerOptions: withDefaults(context.config.providerOptions),
+    },
+    storedConfig: { ...context.storedConfig, provider: inner.provider },
+  });
 
   const wrapped: AgentClient = {
     ...bindClientDirectMethods(inner),
@@ -642,18 +655,7 @@ function wrapClientProvider(
       : undefined,
     importSession: importSession
       ? async (input, context) => {
-          const imported = await importSession(input, {
-            ...context,
-            config: {
-              ...context.config,
-              provider: inner.provider,
-              providerOptions: withDefaults(context.config.providerOptions),
-            },
-            storedConfig: {
-              ...context.storedConfig,
-              provider: inner.provider,
-            },
-          });
+          const imported = await importSession(input, innerImportContext(context));
           const persistence = mapPersistenceHandle(provider, imported.persistence);
           if (!persistence) {
             throw new Error(`Provider '${provider}' import did not return persistence`);
@@ -669,6 +671,9 @@ function wrapClientProvider(
             persistence,
           };
         }
+      : undefined,
+    forkSession: forkSession
+      ? async (input, context) => await forkSession(input, innerImportContext(context))
       : undefined,
     archiveNativeSession: archiveNativeSession
       ? async (handle) => await archiveNativeSession({ ...handle, provider: inner.provider })

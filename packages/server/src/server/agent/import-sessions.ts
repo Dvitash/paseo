@@ -49,6 +49,8 @@ export interface NormalizedImportAgentRequest {
   workspaceId?: string;
   newWorkspace?: boolean;
   labels?: Record<string, string>;
+  /** Import a fork of the provider session rather than the session itself. */
+  fork?: boolean;
   requestId: string;
 }
 
@@ -117,6 +119,7 @@ export function normalizeImportAgentRequest(
     workspaceId: msg.workspaceId,
     newWorkspace: msg.newWorkspace,
     labels: msg.labels,
+    fork: msg.fork,
     requestId: msg.requestId,
   };
 }
@@ -213,8 +216,37 @@ async function importProviderSessionNow(
   cwd: string,
   workspaceId: string,
 ): Promise<ImportedProviderSession> {
-  const { provider, providerHandleId, labels } = input.request;
+  const { provider, providerHandleId, labels, fork } = input.request;
 
+  // A fork starts a new provider session, so no imported record can hold it.
+  if (!fork) {
+    const restored = await restoreImportedRecord(input, cwd, workspaceId);
+    if (restored) return restored;
+  }
+
+  const snapshot = await input.agentManager.importProviderSession({
+    provider,
+    providerHandleId,
+    cwd,
+    workspaceId,
+    labels,
+    ...(fork ? { fork: true } : {}),
+  });
+  await unarchiveAgentState(input.agentStorage, input.agentManager, snapshot.id);
+
+  return {
+    snapshot,
+    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+  };
+}
+
+/** Unarchives the record that imported this provider session before, if there is one. */
+async function restoreImportedRecord(
+  input: ImportProviderSessionInput,
+  cwd: string,
+  workspaceId: string,
+): Promise<ImportedProviderSession | null> {
+  const { provider, providerHandleId } = input.request;
   const currentRecords = await input.agentStorage.listByProviderSession(provider, providerHandleId);
   const allMatchingRecords = await input.agentStorage.listByProviderSession(
     provider,
@@ -257,20 +289,7 @@ async function importProviderSessionNow(
       throw error;
     }
   }
-
-  const snapshot = await input.agentManager.importProviderSession({
-    provider,
-    providerHandleId,
-    cwd,
-    workspaceId,
-    labels,
-  });
-  await unarchiveAgentState(input.agentStorage, input.agentManager, snapshot.id);
-
-  return {
-    snapshot,
-    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
-  };
+  return null;
 }
 
 async function serializeProviderSessionImport<T>(

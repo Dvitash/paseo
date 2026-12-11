@@ -125,6 +125,8 @@ import { storeFetchedAgentDetail } from "./agent-detail";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
+import { forkAgentSession } from "@/client-slash-commands/fork-agent";
+import { openWorkspaceTargetInNewSplit } from "@/workspace-tabs/open-beside";
 
 interface ChatAgentStateShape {
   serverId: string | null;
@@ -1867,7 +1869,10 @@ function AgentComposer({
   );
 }
 
-/** A workspace tab's composer: `/exit` and `/clear` close or retarget the tab. */
+/**
+ * A workspace tab's composer: `/exit` and `/clear` close or retarget the tab, and `/fork` opens
+ * the fork in a new pane beside it.
+ */
 function PaneAgentComposer(props: AgentComposerProps) {
   const { agentId, serverId, cwd } = props;
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -1906,6 +1911,16 @@ function PaneAgentComposer(props: AgentComposerProps) {
       const agent = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
       if (!agent) {
         throw new Error("Agent not found");
+      }
+
+      if (command.kind === "fork-agent") {
+        const forkAgentId = await forkAgentSession({ agent, workspaceId });
+        openWorkspaceTargetInNewSplit({
+          workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
+          target: { kind: "agent", agentId: forkAgentId },
+          parentTabId: tabId,
+        });
+        return;
       }
 
       const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
@@ -1953,8 +1968,8 @@ function PaneAgentComposer(props: AgentComposerProps) {
 
 /**
  * The composer of an embed. It has no tab: `/clear` archives the agent and opens a fresh draft in
- * the agent's workspace, as forking to a tab does. It does not take focus on mount; the plugin's
- * screen decides where the user starts.
+ * the agent's workspace, as forking to a tab does, and `/fork` opens the fork in that workspace.
+ * It does not take focus on mount; the plugin's screen decides where the user starts.
  */
 function EmbeddedAgentComposer({
   options,
@@ -1970,6 +1985,18 @@ function EmbeddedAgentComposer({
       const agent = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
       if (!agent) {
         throw new Error("Agent not found");
+      }
+      if (command.kind === "fork-agent") {
+        if (!agent.workspaceId) {
+          throw new Error("This agent has no workspace to open a fork in");
+        }
+        const forkAgentId = await forkAgentSession({ agent, workspaceId: agent.workspaceId });
+        navigateToWorkspace({
+          serverId,
+          workspaceId: agent.workspaceId,
+          target: { kind: "agent", agentId: forkAgentId },
+        });
+        return;
       }
       if (command.kind === "replace-agent-with-draft") {
         if (!agent.workspaceId) {

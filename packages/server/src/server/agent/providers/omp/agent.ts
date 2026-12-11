@@ -3242,6 +3242,34 @@ export class OmpAgentClient implements AgentClient {
     });
   }
 
+  /**
+   * `omp --fork` copies the session file and its artifacts into a new session, recording
+   * the source as `parentSession`; the process only reports where it wrote the copy.
+   */
+  async forkSession(
+    input: ImportProviderSessionInput,
+    context: ImportProviderSessionContext,
+  ): Promise<string> {
+    const runtimeSession = await this.resolveRuntime(context.config.providerOptions).startSession({
+      cwd: input.cwd,
+      protocolMode: "rpc-ui",
+      env: context.launchContext?.env,
+      wrap: context.launchContext?.wrap,
+      extraArgs: ["--fork", input.providerHandleId, "--no-skills", "--no-title"],
+    });
+    try {
+      const { sessionFile } = await runtimeSession.getState();
+      if (!sessionFile) {
+        throw new Error(
+          `OMP did not report a session file for the fork of ${input.providerHandleId}`,
+        );
+      }
+      return sessionFile;
+    } finally {
+      await runtimeSession.close();
+    }
+  }
+
   async isAvailable(): Promise<boolean> {
     try {
       const launch = await this.resolveOmpLaunch();

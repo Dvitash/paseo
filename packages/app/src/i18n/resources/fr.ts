@@ -243,6 +243,7 @@ export const fr: TranslationResources = {
     clientCommands: {
       archiveAgent: "Archiver l’agent actuel",
       freshDraft: "Archiver cet agent et démarrer un nouveau brouillon",
+      forkAgent: "Dupliquer cette conversation dans un nouveau panneau à côté",
     },
     github: {
       searching: "Recherche…",

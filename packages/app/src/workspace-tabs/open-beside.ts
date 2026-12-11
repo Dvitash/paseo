@@ -214,3 +214,31 @@ export function openWorkspaceTargetBeside(input: OpenWorkspaceTargetInput): stri
     }),
   );
 }
+
+/**
+ * Opens the target in a new pane split off to the right of the pane holding `parentTabId`, and
+ * focuses it. Without split panes, or when that pane cannot split, the target opens like any other.
+ */
+export function openWorkspaceTargetInNewSplit(
+  input: OpenWorkspaceTargetInput & { parentTabId: string },
+): string | null {
+  if (!input.workspaceKey) return null;
+  const store = useWorkspaceLayoutStore.getState();
+  const layout = store.layoutByWorkspace[input.workspaceKey];
+  const parentPane =
+    canOpenBeside() && layout ? findPaneContainingTab(layout.root, input.parentTabId) : null;
+  const paneId = parentPane
+    ? store.splitPaneEmpty(input.workspaceKey, { targetPaneId: parentPane.id, position: "right" })
+    : null;
+  if (!paneId) return openWorkspaceTargetAtLocation({ ...input, location: "main" });
+  return revealWorkspaceTab(
+    input.workspaceKey,
+    store.openTab({
+      workspaceKey: input.workspaceKey,
+      target: input.target,
+      intent: "reveal",
+      placement: { mode: "pane", paneId },
+      parentTabId: input.parentTabId,
+    }),
+  );
+}

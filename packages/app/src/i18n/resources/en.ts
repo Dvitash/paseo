@@ -238,6 +238,7 @@ export const en = {
     clientCommands: {
       archiveAgent: "Archive the current agent",
       freshDraft: "Archive this agent and start a fresh draft",
+      forkAgent: "Fork this chat into a new pane beside it",
     },
     github: {
       searching: "Searching...",

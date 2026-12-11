@@ -2418,6 +2418,8 @@ export class AgentManager {
     cwd: string;
     workspaceId: string;
     labels?: Record<string, string>;
+    /** Fork the provider session first and import the fork. */
+    fork?: boolean;
   }): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     return this.trackAgentRegistrationOperation(
@@ -2432,6 +2434,7 @@ export class AgentManager {
       cwd: string;
       workspaceId: string;
       labels?: Record<string, string>;
+      fork?: boolean;
     },
     resolvedAgentId: string,
   ): Promise<ManagedAgent> {
@@ -2441,6 +2444,10 @@ export class AgentManager {
     const client = await this.requireAvailableClient({ provider: input.provider });
     if (!client.importSession) {
       throw new Error(`Provider '${input.provider}' does not support importing sessions`);
+    }
+    const forkSession = input.fork ? client.forkSession?.bind(client) : undefined;
+    if (input.fork && !forkSession) {
+      throw new Error(`Provider '${input.provider}' does not support forking sessions`);
     }
 
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -2468,12 +2475,16 @@ export class AgentManager {
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    const importContext = { config: providerLaunchConfig, storedConfig, launchContext };
+    const providerHandleId = forkSession
+      ? await forkSession(
+          { providerHandleId: input.providerHandleId, cwd: input.cwd },
+          importContext,
+        )
+      : input.providerHandleId;
     const imported = await client.importSession(
-      {
-        providerHandleId: input.providerHandleId,
-        cwd: input.cwd,
-      },
-      { config: providerLaunchConfig, storedConfig, launchContext },
+      { providerHandleId, cwd: input.cwd },
+      importContext,
     );
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;

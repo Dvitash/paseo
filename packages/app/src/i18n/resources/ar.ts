@@ -240,6 +240,7 @@ export const ar: TranslationResources = {
     clientCommands: {
       archiveAgent: "أرشفة الوكيل الحالي",
       freshDraft: "أرشفة هذا الوكيل وابدأ مسودة جديدة",
+      forkAgent: "تفريع هذه المحادثة إلى جزء جديد بجانبها",
     },
     github: {
       searching: "جارٍ البحث...",

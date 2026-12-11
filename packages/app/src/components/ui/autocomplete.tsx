@@ -16,6 +16,7 @@ import Folder from "lucide-react-native/icons/folder";
 import Puzzle from "lucide-react-native/icons/puzzle";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Sparkles from "lucide-react-native/icons/sparkles";
+import Split from "lucide-react-native/icons/split";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareSlash from "lucide-react-native/icons/square-slash";
 import type { MatchRange } from "@getpaseo/protocol/search/text-match";
@@ -34,6 +35,7 @@ export type AutocompleteOptionIcon =
   | "plugin"
   | "archive"
   | "new-draft"
+  | "fork"
   | "file"
   | "directory";
 
@@ -69,6 +71,7 @@ const ROW_ICONS = {
   plugin: withUnistyles(Puzzle, mutedIconColorMapping),
   archive: withUnistyles(Archive, mutedIconColorMapping),
   "new-draft": withUnistyles(SquarePen, mutedIconColorMapping),
+  fork: withUnistyles(Split, mutedIconColorMapping),
   file: withUnistyles(File, mutedIconColorMapping),
   directory: withUnistyles(Folder, mutedIconColorMapping),
 } satisfies Record<AutocompleteOptionIcon, unknown>;

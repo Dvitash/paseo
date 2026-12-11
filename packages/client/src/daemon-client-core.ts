@@ -267,6 +267,8 @@ interface ImportAgentInputBase {
   /** Import into a fresh workspace for `cwd` instead of the workspace already open there. */
   newWorkspace?: boolean;
   labels?: Record<string, string>;
+  /** Import a fork of the provider session (a copy of its history) instead of the session. */
+  fork?: boolean;
 }
 
 export type ImportAgentInput =
@@ -4374,6 +4376,7 @@ export class DaemonClientCore {
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       ...(input.newWorkspace ? { newWorkspace: true } : {}),
       ...(input.labels && Object.keys(input.labels).length > 0 ? { labels: input.labels } : {}),
+      ...(input.fork ? { fork: true } : {}),
     });
 
     const status = await this.sendRequest({
