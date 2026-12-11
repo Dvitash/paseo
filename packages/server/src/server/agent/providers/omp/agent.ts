@@ -22,6 +22,7 @@ import {
   type AgentMode,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
+  type AgentMetric,
   type AgentProviderNotice,
   type AgentPersistenceHandle,
   type AgentPromptInput,
@@ -567,6 +568,29 @@ function resolveThinkingOptionId(
   return normalizeOmpThinkingOption(currentThinking);
 }
 
+/** OMP's `get_state` reports the running effort in `thinkingLevel` and the selector separately. */
+function autoThinkingLevelFromState(state: OmpSessionState): OmpThinkingLevel | null {
+  if (normalizeOmpThinkingOption(state.configuredThinkingLevel) !== "auto") return null;
+  const level = normalizeOmpThinkingOption(state.thinkingLevel);
+  return level === "auto" ? null : level;
+}
+
+/** Records, on the turn's footer, which effort `auto` ran the turn at. */
+function withAutoThinkingMetric(
+  metrics: AgentMetric[],
+  autoLevel: OmpThinkingLevel | null,
+): AgentMetric[] {
+  if (!autoLevel) return metrics;
+  const metric: AgentMetric = {
+    label: "Thinking",
+    value: `${autoLevel} (auto)`,
+  };
+  const modelIndex = metrics.findIndex((entry) => entry.label === "Model");
+  return modelIndex === -1
+    ? [metric, ...metrics]
+    : [...metrics.slice(0, modelIndex + 1), metric, ...metrics.slice(modelIndex + 1)];
+}
+
 function modelToId(model: OmpModel | null | undefined): string | null {
   return model?.provider && model.id ? `${model.provider}/${model.id}` : null;
 }
@@ -779,6 +803,8 @@ export class OmpAgentSession implements AgentSession {
   private readonly pendingPromptResults = new Map<string, OmpPromptResult>();
   private pendingNoTurnCompletionAbort: AbortController | null = null;
   private lastKnownThinkingOptionId: string | null;
+  /** The effort OMP picked for the current turn while the selector is `auto`; null otherwise. */
+  private autoThinkingLevel: OmpThinkingLevel | null = null;
   private manualCompactionRunning = false;
   private commandCache: AgentSlashCommand[] | null = null;
   private readonly subagentIndex = new OmpSubagentIndex();
@@ -869,6 +895,7 @@ export class OmpAgentSession implements AgentSession {
       normalizeOmpThinkingOption(options.config.thinkingOptionId) ??
       this.state.thinkingLevel ??
       null;
+    this.autoThinkingLevel = autoThinkingLevelFromState(this.state);
     this.attachRuntime(this.runtimeSession);
   }
 
@@ -1225,15 +1252,19 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private runtimeInfoFromState(): AgentRuntimeInfo {
+    const thinkingOptionId = resolveThinkingOptionId(
+      this.lastKnownThinkingOptionId,
+      this.state.thinkingLevel,
+    );
     return {
       provider: this.provider,
       sessionId: this.state.sessionId,
       model: modelToId(this.state.model),
-      thinkingOptionId: resolveThinkingOptionId(
-        this.lastKnownThinkingOptionId,
-        this.state.thinkingLevel,
-      ),
+      thinkingOptionId,
       modeId: this.currentModeId,
+      ...(thinkingOptionId === "auto" && this.autoThinkingLevel
+        ? { extra: { autoThinkingLevel: this.autoThinkingLevel } }
+        : {}),
     };
   }
 
@@ -1663,6 +1694,7 @@ export class OmpAgentSession implements AgentSession {
       normalizeOmpThinkingOption(thinkingOptionId) ?? DEFAULT_OMP_THINKING_LEVEL;
     await this.runtimeSession.setThinkingLevel(thinkingLevel);
     this.lastKnownThinkingOptionId = thinkingLevel;
+    if (thinkingLevel !== "auto") this.autoThinkingLevel = null;
     this.config.thinkingOptionId = thinkingLevel;
     this.state = {
       ...this.state,
@@ -2077,17 +2109,30 @@ export class OmpAgentSession implements AgentSession {
       return false;
     }
     const thinkingLevel = normalizeOmpThinkingOption(event.configured ?? event.thinkingLevel);
-    if (!thinkingLevel || thinkingLevel === this.lastKnownThinkingOptionId) {
-      return true;
+    if (!thinkingLevel) return true;
+    // Under `auto`, OMP re-sends this event whenever it picks a different effort for a turn.
+    const reported =
+      thinkingLevel === "auto" ? normalizeOmpThinkingOption(event.thinkingLevel) : null;
+    const autoLevel = reported === "auto" ? null : reported;
+    const autoLevelChanged = autoLevel !== this.autoThinkingLevel;
+    this.autoThinkingLevel = autoLevel;
+    if (thinkingLevel !== this.lastKnownThinkingOptionId) {
+      this.lastKnownThinkingOptionId = thinkingLevel;
+      this.config.thinkingOptionId = thinkingLevel;
+      this.state = { ...this.state, thinkingLevel };
+      this.emit({
+        type: "thinking_option_changed",
+        provider: this.provider,
+        thinkingOptionId: thinkingLevel,
+      });
     }
-    this.lastKnownThinkingOptionId = thinkingLevel;
-    this.config.thinkingOptionId = thinkingLevel;
-    this.state = { ...this.state, thinkingLevel };
-    this.emit({
-      type: "thinking_option_changed",
-      provider: this.provider,
-      thinkingOptionId: thinkingLevel,
-    });
+    if (autoLevelChanged) {
+      this.emit({
+        type: "model_changed",
+        provider: this.provider,
+        runtimeInfo: this.runtimeInfoFromState(),
+      });
+    }
     return true;
   }
 
@@ -2695,7 +2740,10 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     const finalUsage = this.usagePoller.completeTurn(turnId);
-    const metrics = measuredTurnMetrics(this.turnMeter.finish(Date.now()));
+    const metrics = withAutoThinkingMetric(
+      measuredTurnMetrics(this.turnMeter.finish(Date.now())),
+      this.lastKnownThinkingOptionId === "auto" ? this.autoThinkingLevel : null,
+    );
     this.resetActiveTurn({ terminalizeWork: false });
     this.emit({
       type: "turn_completed",
@@ -2783,6 +2831,8 @@ export class OmpAgentSession implements AgentSession {
   private installState(state: OmpSessionState): void {
     const before = this.state.fastModeEnabled;
     this.state = state;
+    const autoLevel = autoThinkingLevelFromState(state);
+    if (autoLevel) this.autoThinkingLevel = autoLevel;
     if (this.state.fastModeEnabled !== before && typeof this.state.fastModeEnabled === "boolean") {
       this.rememberFastMode(this.state.fastModeEnabled);
       this.emit({
@@ -3113,11 +3163,15 @@ export class OmpAgentClient implements AgentClient {
       });
       if (!runtimeSession) throw new Error("OMP catalog runtime did not start");
       const catalogSession = runtimeSession;
-      const models = (
-        await runProviderRefreshActivity(context, "get_available_models", () =>
-          catalogSession.getAvailableModels(null),
-        )
-      ).map((model) => mapOmpModel(model, this.provider));
+      const [ompModels, state] = await runProviderRefreshActivity(
+        context,
+        "get_available_models",
+        () => Promise.all([catalogSession.getAvailableModels(null), catalogSession.getState()]),
+      );
+      const configuredThinking = normalizeOmpThinkingOption(state.configuredThinkingLevel);
+      const models = ompModels.map((model) =>
+        mapOmpModel(model, this.provider, configuredThinking),
+      );
       return { models, modes: [...OMP_MODES] };
     } finally {
       context?.signal.removeEventListener("abort", handleAbort);

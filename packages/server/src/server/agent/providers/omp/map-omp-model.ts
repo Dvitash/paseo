@@ -39,8 +39,19 @@ function mapThinkingOption(
   return mapped;
 }
 
-export function mapOmpModel(model: OmpModel, provider: AgentProvider): AgentModelDefinition {
-  const { thinkingOptions, defaultThinkingOptionId } = resolveOmpThinkingConfig(model);
+/**
+ * `configuredDefault` is the user's OMP `defaultThinkingLevel`; it wins over the model's own
+ * default whenever the model offers it, so new agents start where a fresh `omp` would.
+ */
+export function mapOmpModel(
+  model: OmpModel,
+  provider: AgentProvider,
+  configuredDefault?: OmpThinkingLevel | null,
+): AgentModelDefinition {
+  const { thinkingOptions, defaultThinkingOptionId } = resolveOmpThinkingConfig(
+    model,
+    configuredDefault ?? null,
+  );
   return {
     provider,
     id: `${model.provider}/${model.id}`,
@@ -55,7 +66,10 @@ export function mapOmpModel(model: OmpModel, provider: AgentProvider): AgentMode
   };
 }
 
-function resolveOmpThinkingConfig(model: OmpModel): {
+function resolveOmpThinkingConfig(
+  model: OmpModel,
+  configuredDefault: OmpThinkingLevel | null,
+): {
   thinkingOptions: AgentSelectOption[] | undefined;
   defaultThinkingOptionId: string | undefined;
 } {
@@ -63,29 +77,28 @@ function resolveOmpThinkingConfig(model: OmpModel): {
     return { thinkingOptions: undefined, defaultThinkingOptionId: undefined };
   }
   const efforts = model.thinking?.efforts;
-  if (!efforts || efforts.length === 0) {
-    // Older omp versions don't report per-model thinking config; expose the full set.
-    return {
-      thinkingOptions: OMP_THINKING_OPTIONS.map((option) => mapThinkingOption(option)),
-      defaultThinkingOptionId: DEFAULT_OMP_THINKING_LEVEL,
-    };
-  }
-  const effortSet = new Set(efforts);
-  const filtered = OMP_THINKING_OPTIONS.filter((option) => effortSet.has(option.id));
+  const filtered = efforts
+    ? OMP_THINKING_OPTIONS.filter((option) => efforts.includes(option.id))
+    : [];
   if (filtered.length === 0) {
-    // All reported efforts are unrecognized; fall back to the full set with the standard default.
+    // Older omp versions don't report per-model thinking config, or every reported effort is
+    // unrecognized: expose the full set.
+    const defaultThinkingOptionId = configuredDefault ?? DEFAULT_OMP_THINKING_LEVEL;
     return {
-      thinkingOptions: OMP_THINKING_OPTIONS.map((option) => mapThinkingOption(option)),
-      defaultThinkingOptionId: DEFAULT_OMP_THINKING_LEVEL,
+      thinkingOptions: OMP_THINKING_OPTIONS.map((option) =>
+        mapThinkingOption(option, option.id === defaultThinkingOptionId),
+      ),
+      defaultThinkingOptionId,
     };
   }
-  const reportedDefault = model.thinking?.defaultLevel;
-  const defaultThinkingOptionId =
-    reportedDefault && filtered.some((option) => option.id === reportedDefault)
-      ? reportedDefault
-      : (filtered[0]?.id ?? DEFAULT_OMP_THINKING_LEVEL);
   // `auto` is a session-level OMP mode, never a per-model effort, so models do not list it.
   const options = [OMP_THINKING_OPTIONS[0], ...filtered.filter((option) => option.id !== "auto")];
+  const defaultThinkingOptionId =
+    [configuredDefault, model.thinking?.defaultLevel].find(
+      (level) => level && options.some((option) => option.id === level),
+    ) ??
+    filtered[0]?.id ??
+    DEFAULT_OMP_THINKING_LEVEL;
   return {
     thinkingOptions: options.map((option) =>
       mapThinkingOption(option, option.id === defaultThinkingOptionId),

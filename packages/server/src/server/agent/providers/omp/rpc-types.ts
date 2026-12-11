@@ -151,6 +151,8 @@ export const OmpSessionStateSchema = z
   .object({
     model: OmpModelSchema.nullable().optional(),
     thinkingLevel: OmpThinkingLevelSchema.optional(),
+    /** The level OMP's settings pick for new sessions (`defaultThinkingLevel`), e.g. `auto`. */
+    configuredThinkingLevel: z.string().optional(),
     isStreaming: z.boolean(),
     isCompacting: z.boolean(),
     hasPendingAsyncWork: z.boolean().optional(),

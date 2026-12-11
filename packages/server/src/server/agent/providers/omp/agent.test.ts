@@ -1175,6 +1175,42 @@ describe("OMP agent client and session", () => {
     expect(omp.eventTypes().filter((type) => type === "thinking_option_changed")).toHaveLength(2);
   });
 
+  test("reports the effort auto picks for each turn", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ thinkingOptionId: "auto" });
+    const runtime = omp.runtime();
+    const autoEvent = (thinkingLevel: string) =>
+      OmpRuntimeEventSchema.parse({
+        type: "thinking_level_changed",
+        thinkingLevel,
+        configured: "auto",
+      });
+
+    runtime.emit(autoEvent("low"));
+    await waitForImmediate();
+    expect((await omp.requireSession().getRuntimeInfo()).extra).toEqual({
+      autoThinkingLevel: "low",
+    });
+
+    runtime.emit(autoEvent("high"));
+    await waitForImmediate();
+    expect((await omp.requireSession().getRuntimeInfo()).extra).toEqual({
+      autoThinkingLevel: "high",
+    });
+    expect(omp.eventTypes().filter((type) => type === "model_changed")).toHaveLength(2);
+
+    runtime.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "thinking_level_changed",
+        thinkingLevel: "medium",
+      }),
+    );
+    await waitForImmediate();
+    const info = await omp.requireSession().getRuntimeInfo();
+    expect(info.thinkingOptionId).toBe("medium");
+    expect(info.extra).toBeUndefined();
+  });
+
   test("shows OMP's fallback model without persisting it as the selected model", async () => {
     const omp = new OmpHarness();
     await omp.start({ model: "openrouter/google/gemini-3.8-flash" });

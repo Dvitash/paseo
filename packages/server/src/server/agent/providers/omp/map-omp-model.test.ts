@@ -31,6 +31,21 @@ describe("mapOmpModel thinking options", () => {
     expect(result.thinkingOptions?.find((option) => option.isDefault)?.id).toBe("xhigh");
   });
 
+  test("prefers the user's OMP default thinking level over the model's", () => {
+    const model = baseModel({
+      reasoning: true,
+      thinking: {
+        mode: "effort",
+        efforts: ["high", "xhigh"],
+        defaultLevel: "xhigh",
+      },
+    });
+
+    expect(mapOmpModel(model, "omp", "auto").defaultThinkingOptionId).toBe("auto");
+    // A configured level the model doesn't offer falls back to the model's default.
+    expect(mapOmpModel(model, "omp", "low").defaultThinkingOptionId).toBe("xhigh");
+  });
+
   test("exposes the full set when reasoning is true but no thinking config is reported", () => {
     const model = baseModel({ reasoning: true });
 

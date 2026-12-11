@@ -139,6 +139,8 @@ interface ControlledAgentControlsProps {
   thinkingOptions?: AgentControlOption[];
   selectedThinkingOptionId?: string;
   onSelectThinkingOption?: (thinkingOptionId: string) => void;
+  /** The effort the provider picked for the current turn while thinking is `auto`. */
+  autoThinkingLevel?: string | null;
   disabled?: boolean;
   isModelLoading?: boolean;
   modelSelectorProviders?: ProviderSelectorProvider[];
@@ -381,6 +383,7 @@ type AgentControlsSlice = {
   options: ProviderOptions | undefined;
   controls: AgentOptionControl[] | undefined;
   runtimeThinkingOptionId: string | null;
+  autoThinkingLevel: string | null;
   thinkingOptionId: string | null | undefined;
 } | null;
 
@@ -401,8 +404,32 @@ function selectAgentControlsSlice(
     options: currentAgent.options,
     controls: currentAgent.controls,
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
+    autoThinkingLevel: readAutoThinkingLevel(currentAgent.runtimeInfo?.extra),
     thinkingOptionId: currentAgent.thinkingOptionId,
   };
+}
+
+function readAutoThinkingLevel(extra: Record<string, unknown> | undefined): string | null {
+  const level = extra?.autoThinkingLevel;
+  return typeof level === "string" && level.length > 0 ? level : null;
+}
+
+/** Auto shows the effort it picked for the current turn beside it: "Auto · High". */
+function resolveThinkingDisplayLabel(input: {
+  options: AgentControlOption[];
+  selectedId: string | undefined;
+  autoThinkingLevel: string | null | undefined;
+  fallback: string;
+}): string {
+  const label = findOptionLabel(input.options, input.selectedId, input.fallback);
+  const level = input.autoThinkingLevel;
+  if (input.selectedId !== "auto" || !level) return label;
+  const levelLabel = findOptionLabel(
+    input.options,
+    level,
+    level.charAt(0).toUpperCase() + level.slice(1),
+  );
+  return `${label} · ${levelLabel}`;
 }
 
 function resolveSnapshotModeIds(
@@ -448,6 +475,7 @@ function ControlledAgentControls({
   thinkingOptions,
   selectedThinkingOptionId,
   onSelectThinkingOption,
+  autoThinkingLevel,
   disabled = false,
   isModelLoading = false,
   modelSelectorProviders,
@@ -495,11 +523,12 @@ function ControlledAgentControls({
     () => toThinkingControlOptions(thinkingOptions),
     [thinkingOptions],
   );
-  const displayThinking = findOptionLabel(
-    formattedThinkingOptions,
-    selectedThinkingOptionId,
-    formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
-  );
+  const displayThinking = resolveThinkingDisplayLabel({
+    options: formattedThinkingOptions,
+    selectedId: selectedThinkingOptionId,
+    autoThinkingLevel,
+    fallback: formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
+  });
 
   const hasAnyControl = resolveHasAnyControl({
     canSelectModel,
@@ -1136,6 +1165,9 @@ function resolveControlledAgentControlsProps(input: {
   handleSelectProviderAndModel: (provider: string, modelId: string) => void;
   snapshotIsLoading: boolean;
   selectedProviderIsLoading: boolean;
+  /** A staged provider switch has no live turn, so it never shows auto's pick. */
+  hasStagedSwitch: boolean;
+  autoThinkingLevel: string | null;
 }) {
   return {
     provider: input.effectiveProvider ?? input.liveProvider,
@@ -1146,6 +1178,7 @@ function resolveControlledAgentControlsProps(input: {
       ? input.handleSelectProviderAndModel
       : undefined,
     isModelLoading: input.snapshotIsLoading || input.selectedProviderIsLoading,
+    autoThinkingLevel: input.hasStagedSwitch ? null : input.autoThinkingLevel,
   };
 }
 
@@ -1686,6 +1719,8 @@ export const AgentControls = memo(function AgentControls({
     handleSelectProviderAndModel,
     snapshotIsLoading,
     selectedProviderIsLoading,
+    hasStagedSwitch: Boolean(activeStagedSwitch),
+    autoThinkingLevel: agent.autoThinkingLevel,
   });
 
   return (
