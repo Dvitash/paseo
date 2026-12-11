@@ -19307,3 +19307,60 @@ test("initialTimeline preserves outer providerMessageId across split bundled use
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("predicts with the same provider's small model after a reply and clears suggestions on the next run", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "paseo-prompt-"));
+  const client = new TestAgentClient();
+  const config = { provider: "codex", cwd };
+  const main = new TestAgentSession(config);
+  const side = new TestAgentSession(config);
+  const run = vi.spyOn(side, "run").mockResolvedValue({
+    sessionId: side.id,
+    finalText: "1. run tests\nRun tests!\ncommit it",
+    timeline: [],
+  });
+  const close = vi.spyOn(side, "close");
+  const create = vi
+    .spyOn(client, "createSession")
+    .mockResolvedValueOnce(main)
+    .mockResolvedValue(side);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    registry: new AgentStorage(join(cwd, "agents"), logger),
+    predictionCatalog: {
+      getProvider: async ({ provider }) => ({
+        provider,
+        enabled: true,
+        status: "ready",
+        ...(await client.fetchCatalog()),
+      }),
+    },
+  });
+  const agent = await manager.createAgent(config, undefined, { workspaceId: undefined });
+  const turn = { provider: "codex", turnId: "first" };
+  main.pushEvent({ ...turn, type: "turn_started" });
+  main.pushEvent({
+    ...turn,
+    type: "timeline",
+    item: { type: "user_message", text: "fix the issue" },
+  });
+  main.pushEvent({
+    ...turn,
+    type: "timeline",
+    item: { type: "assistant_message", text: "fixed it" },
+  });
+  main.pushEvent({ ...turn, type: "turn_completed" });
+  await vi.waitFor(() =>
+    expect(manager.getAgent(agent.id)?.composerPredictions).toEqual(["run tests", "commit it"]),
+  );
+  expect(create).toHaveBeenLastCalledWith(
+    expect.objectContaining({ provider: "codex", model: "gpt-5.4-mini", internal: true }),
+    undefined,
+    { persistSession: false },
+  );
+  expect(run).toHaveBeenCalledWith(expect.stringContaining("fixed it"));
+  expect(close).toHaveBeenCalledOnce();
+  main.pushEvent({ ...turn, type: "turn_started", turnId: "second" });
+  await vi.waitFor(() => expect(manager.getAgent(agent.id)?.composerPredictions).toBeNull());
+});

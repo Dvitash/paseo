@@ -1079,6 +1079,7 @@ async function assemblePaseoDaemon({
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
+    predictionCatalog: providerSnapshotManager,
     observePrompt: (text) => observePrompt(config.paseoHome, text),
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,

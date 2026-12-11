@@ -1,3 +1,5 @@
+import { predictPrompts, smallModel } from "./composer-predictions.js";
+import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -574,6 +576,7 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
+  predictionCatalog?: Pick<ProviderSnapshotManager, "getProvider">;
   observePrompt?: (text: string) => Promise<void>;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
@@ -1316,6 +1319,8 @@ export class AgentManager {
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   private readonly observePrompt?: AgentManagerOptions["observePrompt"];
+  private readonly predictionCatalog?: AgentManagerOptions["predictionCatalog"];
+  private readonly predictions = new WeakMap<ActiveManagedAgent, AbortController>();
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
@@ -1340,6 +1345,7 @@ export class AgentManager {
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.observePrompt = options.observePrompt;
+    this.predictionCatalog = options.predictionCatalog;
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
       reloadSessionCloseMs:
@@ -5163,6 +5169,8 @@ export class AgentManager {
   }
 
   private openActiveTurn(agent: ActiveManagedAgent, turnId: string, startedAt: Date): void {
+    this.predictions.get(agent)?.abort();
+    agent.composerPredictions = null;
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
   }
@@ -6821,6 +6829,7 @@ export class AgentManager {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
+    this.predictions.get(agent)?.abort();
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     if (agent.unsubscribeSession) {
@@ -7274,6 +7283,55 @@ export class AgentManager {
     } else if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
       // Publish autonomous readiness only after the tracked run has settled.
       this.emitState(agent, { finishedTurnId: eventTurnId });
+    }
+    if (event.type === "turn_completed" && terminalDisposition !== "stale")
+      void this.offerPredictions(agent);
+  }
+
+  private shouldPredict(agent: ActiveManagedAgent) {
+    return (
+      agent.lifecycle === "idle" &&
+      agent.provider !== "omp" &&
+      !agent.internal &&
+      !agent.background &&
+      !getParentAgentIdFromLabels(agent.labels) &&
+      !agent.composerPredictions?.length
+    );
+  }
+
+  private async offerPredictions(agent: ActiveManagedAgent) {
+    if (!this.shouldPredict(agent)) return;
+    const client = this.clients.get(agent.provider);
+    if (!client || !this.predictionCatalog) return;
+    this.predictions.get(agent)?.abort();
+    const controller = new AbortController();
+    this.predictions.set(agent, controller);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    const { provider, cwd } = agent;
+    try {
+      const entry = await this.predictionCatalog.getProvider({ provider, cwd, wait: true });
+      if (!entry.enabled || entry.provider !== provider || signal.aborted) return;
+      const model = smallModel(entry.models ?? [], agent.runtimeInfo?.model ?? agent.config.model);
+      if (!model) return;
+      const { rows } = await this.timeline.fetch(
+        { agentId: agent.id },
+        { direction: "tail", limit: 64 },
+      );
+      const choices = await predictPrompts(
+        client,
+        cwd,
+        model,
+        rows.map((row) => row.item),
+        signal,
+      );
+      if (!choices || signal.aborted || !this.shouldPredict(agent) || agent.provider !== provider)
+        return;
+      agent.composerPredictions = choices;
+      this.emitState(agent, { persist: false });
+    } catch {
+      this.logger.debug({ provider, agentId: agent.id }, "Composer prediction unavailable");
+    } finally {
+      if (this.predictions.get(agent) === controller) this.predictions.delete(agent);
     }
   }
 

@@ -1,3 +1,9 @@
+import {
+  PREDICTION_PROMPT,
+  PREDICTION_PARSER_SOURCE,
+  MAX_PREDICTION_CHOICES,
+  MAX_PREDICTION_LENGTH,
+} from "../../composer-predictions.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,79 +13,6 @@ import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 
 export const OMP_BACKGROUND_WORK_STATUS_KEY = "paseo:background-work";
 export const OMP_COMPOSER_PREDICTIONS_STATUS_KEY = "paseo:next-prompt";
-
-/** Reply the prediction prompt asks for when the model has no confident guess. */
-const PREDICTION_SKIP_REPLY = "NO_PREDICTION";
-/** Most alternatives one prediction asks for and the composer offers. */
-const MAX_PREDICTION_CHOICES = 4;
-/** Longer replies are rambling, not a message the user would type; dropped. */
-const MAX_PREDICTION_LENGTH = 500;
-
-// OMP's own composer prediction prompt (`composer-prediction-user.md`) rendered with alternatives on.
-const PREDICTION_PROMPT = `<composer-prediction>
-Predict the user's next message in this conversation. Reply with up to ${MAX_PREDICTION_CHOICES} different messages they might send next, one per line, most likely first, each exactly as the user would type it.
-- Write as the user: their voice, language, tone, and typical length, judged only from messages they typed themselves. Mirror how they phrase requests.
-- Follow up on the latest assistant reply: approve, redirect, ask for the next step, or report a result.
-- Make each line a different next step or intent, never a rewording of another line. Include only plausible ones; fewer lines is fine.
-- One message per line. No numbering, bullets, quotes, preamble, or markdown.
-- Keep each short; usually under 20 words.
-- The user is the person at the keyboard. Messages attributed to another agent, session, or tool are relayed, not theirs: \`<irc>\` blocks, and pasted notes headed with a sender (e.g. "Note from the build session: …", "From LEAD: …"). Never predict a relay or write in its sender's voice.
-- No confident guess: reply exactly ${PREDICTION_SKIP_REPLY}
-</composer-prediction>`;
-
-/**
- * Port of OMP's `parseComposerPredictions`, run inside the extension. Exported from the generated
- * module so tests exercise the exact source OMP loads.
- */
-const PREDICTION_PARSER_SOURCE = String.raw`
-const SKIP_REPLY = ${JSON.stringify(PREDICTION_SKIP_REPLY)};
-const MAX_PREDICTION_LENGTH = ${MAX_PREDICTION_LENGTH};
-const MAX_PREDICTION_CHOICES = ${MAX_PREDICTION_CHOICES};
-// One pair of double quotes, curly quotes or backticks around the whole reply.
-const WRAPPING_QUOTES = /^(?:"([^"]*)"|\u201c([^\u201c\u201d]*)\u201d|\x60([^\x60]*)\x60)$/;
-// A list marker some models put before each alternative despite the prompt.
-const LIST_MARKER = /^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+/;
-// Everything but letters and digits, so alternatives differing only in case or punctuation fold together.
-const NON_WORD = /[^\p{L}\p{N}]+/gu;
-const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -\/]*[@-~]/g;
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
-// OMP secret placeholders: a prediction must never offer one as text to type.
-const SECRET_PLACEHOLDER = /\$\$(?:[A-Z0-9]+_)?[A-Z0-9]{4,}(?::[ULCM])?\$\$/;
-
-function parseComposerPrediction(reply) {
-  let text = reply.replace(ANSI_ESCAPE, "").replace(CONTROL, "").replace(/\s+/g, " ").trim();
-  const quoted = WRAPPING_QUOTES.exec(text);
-  if (quoted) text = (quoted[1] ?? quoted[2] ?? quoted[3] ?? "").trim();
-  if (!text || text.includes(SKIP_REPLY) || text.length > MAX_PREDICTION_LENGTH) return undefined;
-  if (SECRET_PLACEHOLDER.test(text)) return undefined;
-  return text;
-}
-
-export function parseComposerPredictions(reply, max = MAX_PREDICTION_CHOICES) {
-  if (typeof reply !== "string") return undefined;
-  const lines = reply
-    .split(/\r?\n/)
-    .map((raw) => raw.replace(LIST_MARKER, ""))
-    .filter((line) => line.trim());
-  const choices = [];
-  const seen = new Set();
-  for (const [i, line] of lines.entries()) {
-    if (choices.length === max) break;
-    // A skip in place of the most likely message declines the whole prediction.
-    if (choices.length === 0 && line.includes(SKIP_REPLY)) return undefined;
-    const text = parseComposerPrediction(line);
-    if (!text) continue;
-    // "Here are some options:" introducing the alternatives below it.
-    if (i === 0 && i < lines.length - 1 && text.endsWith(":")) continue;
-    // Lines with no letters or digits fold to nothing; compare those verbatim.
-    const key = text.toLowerCase().replace(NON_WORD, " ").trim() || text;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    choices.push(text);
-  }
-  return choices.length > 0 ? choices : undefined;
-}
-`;
 
 export interface OmpIntegrationExtensionFile {
   path: string;
