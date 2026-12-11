@@ -184,7 +184,7 @@ import {
   WorkspacePaneContent,
   type WorkspacePaneContentModel,
 } from "@/screens/workspace/workspace-pane-content";
-import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
+import { MOUNTED_TAB_CAP, useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { SheetTabs } from "@/screens/workspace/sheet-tabs";
@@ -2691,7 +2691,7 @@ function WorkspaceScreenContent({
     activeTabId,
     allTabIds: focusedPaneTabIds,
     retainedTabIds: modifiedFocusedPaneTabIds,
-    cap: 3,
+    cap: MOUNTED_TAB_CAP,
   });
   const mountedFocusedPaneTabIds = useMemo(
     () => focusedPaneTabIds.filter((tabId) => mountedFocusedPaneTabIdsSet.has(tabId)),

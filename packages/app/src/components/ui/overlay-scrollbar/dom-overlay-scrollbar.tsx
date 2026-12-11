@@ -26,7 +26,8 @@ export function DomOverlayScrollbar({
   useLayoutEffect(() => {
     const scrollContainer = scrollContainerRef.current;
     if (!scrollContainer) return;
-    syncMetrics();
+    // The observer reports both boxes before the next paint, so reading the metrics here would only
+    // force an extra layout, once per scrollbar each time a retained chat is shown again.
     scrollContainer.addEventListener("scroll", syncMetrics, { passive: true });
     const observer = new ResizeObserver(syncMetrics);
     observer.observe(scrollContainer);

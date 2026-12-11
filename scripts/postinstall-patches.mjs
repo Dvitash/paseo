@@ -57,6 +57,13 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/react-dom",
     patchPrefix: "react-dom+",
   },
+  // Web onLayout: measure every resized view in one task and report a layout only when it changes.
+  // Upstream ran a timer and a layout walk per view, so showing a retained panel fired onLayout for
+  // every view in it and forced a layout between each. No upstream fix; keep while on RN-web 0.21.
+  {
+    nodeModulesPath: "node_modules/react-native-web",
+    patchPrefix: "react-native-web+",
+  },
   // Backport of https://github.com/software-mansion/react-native-reanimated/pull/10435
   // (Reanimated 4.7.1): skip synchronous Android prop updates for unmounted view tags
   // instead of throwing and printing a full stack trace on the UI thread per tag per event.

@@ -195,7 +195,8 @@ describe("splitWebVirtualizedHistory", () => {
   });
 
   it("keeps a turn that fits under the cap mounted together", () => {
-    const items = Array.from({ length: 40 }, (_, index) => ({
+    const length = MAX_MOUNTED_WEB_WINDOW_ITEMS - 5;
+    const items = Array.from({ length }, (_, index) => ({
       ...toolCall(`t${index}`, index),
       turnId: "short",
     }));
@@ -206,7 +207,7 @@ describe("splitWebVirtualizedHistory", () => {
     });
 
     expect(window.virtualizedEntries).toHaveLength(0);
-    expect(window.mountedEntries).toHaveLength(40);
+    expect(window.mountedEntries).toHaveLength(length);
   });
 });
 

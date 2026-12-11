@@ -28,13 +28,19 @@ export function MessagePreview({ itemId, children }: { itemId: string; children:
   const { expanded, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
   const bodyRef = useRef<View>(null);
   const [overflowing, setOverflowing] = useState(false);
+  const measuredRef = useRef(false);
   // A hidden panel lays out at zero height, which says nothing about the message.
   const applyBodyHeight = useCallback((height: number) => {
-    if (height > 0) setOverflowing(height > PREVIEW_HEIGHT);
+    if (height <= 0) return;
+    measuredRef.current = true;
+    setOverflowing(height > PREVIEW_HEIGHT);
   }, []);
   // Measure in the commit that mounts the body: an update from a layout effect paints with it, so
   // the first frame already shows the fade and the control. `onLayout` only lands after paint.
+  // A retained chat shown again runs this effect again; it already has a height, and reading one
+  // would force a layout per message in that commit.
   useLayoutEffect(() => {
+    if (measuredRef.current) return;
     applyBodyHeight(bodyRef.current!.getBoundingClientRect().height);
   }, [applyBodyHeight]);
   const measure = useCallback(

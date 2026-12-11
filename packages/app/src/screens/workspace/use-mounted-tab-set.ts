@@ -48,6 +48,12 @@ function deriveMountedTabLru(input: DeriveMountedTabLruInput): string[] {
   return next;
 }
 
+/**
+ * Tabs a pane keeps mounted besides the active one's modified siblings. Showing a kept tab costs a
+ * fraction of mounting it again, so this covers the tabs a person cycles through.
+ */
+export const MOUNTED_TAB_CAP = 8;
+
 export function useMountedTabSet(input: UseMountedTabSetInput): UseMountedTabSetResult {
   const { activeTabId, allTabIds, cap } = input;
   const allTabIdsKey = allTabIds.join("\u0000");

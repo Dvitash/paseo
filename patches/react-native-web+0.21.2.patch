@@ -1,0 +1,303 @@
+diff --git a/node_modules/react-native-web/dist/cjs/modules/useElementLayout/index.js b/node_modules/react-native-web/dist/cjs/modules/useElementLayout/index.js
+index f302870..0e72b15 100644
+--- a/node_modules/react-native-web/dist/cjs/modules/useElementLayout/index.js
++++ b/node_modules/react-native-web/dist/cjs/modules/useElementLayout/index.js
+@@ -4,7 +4,6 @@ var _interopRequireDefault = require("@babel/runtime/helpers/interopRequireDefau
+ exports.__esModule = true;
+ exports.default = useElementLayout;
+ var _useLayoutEffect = _interopRequireDefault(require("../useLayoutEffect"));
+-var _UIManager = _interopRequireDefault(require("../../exports/UIManager"));
+ var _canUseDom = _interopRequireDefault(require("../canUseDom"));
+ /**
+  * Copyright (c) Nicolas Gallagher.
+@@ -18,39 +17,114 @@ var _canUseDom = _interopRequireDefault(require("../canUseDom"));
+ var DOM_LAYOUT_HANDLER_NAME = '__reactLayoutHandler';
+ var didWarn = !_canUseDom.default;
+ var resizeObserver = null;
++
++// Paseo: views that resized since the last flush. Upstream measured each view in its own timer
++// with an offsetParent walk to the root, and reported every change: showing or hiding a panel ran
++// a timer, thousands of layout reads and a handler for every view in it, with zero sizes on hide
++// and the old sizes again on show.
++var pendingLayoutNodes = new Set();
++var layoutFlushScheduled = false;
++var DOM_LAYOUT_NAME = '__reactLayout';
++// The upstream walk, kept for the rare view whose parent is not its offset parent, and for the
++// page position, which few handlers read.
++function getRect(node) {
++  var height = node.offsetHeight;
++  var width = node.offsetWidth;
++  var left = node.offsetLeft;
++  var top = node.offsetTop;
++  node = node.offsetParent;
++  while (node && node.nodeType === 1 /* Node.ELEMENT_NODE */) {
++    left += node.offsetLeft + node.clientLeft - node.scrollLeft;
++    top += node.offsetTop + node.clientTop - node.scrollTop;
++    node = node.offsetParent;
++  }
++  top -= window.scrollY;
++  left -= window.scrollX;
++  return { width, height, top, left };
++}
++// The view's offset within its parent, as the upstream walk computes it but without walking: a
++// view is positioned, so its parent is almost always its offset parent. Offsets ignore
++// transforms, which inverted lists rely on.
++function getOffsetInParent(node, parent) {
++  var offsetParent = node.offsetParent;
++  if (offsetParent === parent) {
++    return {
++      x: node.offsetLeft + parent.clientLeft - parent.scrollLeft,
++      y: node.offsetTop + parent.clientTop - parent.scrollTop
++    };
++  }
++  if (offsetParent != null && offsetParent === parent.offsetParent) {
++    return { x: node.offsetLeft - parent.offsetLeft, y: node.offsetTop - parent.offsetTop };
++  }
++  var rect = getRect(node);
++  var parentRect = getRect(parent);
++  return { x: rect.left - parentRect.left, y: rect.top - parentRect.top };
++}
++function defineLazyPagePosition(layout, node) {
++  var rect = null;
++  var read = () => rect !== null ? rect : rect = getRect(node);
++  Object.defineProperty(layout, 'left', { enumerable: true, get: () => read().left });
++  Object.defineProperty(layout, 'top', { enumerable: true, get: () => read().top });
++}
++// Measures every pending view before calling any handler, so the handlers' updates cannot force a
++// layout between two measurements. Like native, a view reports a layout only when it changes. A
++// hidden view reports a zero size, but one inside a hidden parent (a hidden panel) keeps its last
++// layout.
++function flushLayouts() {
++  layoutFlushScheduled = false;
++  var nodes = Array.from(pendingLayoutNodes);
++  pendingLayoutNodes.clear();
++  var changes = [];
++  for (var i = 0; i < nodes.length; i++) {
++    var node = nodes[i];
++    var relativeNode = node.parentNode;
++    if (typeof node[DOM_LAYOUT_HANDLER_NAME] !== 'function' || !node.isConnected || !relativeNode || relativeNode.nodeType !== 1 /* Node.ELEMENT_NODE */) continue;
++    var layout;
++    if (node.getClientRects().length > 0) {
++      var offset = getOffsetInParent(node, relativeNode);
++      layout = { x: offset.x, y: offset.y, width: node.offsetWidth, height: node.offsetHeight };
++    } else if (relativeNode.getClientRects().length > 0) {
++      // The view itself is hidden: it takes no room.
++      layout = { x: 0, y: 0, width: 0, height: 0 };
++    } else {
++      continue;
++    }
++    var last = node[DOM_LAYOUT_NAME];
++    if (last && last.x === layout.x && last.y === layout.y && last.width === layout.width && last.height === layout.height) continue;
++    defineLazyPagePosition(layout, node);
++    node[DOM_LAYOUT_NAME] = layout;
++    changes.push([node, layout]);
++  }
++  changes.forEach(([node, layout]) => {
++    var onLayout = node[DOM_LAYOUT_HANDLER_NAME];
++    if (typeof onLayout !== 'function') return;
++    var event = {
++      // $FlowFixMe
++      nativeEvent: {
++        layout
++      },
++      timeStamp: Date.now()
++    };
++    Object.defineProperty(event.nativeEvent, 'target', {
++      enumerable: true,
++      get: () => node
++    });
++    onLayout(event);
++  });
++}
+ function getResizeObserver() {
+   if (_canUseDom.default && typeof window.ResizeObserver !== 'undefined') {
+     if (resizeObserver == null) {
+       resizeObserver = new window.ResizeObserver(function (entries) {
+         entries.forEach(entry => {
+-          var node = entry.target;
+-          var onLayout = node[DOM_LAYOUT_HANDLER_NAME];
+-          if (typeof onLayout === 'function') {
+-            // We still need to measure the view because browsers don't yet provide
+-            // border-box dimensions in the entry
+-            _UIManager.default.measure(node, (x, y, width, height, left, top) => {
+-              var event = {
+-                // $FlowFixMe
+-                nativeEvent: {
+-                  layout: {
+-                    x,
+-                    y,
+-                    width,
+-                    height,
+-                    left,
+-                    top
+-                  }
+-                },
+-                timeStamp: Date.now()
+-              };
+-              Object.defineProperty(event.nativeEvent, 'target', {
+-                enumerable: true,
+-                get: () => entry.target
+-              });
+-              onLayout(event);
+-            });
++          if (typeof entry.target[DOM_LAYOUT_HANDLER_NAME] === 'function') {
++            pendingLayoutNodes.add(entry.target);
+           }
+         });
++        if (!layoutFlushScheduled && pendingLayoutNodes.size > 0) {
++          layoutFlushScheduled = true;
++          setTimeout(flushLayouts, 0);
++        }
+       });
+     }
+   } else if (!didWarn) {
+diff --git a/node_modules/react-native-web/dist/modules/useElementLayout/index.js b/node_modules/react-native-web/dist/modules/useElementLayout/index.js
+index cd75e40..07900a3 100644
+--- a/node_modules/react-native-web/dist/modules/useElementLayout/index.js
++++ b/node_modules/react-native-web/dist/modules/useElementLayout/index.js
+@@ -8,44 +8,118 @@
+  */
+ 
+ import useLayoutEffect from '../useLayoutEffect';
+-import UIManager from '../../exports/UIManager';
+ import canUseDOM from '../canUseDom';
+ var DOM_LAYOUT_HANDLER_NAME = '__reactLayoutHandler';
+ var didWarn = !canUseDOM;
+ var resizeObserver = null;
++
++// Paseo: views that resized since the last flush. Upstream measured each view in its own timer
++// with an offsetParent walk to the root, and reported every change: showing or hiding a panel ran
++// a timer, thousands of layout reads and a handler for every view in it, with zero sizes on hide
++// and the old sizes again on show.
++var pendingLayoutNodes = new Set();
++var layoutFlushScheduled = false;
++var DOM_LAYOUT_NAME = '__reactLayout';
++// The upstream walk, kept for the rare view whose parent is not its offset parent, and for the
++// page position, which few handlers read.
++function getRect(node) {
++  var height = node.offsetHeight;
++  var width = node.offsetWidth;
++  var left = node.offsetLeft;
++  var top = node.offsetTop;
++  node = node.offsetParent;
++  while (node && node.nodeType === 1 /* Node.ELEMENT_NODE */) {
++    left += node.offsetLeft + node.clientLeft - node.scrollLeft;
++    top += node.offsetTop + node.clientTop - node.scrollTop;
++    node = node.offsetParent;
++  }
++  top -= window.scrollY;
++  left -= window.scrollX;
++  return { width, height, top, left };
++}
++// The view's offset within its parent, as the upstream walk computes it but without walking: a
++// view is positioned, so its parent is almost always its offset parent. Offsets ignore
++// transforms, which inverted lists rely on.
++function getOffsetInParent(node, parent) {
++  var offsetParent = node.offsetParent;
++  if (offsetParent === parent) {
++    return {
++      x: node.offsetLeft + parent.clientLeft - parent.scrollLeft,
++      y: node.offsetTop + parent.clientTop - parent.scrollTop
++    };
++  }
++  if (offsetParent != null && offsetParent === parent.offsetParent) {
++    return { x: node.offsetLeft - parent.offsetLeft, y: node.offsetTop - parent.offsetTop };
++  }
++  var rect = getRect(node);
++  var parentRect = getRect(parent);
++  return { x: rect.left - parentRect.left, y: rect.top - parentRect.top };
++}
++function defineLazyPagePosition(layout, node) {
++  var rect = null;
++  var read = () => rect !== null ? rect : rect = getRect(node);
++  Object.defineProperty(layout, 'left', { enumerable: true, get: () => read().left });
++  Object.defineProperty(layout, 'top', { enumerable: true, get: () => read().top });
++}
++// Measures every pending view before calling any handler, so the handlers' updates cannot force a
++// layout between two measurements. Like native, a view reports a layout only when it changes. A
++// hidden view reports a zero size, but one inside a hidden parent (a hidden panel) keeps its last
++// layout.
++function flushLayouts() {
++  layoutFlushScheduled = false;
++  var nodes = Array.from(pendingLayoutNodes);
++  pendingLayoutNodes.clear();
++  var changes = [];
++  for (var i = 0; i < nodes.length; i++) {
++    var node = nodes[i];
++    var relativeNode = node.parentNode;
++    if (typeof node[DOM_LAYOUT_HANDLER_NAME] !== 'function' || !node.isConnected || !relativeNode || relativeNode.nodeType !== 1 /* Node.ELEMENT_NODE */) continue;
++    var layout;
++    if (node.getClientRects().length > 0) {
++      var offset = getOffsetInParent(node, relativeNode);
++      layout = { x: offset.x, y: offset.y, width: node.offsetWidth, height: node.offsetHeight };
++    } else if (relativeNode.getClientRects().length > 0) {
++      // The view itself is hidden: it takes no room.
++      layout = { x: 0, y: 0, width: 0, height: 0 };
++    } else {
++      continue;
++    }
++    var last = node[DOM_LAYOUT_NAME];
++    if (last && last.x === layout.x && last.y === layout.y && last.width === layout.width && last.height === layout.height) continue;
++    defineLazyPagePosition(layout, node);
++    node[DOM_LAYOUT_NAME] = layout;
++    changes.push([node, layout]);
++  }
++  changes.forEach(([node, layout]) => {
++    var onLayout = node[DOM_LAYOUT_HANDLER_NAME];
++    if (typeof onLayout !== 'function') return;
++    var event = {
++      // $FlowFixMe
++      nativeEvent: {
++        layout
++      },
++      timeStamp: Date.now()
++    };
++    Object.defineProperty(event.nativeEvent, 'target', {
++      enumerable: true,
++      get: () => node
++    });
++    onLayout(event);
++  });
++}
+ function getResizeObserver() {
+   if (canUseDOM && typeof window.ResizeObserver !== 'undefined') {
+     if (resizeObserver == null) {
+       resizeObserver = new window.ResizeObserver(function (entries) {
+         entries.forEach(entry => {
+-          var node = entry.target;
+-          var onLayout = node[DOM_LAYOUT_HANDLER_NAME];
+-          if (typeof onLayout === 'function') {
+-            // We still need to measure the view because browsers don't yet provide
+-            // border-box dimensions in the entry
+-            UIManager.measure(node, (x, y, width, height, left, top) => {
+-              var event = {
+-                // $FlowFixMe
+-                nativeEvent: {
+-                  layout: {
+-                    x,
+-                    y,
+-                    width,
+-                    height,
+-                    left,
+-                    top
+-                  }
+-                },
+-                timeStamp: Date.now()
+-              };
+-              Object.defineProperty(event.nativeEvent, 'target', {
+-                enumerable: true,
+-                get: () => entry.target
+-              });
+-              onLayout(event);
+-            });
++          if (typeof entry.target[DOM_LAYOUT_HANDLER_NAME] === 'function') {
++            pendingLayoutNodes.add(entry.target);
+           }
+         });
++        if (!layoutFlushScheduled && pendingLayoutNodes.size > 0) {
++          layoutFlushScheduled = true;
++          setTimeout(flushLayouts, 0);
++        }
+       });
+     }
+   } else if (!didWarn) {

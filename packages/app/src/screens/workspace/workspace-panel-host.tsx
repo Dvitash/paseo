@@ -6,7 +6,7 @@ import {
   type WorkspacePaneContentModel,
 } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
+import { MOUNTED_TAB_CAP, useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import { RenderProfile } from "@/utils/render-profiler";
 
@@ -111,7 +111,7 @@ export function WorkspacePanelHost({
     activeTabId,
     allTabIds: tabIds,
     retainedTabIds,
-    cap: 3,
+    cap: MOUNTED_TAB_CAP,
   });
   const mountedIds = useMemo(
     () => tabIds.filter((tabId) => mountedTabIds.has(tabId)),

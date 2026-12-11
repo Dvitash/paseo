@@ -6,11 +6,13 @@ import {
   getMountedRecentStreamItems,
 } from "./history-window";
 
-export const DEFAULT_WEB_PARTIAL_VIRTUALIZATION_THRESHOLD = 100;
+// Past this many rows the older ones are virtualized, so opening a chat mounts the rows near the
+// viewport and not the whole loaded history.
+export const DEFAULT_WEB_PARTIAL_VIRTUALIZATION_THRESHOLD = 30;
 export const DEFAULT_WEB_MOUNTED_RECENT_STREAM_ITEMS = DEFAULT_MOUNTED_RECENT_STREAM_ITEMS;
 // Collapsed tool rows are about 40px, so this stays past a desktop viewport.
 // Opening a long run mounts that tail and virtualizes the older rows.
-export const MAX_MOUNTED_WEB_WINDOW_ITEMS = 60;
+export const MAX_MOUNTED_WEB_WINDOW_ITEMS = 30;
 const COLLAPSED_TOOL_SEQUENCE_ROW_HEIGHT_ESTIMATE = 40;
 
 type BottomAnchorE2ETestGlobals = typeof globalThis & {
