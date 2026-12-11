@@ -17,6 +17,8 @@ import type {
   OmpRuntimeEvent,
   OmpSessionState,
   OmpSessionStats,
+  OmpSubagentMessagesResult,
+  OmpSubagentMessagesSelector,
   OmpThinkingLevel,
 } from "../rpc-types.js";
 import { buildOmpLaunch } from "../runtime.js";
@@ -46,20 +48,6 @@ export interface FakeOmpBackgroundJob {
   command?: string;
 }
 
-export interface FakeOmpSubagentMessagesSelector {
-  subagentId?: string;
-  sessionFile?: string;
-  fromByte?: number;
-}
-
-export interface FakeOmpSubagentMessagesResult {
-  sessionFile: string;
-  fromByte: number;
-  nextByte: number;
-  reset: boolean;
-  messages: OmpAgentMessage[];
-}
-
 export class FakeOmp implements OmpRuntime {
   readonly recordedLaunches: OmpRuntimeLaunch[] = [];
   private readonly sessions: FakeOmpSession[] = [];
@@ -70,10 +58,6 @@ export class FakeOmp implements OmpRuntime {
   private nextStartError: Error | null = null;
   private nextSessionId = 0;
   private readonly sessionIdsByFile = new Map<string, string>();
-  private readonly queuedSubagentSubscriptionErrors = new Map<
-    FakeOmpSubagentSubscriptionLevel,
-    Error
-  >();
 
   constructor(command: [string, ...string[]] = ["omp"]) {
     this.command = command;
@@ -98,10 +82,6 @@ export class FakeOmp implements OmpRuntime {
     if (!launch.noSession) this.sessionIdsByFile.set(session.state.sessionFile, sessionId);
     const queuedCommands = this.queuedCommands.shift();
     if (queuedCommands) session.commands = queuedCommands;
-    for (const [level, error] of this.queuedSubagentSubscriptionErrors) {
-      session.subagentSubscriptionErrors.set(level, error);
-    }
-    this.queuedSubagentSubscriptionErrors.clear();
     this.queuedSessionSetups.shift()?.(session);
     this.sessions.push(session);
     return session;
@@ -122,10 +102,6 @@ export class FakeOmp implements OmpRuntime {
 
   failNextStart(error: Error): void {
     this.nextStartError = error;
-  }
-
-  failNextSubagentSubscription(level: FakeOmpSubagentSubscriptionLevel, error: Error): void {
-    this.queuedSubagentSubscriptionErrors.set(level, error);
   }
 
   latestSession(): FakeOmpSession {
@@ -157,7 +133,7 @@ export class FakeOmpSession implements OmpRuntimeSession {
   readonly compactRequests: Array<{ customInstructions?: string }> = [];
   readonly setAutoCompactionRequests: boolean[] = [];
   readonly subagentSubscriptionRequests: FakeOmpSubagentSubscriptionLevel[] = [];
-  readonly subagentMessageRequests: FakeOmpSubagentMessagesSelector[] = [];
+  readonly subagentMessageRequests: OmpSubagentMessagesSelector[] = [];
   readonly setModelRequests: Array<{ provider: string; modelId: string }> = [];
   readonly setThinkingLevelRequests: OmpThinkingLevel[] = [];
   readonly handoffRequests: Array<{ customInstructions?: string }> = [];
@@ -199,7 +175,6 @@ export class FakeOmpSession implements OmpRuntimeSession {
   private nextStatusRequestId = 0;
   private nextKillRequestId = 0;
   subagents: FakeOmpSubagentSnapshot[] = [];
-  readonly subagentSubscriptionErrors = new Map<FakeOmpSubagentSubscriptionLevel, Error>();
   compactError: Error | null = null;
   getStateError: Error | null = null;
   promptAck: OmpPromptAck = {};
@@ -215,8 +190,7 @@ export class FakeOmpSession implements OmpRuntimeSession {
   private readonly stateRequestWaiters: Array<{ count: number; resolve: () => void }> = [];
   private readonly hostToolResultWaiters: Array<(result: OmpRpcHostToolResult) => void> = [];
   private readonly promptWaiters: Array<() => void> = [];
-  private readonly subscriptionWaiters: Array<{ count: number; resolve: () => void }> = [];
-  private readonly subagentMessageResults = new Map<string, FakeOmpSubagentMessagesResult[]>();
+  private readonly subagentMessageResults = new Map<string, OmpSubagentMessagesResult[]>();
   private nextHeldPrompt: { promise: Promise<void>; reject: (error: Error) => void } | null = null;
   private activeHeldPrompt: { promise: Promise<void>; reject: (error: Error) => void } | null =
     null;
@@ -411,19 +385,6 @@ export class FakeOmpSession implements OmpRuntimeSession {
 
   async setSubagentSubscription(level: FakeOmpSubagentSubscriptionLevel): Promise<void> {
     this.subagentSubscriptionRequests.push(level);
-    for (const waiter of this.subscriptionWaiters.splice(0)) {
-      if (this.subagentSubscriptionRequests.length >= waiter.count) waiter.resolve();
-      else this.subscriptionWaiters.push(waiter);
-    }
-    const error = this.subagentSubscriptionErrors.get(level);
-    if (error) {
-      throw error;
-    }
-  }
-
-  waitForSubagentSubscriptions(count: number): Promise<void> {
-    if (this.subagentSubscriptionRequests.length >= count) return Promise.resolve();
-    return new Promise((resolve) => this.subscriptionWaiters.push({ count, resolve }));
   }
 
   async setHostTools(tools: OmpRpcHostToolDefinition[]): Promise<string[]> {
@@ -478,26 +439,26 @@ export class FakeOmpSession implements OmpRuntimeSession {
     return this.subagents;
   }
 
+  // OMP answers with an empty page while a subagent's session file doesn't exist yet.
   async getSubagentMessages(
-    selector: FakeOmpSubagentMessagesSelector,
-  ): Promise<FakeOmpSubagentMessagesResult> {
+    selector: OmpSubagentMessagesSelector,
+  ): Promise<OmpSubagentMessagesResult> {
     this.subagentMessageRequests.push(selector);
-    const key = selector.sessionFile ?? selector.subagentId;
-    if (!key) {
-      throw new Error("FakeOmp getSubagentMessages requires a selector");
-    }
-    const results = this.subagentMessageResults.get(key);
-    const result = results?.shift();
-    if (!result) {
-      throw new Error(`FakeOmp has no subagent messages queued for ${key}`);
-    }
-    return result;
+    return (
+      this.subagentMessageResults.get(selector.subagentId)?.shift() ?? {
+        sessionFile: `/tmp/${selector.subagentId}.jsonl`,
+        fromByte: selector.fromByte,
+        nextByte: selector.fromByte,
+        reset: false,
+        messages: [],
+      }
+    );
   }
 
-  queueSubagentMessages(result: FakeOmpSubagentMessagesResult): void {
-    const results = this.subagentMessageResults.get(result.sessionFile) ?? [];
+  queueSubagentMessages(subagentId: string, result: OmpSubagentMessagesResult): void {
+    const results = this.subagentMessageResults.get(subagentId) ?? [];
     results.push(result);
-    this.subagentMessageResults.set(result.sessionFile, results);
+    this.subagentMessageResults.set(subagentId, results);
   }
 
   publishBackgroundJobs(jobs: FakeOmpBackgroundJob[]): void {

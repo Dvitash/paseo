@@ -2352,6 +2352,54 @@ describe("OMP agent client and session", () => {
     expect(omp.runningToolCallIds()).toEqual([]);
   });
 
+  test("pulls subagent transcripts page by page instead of subscribing to their events", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const runtime = omp.runtime();
+    const reply = (text: string) =>
+      ({ role: "assistant", content: [{ type: "text", text }] }) as OmpAgentMessage;
+    runtime.queueSubagentMessages("child-1", {
+      sessionFile: "/tmp/child-1.jsonl",
+      fromByte: 0,
+      nextByte: 120,
+      reset: false,
+      messages: [reply("found 3 posts")],
+    });
+    runtime.queueSubagentMessages("child-1", {
+      sessionFile: "/tmp/child-1.jsonl",
+      fromByte: 120,
+      nextByte: 200,
+      reset: false,
+      messages: [reply("done")],
+    });
+
+    runtime.emit({
+      type: "subagent_lifecycle",
+      payload: { id: "child-1", agent: "worker", status: "started", index: 0 },
+    });
+    await vi.waitFor(() => expect(omp.subagentTimeline()).toHaveLength(1));
+    runtime.emit({
+      type: "subagent_progress",
+      payload: {
+        agent: "worker",
+        index: 0,
+        task: "scan",
+        progress: { id: "child-1", status: "completed" },
+      },
+    });
+    await vi.waitFor(() => expect(omp.subagentTimeline()).toHaveLength(2));
+
+    expect(runtime.subagentSubscriptionRequests).toEqual(["progress"]);
+    expect(runtime.subagentMessageRequests).toEqual([
+      { subagentId: "child-1", fromByte: 0 },
+      { subagentId: "child-1", fromByte: 120 },
+    ]);
+    expect(omp.subagentTimeline()).toEqual([
+      { id: "child-1", item: expect.objectContaining({ text: "found 3 posts" }) },
+      { id: "child-1", item: expect.objectContaining({ text: "done" }) },
+    ]);
+  });
+
   test("an interrupt that OMP reports as an aborted turn cancels instead of failing", async () => {
     const omp = new OmpHarness();
     await omp.start();

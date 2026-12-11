@@ -95,10 +95,6 @@ export class OmpHarness {
     this.omp.queueCommands(commands);
   }
 
-  failEventSubscription(error: Error): void {
-    this.omp.failNextSubagentSubscription("events", error);
-  }
-
   async start(
     config: Partial<AgentSessionConfig> = {},
     paseoTools?: PaseoToolCatalog,
@@ -658,6 +654,14 @@ export class OmpHarness {
       .map(([callId]) => callId);
   }
 
+  subagentTimeline(): Array<{ id: string; item: AgentTimelineItem }> {
+    return this.events.flatMap((event) =>
+      event.type === "provider_subagent" && event.event.type === "timeline"
+        ? [{ id: event.event.id, item: event.event.item }]
+        : [],
+    );
+  }
+
   // `status` is optional on the upsert event — an upsert may report only model or usage. OMP
   // always sets one, so this stays a plain string for assertions.
   subagentUpserts(): Array<{ id: string; status: string | undefined }> {
@@ -683,12 +687,6 @@ export class OmpHarness {
 
   isClosed(): boolean {
     return this.omp.latestSession().closed;
-  }
-
-  async waitForSubscriptionFallback(): Promise<string[]> {
-    const runtime = this.omp.latestSession();
-    await runtime.waitForSubagentSubscriptions(2);
-    return runtime.subagentSubscriptionRequests;
   }
 
   private requireSession(): OmpAgentSession {

@@ -547,15 +547,6 @@ const OmpSubagentLifecycleEventSchema = z
 const OmpSubagentProgressEventSchema = z
   .object({ type: z.literal("subagent_progress"), payload: OmpSubagentProgressPayloadSchema })
   .passthrough();
-export const OmpSubagentEventPayloadSchema = z
-  .object({ id: z.string(), event: OmpAgentSessionEventSchema })
-  .passthrough();
-const OmpSubagentEventSchema = z
-  .object({
-    type: z.literal("subagent_event"),
-    payload: OmpSubagentEventPayloadSchema,
-  })
-  .passthrough();
 
 export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
   ...OmpAgentSessionEventSchema.options,
@@ -579,7 +570,6 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
     .passthrough(),
   OmpSubagentLifecycleEventSchema,
   OmpSubagentProgressEventSchema,
-  OmpSubagentEventSchema,
   OmpTodoReminderEventSchema,
   OmpNoticeEventSchema,
   OmpGoalUpdatedEventSchema,
@@ -651,6 +641,12 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     ...OmpCommandBase,
+    type: z.literal("get_subagent_messages"),
+    subagentId: z.string(),
+    fromByte: z.number(),
+  }),
+  z.object({
+    ...OmpCommandBase,
     type: z.literal("set_host_tools"),
     tools: z.array(OmpRpcHostToolDefinitionSchema),
   }),
@@ -669,6 +665,16 @@ export const OmpPromptAckSchema = z
   .optional();
 export const OmpMessagesResultSchema = z
   .object({ messages: z.array(OmpAgentMessageSchema).optional() })
+  .passthrough();
+/** `get_subagent_messages` reads whole lines of a subagent's session file from `fromByte` on. */
+export const OmpSubagentMessagesResultSchema = z
+  .object({
+    sessionFile: z.string(),
+    fromByte: z.number(),
+    nextByte: z.number(),
+    reset: z.boolean(),
+    messages: z.array(z.unknown()),
+  })
   .passthrough();
 export const OmpModelsResultSchema = z
   .object({ models: z.array(OmpModelSchema).optional() })
@@ -709,7 +715,6 @@ export type OmpSubagentSubscriptionLevel = z.infer<typeof OmpSubagentSubscriptio
 export type OmpSubagentStatus = z.infer<typeof OmpSubagentStatusSchema>;
 export type OmpSubagentLifecyclePayload = z.infer<typeof OmpSubagentLifecyclePayloadSchema>;
 export type OmpSubagentProgressPayload = z.infer<typeof OmpSubagentProgressPayloadSchema>;
-export type OmpSubagentEventPayload = z.infer<typeof OmpSubagentEventPayloadSchema>;
 export type OmpAssistantMessageEvent = z.infer<typeof OmpAssistantMessageEventSchema>;
 export type OmpAgentSessionEvent = z.infer<typeof OmpAgentSessionEventSchema>;
 export type OmpRuntimeEvent = z.infer<typeof OmpRuntimeEventSchema>;
@@ -782,7 +787,6 @@ export interface OmpSubagentMessagesResult {
 }
 
 export interface OmpSubagentMessagesSelector {
-  subagentId?: string;
-  sessionFile?: string;
-  fromByte?: number;
+  subagentId: string;
+  fromByte: number;
 }

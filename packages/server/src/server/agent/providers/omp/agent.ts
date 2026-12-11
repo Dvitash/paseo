@@ -903,14 +903,9 @@ export class OmpAgentSession implements AgentSession {
     this.unsubscribeRuntime = runtime.onEvent((event) => {
       if (!this.closed && runtime === this.runtimeSession) this.handleRuntimeEvent(event);
     });
-    void runtime.setSubagentSubscription("events").catch((eventsError: unknown) => {
-      this.logger.debug(
-        { err: eventsError },
-        "OMP subagent event subscription unavailable; falling back to progress",
-      );
-      void runtime.setSubagentSubscription("progress").catch((progressError: unknown) => {
-        this.logger.debug({ err: progressError }, "OMP subagent progress subscription unavailable");
-      });
+    // Transcripts are pulled per subagent (`syncSubagentTranscript`), never streamed as events.
+    void runtime.setSubagentSubscription("progress").catch((error: unknown) => {
+      this.logger.debug({ err: error }, "OMP subagent progress subscription unavailable");
     });
   }
 
@@ -2167,6 +2162,7 @@ export class OmpAgentSession implements AgentSession {
       for (const mapped of this.subagentIndex.handleLifecycle(this.runtimeSession, payload)) {
         this.emit(mapped);
       }
+      this.syncSubagentTranscript(payload.id);
       return true;
     }
     if (event.type === "subagent_progress") {
@@ -2179,12 +2175,7 @@ export class OmpAgentSession implements AgentSession {
       for (const mapped of this.subagentIndex.handleProgress(this.runtimeSession, payload)) {
         this.emit(mapped);
       }
-      return true;
-    }
-    if (event.type === "subagent_event") {
-      const payload = (event as Extract<OmpRuntimeEvent, { type: "subagent_event" }>).payload;
-      const events = this.subagentIndex.handleEvent(this.runtimeSession, payload);
-      this.emitAsync(() => events);
+      this.syncSubagentTranscript(payload.progress.id);
       return true;
     }
     if (event.type === "todo_reminder") {
@@ -2222,6 +2213,25 @@ export class OmpAgentSession implements AgentSession {
       );
     }
     return true;
+  }
+
+  private syncSubagentTranscript(id: string): void {
+    const runtime = this.runtimeSession;
+    this.subagentIndex
+      .syncTranscript(runtime, id, {
+        blobDirectory: () =>
+          resolveOmpBlobDirectory({
+            env: runtime.environment,
+            cwd: this.config.cwd,
+            commandProfile: this.commandProfile,
+          }),
+        publish: (events) => {
+          for (const event of events) this.emit(event);
+        },
+      })
+      .catch((error: unknown) => {
+        this.logger.debug({ err: error, subagentId: id }, "OMP subagent transcript unavailable");
+      });
   }
 
   private emitActiveToolCall(toolCallId: string): boolean {

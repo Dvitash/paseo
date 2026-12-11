@@ -71,37 +71,6 @@ describe("OMP provider subagent mapper", () => {
     });
   });
 
-  test("maps child message events onto the descriptor timeline", async () => {
-    const index = new OmpSubagentIndex();
-    const parent = {};
-    expect(
-      await index.handleEvent(parent, {
-        id: "child-1",
-        event: {
-          type: "message_end",
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: "Child answer" }],
-          },
-        },
-      }),
-    ).toEqual([
-      {
-        type: "provider_subagent",
-        provider: "omp",
-        event: {
-          type: "timeline",
-          id: "child-1",
-          item: {
-            type: "assistant_message",
-            text: "Child answer",
-            messageId: "omp-history-assistant-1",
-          },
-        },
-      },
-    ]);
-  });
-
   test("maps aborted lifecycle status to canceled", () => {
     const index = new OmpSubagentIndex();
     const parent = {};

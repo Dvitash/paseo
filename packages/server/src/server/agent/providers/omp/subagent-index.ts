@@ -1,13 +1,9 @@
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { OmpHistoryMapper } from "./message-history.js";
-import type { OmpAgentMessage, OmpAgentSessionEvent } from "./rpc-types.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
+import type { OmpRuntimeSession } from "./runtime.js";
 import { formatOmpSubagentTitle } from "./subagent-title.js";
-import type {
-  OmpSubagentEventPayload,
-  OmpSubagentLifecyclePayload,
-  OmpSubagentProgressPayload,
-} from "./rpc-types.js";
+import type { OmpSubagentLifecyclePayload, OmpSubagentProgressPayload } from "./rpc-types.js";
 
 interface OmpSubagentState {
   title: string;
@@ -15,7 +11,18 @@ interface OmpSubagentState {
   resolvedModel: string | null;
   toolCallId: string | null;
   status: "running" | "completed" | "failed" | "canceled";
-  mapper: OmpHistoryMapper;
+  /** Created on the first transcript page, once the blob directory is known. */
+  mapper: OmpHistoryMapper | null;
+  /** Session-file offset of the first transcript line not read yet. */
+  nextByte: number;
+  pulling: boolean;
+  /** Set while a pull is in flight to read again once it lands. */
+  stale: boolean;
+}
+
+export interface OmpSubagentTranscriptSink {
+  blobDirectory(): Promise<string | undefined>;
+  publish(events: AgentStreamEvent[]): void;
 }
 
 export class OmpSubagentIndex {
@@ -43,25 +50,63 @@ export class OmpSubagentIndex {
     return [this.upsert(id, state.status, state)];
   }
 
-  async handleEvent(parent: object, payload: OmpSubagentEventPayload): Promise<AgentStreamEvent[]> {
-    const state = this.stateFor(parent, payload.id, "OMP subagent");
-    const messages = messagesFromSessionEvent(payload.event);
-    return (await state.mapper.mapMessages(messages)).flatMap((mapped) =>
-      mapped.type === "timeline"
-        ? [
-            {
-              type: "provider_subagent" as const,
-              provider: "omp",
-              event: {
-                type: "timeline" as const,
-                id: payload.id,
-                item: mapped.item,
-                ...(mapped.timestamp ? { timestamp: mapped.timestamp } : {}),
-              },
-            },
-          ]
-        : [],
-    );
+  /**
+   * Reads the subagent's new transcript messages from its session file and publishes them.
+   * Pulling replaces OMP's `events` subscription, which forwards every subagent event, base64
+   * images included, and can outrun the daemon until OMP's output spool overflows and it exits.
+   * Calls made during a pull coalesce into one more pull.
+   */
+  async syncTranscript(
+    parent: OmpRuntimeSession,
+    id: string,
+    sink: OmpSubagentTranscriptSink,
+  ): Promise<void> {
+    const states = this.statesByParent.get(parent);
+    const state = states?.get(id);
+    if (!state) return;
+    if (state.pulling) {
+      state.stale = true;
+      return;
+    }
+    state.pulling = true;
+    try {
+      do {
+        state.stale = false;
+        const page = await parent.getSubagentMessages({ subagentId: id, fromByte: state.nextByte });
+        if (page.reset) state.mapper = null;
+        state.mapper ??= new OmpHistoryMapper(
+          "omp",
+          [],
+          OMP_HISTORY_MAPPER_HOOKS,
+          undefined,
+          await sink.blobDirectory(),
+        );
+        state.nextByte = page.nextByte;
+        const mapped = await state.mapper.mapMessages(page.messages);
+        // `clear` drops a replaced or closed runtime's subagents; their pages are stale.
+        if (this.statesByParent.get(parent) !== states) return;
+        sink.publish(
+          mapped.flatMap((event) =>
+            event.type === "timeline"
+              ? [
+                  {
+                    type: "provider_subagent" as const,
+                    provider: "omp",
+                    event: {
+                      type: "timeline" as const,
+                      id,
+                      item: event.item,
+                      ...(event.timestamp ? { timestamp: event.timestamp } : {}),
+                    },
+                  },
+                ]
+              : [],
+          ),
+        );
+      } while (state.stale);
+    } finally {
+      state.pulling = false;
+    }
   }
 
   terminalizeRunning(parent: object): AgentStreamEvent[] {
@@ -94,7 +139,10 @@ export class OmpSubagentIndex {
       resolvedModel: null,
       toolCallId: null,
       status: "running",
-      mapper: new OmpHistoryMapper("omp", [], OMP_HISTORY_MAPPER_HOOKS),
+      mapper: null,
+      nextByte: 0,
+      pulling: false,
+      stale: false,
     };
     states.set(id, state);
     this.statesByParent.set(parent, states);
@@ -119,11 +167,6 @@ export class OmpSubagentIndex {
       },
     };
   }
-}
-
-function messagesFromSessionEvent(event: OmpAgentSessionEvent): OmpAgentMessage[] {
-  if (event.type === "message_end") return [event.message];
-  return [];
 }
 
 function mapLifecycleStatus(

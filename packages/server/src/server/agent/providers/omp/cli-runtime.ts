@@ -28,6 +28,8 @@ import {
   type OmpExtensionUiResponse,
   OmpHostToolsResultSchema,
   OmpMessagesResultSchema,
+  OmpAgentMessageSchema,
+  OmpSubagentMessagesResultSchema,
   OmpModelSchema,
   OmpModelsResultSchema,
   OmpPromptAckSchema,
@@ -47,6 +49,8 @@ import {
   type OmpRuntimeEvent,
   type OmpSessionState,
   type OmpSessionStats,
+  type OmpSubagentMessagesResult,
+  type OmpSubagentMessagesSelector,
   type OmpSubagentSubscriptionLevel,
 } from "./rpc-types.js";
 
@@ -274,6 +278,21 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
 
   async setSubagentSubscription(level: OmpSubagentSubscriptionLevel): Promise<void> {
     await this.request({ type: "set_subagent_subscription", level });
+  }
+
+  async getSubagentMessages({
+    subagentId,
+    fromByte,
+  }: OmpSubagentMessagesSelector): Promise<OmpSubagentMessagesResult> {
+    const data = OmpSubagentMessagesResultSchema.parse(
+      await this.request({ type: "get_subagent_messages", subagentId, fromByte }),
+    );
+    // Skip entries this Paseo can't read instead of dropping the whole page.
+    const messages = data.messages.flatMap((message) => {
+      const parsed = OmpAgentMessageSchema.safeParse(message);
+      return parsed.success ? [parsed.data] : [];
+    });
+    return { ...data, messages };
   }
 
   async setHostTools(tools: OmpRpcHostToolDefinition[]): Promise<string[]> {
