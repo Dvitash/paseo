@@ -1175,6 +1175,19 @@ describe("OMP agent client and session", () => {
     expect(omp.eventTypes().filter((type) => type === "thinking_option_changed")).toHaveLength(2);
   });
 
+  test("a new agent without a thinking choice starts on OMP's configured auto", async () => {
+    const runtime = new FakeOmp();
+    runtime.queueSessionSetup((session) => {
+      session.state = { ...session.state, thinkingLevel: "high", configuredThinkingLevel: "auto" };
+    });
+    const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+    const session = await client.createSession({ provider: "omp", cwd: process.cwd() });
+
+    const info = await session.getRuntimeInfo();
+    expect(info.thinkingOptionId).toBe("auto");
+    expect(info.extra).toEqual({ autoThinkingLevel: "high" });
+  });
+
   test("reports the effort auto picks for each turn", async () => {
     const omp = new OmpHarness();
     await omp.start({ thinkingOptionId: "auto" });

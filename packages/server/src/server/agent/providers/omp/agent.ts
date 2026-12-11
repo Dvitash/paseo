@@ -562,12 +562,15 @@ const OMP_FAST_CONTROL = {
   icon: "zap",
 } satisfies AgentOptionControl;
 
-function resolveThinkingOptionId(
-  cachedThinkingOptionId: string | null,
-  sessionThinkingLevel: OmpThinkingLevel | undefined,
-): OmpThinkingLevel | null {
-  const currentThinking = cachedThinkingOptionId ?? sessionThinkingLevel;
-  return normalizeOmpThinkingOption(currentThinking);
+/**
+ * The level the user selected: `configuredThinkingLevel` (e.g. `auto`) when OMP reports it.
+ * `thinkingLevel` is only the running effort, so a fresh auto session would otherwise read "high".
+ */
+function selectedThinkingLevelFromState(state: OmpSessionState): OmpThinkingLevel | null {
+  return (
+    normalizeOmpThinkingOption(state.configuredThinkingLevel) ??
+    normalizeOmpThinkingOption(state.thinkingLevel)
+  );
 }
 
 /** OMP's `get_state` reports the running effort in `thinkingLevel` and the selector separately. */
@@ -896,8 +899,7 @@ export class OmpAgentSession implements AgentSession {
     this.subagentCardTracker = new OmpSubagentCardTracker();
     this.lastKnownThinkingOptionId =
       normalizeOmpThinkingOption(options.config.thinkingOptionId) ??
-      this.state.thinkingLevel ??
-      null;
+      selectedThinkingLevelFromState(this.state);
     this.autoThinkingLevel = autoThinkingLevelFromState(this.state);
     this.attachRuntime(this.runtimeSession);
   }
@@ -1250,10 +1252,9 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private runtimeInfoFromState(): AgentRuntimeInfo {
-    const thinkingOptionId = resolveThinkingOptionId(
-      this.lastKnownThinkingOptionId,
-      this.state.thinkingLevel,
-    );
+    const thinkingOptionId =
+      normalizeOmpThinkingOption(this.lastKnownThinkingOptionId) ??
+      selectedThinkingLevelFromState(this.state);
     return {
       provider: this.provider,
       sessionId: this.state.sessionId,
