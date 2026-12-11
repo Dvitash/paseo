@@ -346,6 +346,21 @@ export function withOmpToolIntent(
   return { ...item, metadata: { ...item.metadata, intent: toolCall.intent } };
 }
 
+/**
+ * An edit's own arguments as `metadata.editArgs`: the edit detail holds one replacement at most,
+ * not a hashline or patch input or the other replacements, which a client drawing the edit while
+ * it is written needs.
+ */
+export function withOmpEditArgs(
+  item: ToolCallTimelineItem,
+  toolCall: OmpTrackedToolCall,
+): ToolCallTimelineItem {
+  if (toolCall.toolName !== "edit" || toolCall.args === null || typeof toolCall.args !== "object") {
+    return item;
+  }
+  return { ...item, metadata: { ...item.metadata, editArgs: toolCall.args } };
+}
+
 function parseToolArgsByName(toolName: string, rawArgs: unknown): OmpTrackedToolCall {
   if (toolName === "edit") {
     return parseEditToolArgs(rawArgs);

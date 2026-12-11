@@ -17,6 +17,8 @@ export interface PluginTheme {
     readonly statusSuccess: string;
     readonly statusWarning: string;
     readonly statusDanger: string;
+    /** Syntax colors by token style, the styles `highlightCode` tokens name. */
+    readonly syntax: Readonly<Record<string, string>>;
   };
 }
 

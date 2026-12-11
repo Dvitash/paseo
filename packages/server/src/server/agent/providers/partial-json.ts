@@ -4,6 +4,11 @@ interface PartialParseResult<T> {
   complete: boolean;
 }
 
+interface PartialParseOptions {
+  /** Keep an object member whose string, object or array value is still being written. */
+  partialValues: boolean;
+}
+
 function skipWhitespace(input: string, index: number): number {
   let currentIndex = index;
   while (currentIndex < input.length && /\s/u.test(input[currentIndex] ?? "")) {
@@ -130,7 +135,11 @@ function parsePartialNumber(input: string, index: number): PartialParseResult<nu
   };
 }
 
-function parsePartialArray(input: string, index: number): PartialParseResult<unknown[]> | null {
+function parsePartialArray(
+  input: string,
+  index: number,
+  options: PartialParseOptions,
+): PartialParseResult<unknown[]> | null {
   if (input[index] !== "[") {
     return null;
   }
@@ -158,7 +167,7 @@ function parsePartialArray(input: string, index: number): PartialParseResult<unk
       };
     }
 
-    const parsedValue = parsePartialJsonValue(input, currentIndex);
+    const parsedValue = parsePartialJsonValue(input, currentIndex, options);
     if (!parsedValue) {
       return {
         value: values,
@@ -215,6 +224,7 @@ function parsePartialArray(input: string, index: number): PartialParseResult<unk
 function parsePartialObject(
   input: string,
   index: number,
+  options: PartialParseOptions,
 ): PartialParseResult<Record<string, unknown>> | null {
   if (input[index] !== "{") {
     return null;
@@ -262,7 +272,7 @@ function parsePartialObject(
     }
 
     currentIndex = skipWhitespace(input, currentIndex + 1);
-    const parsedMemberValue = parsePartialJsonValue(input, currentIndex);
+    const parsedMemberValue = parsePartialJsonValue(input, currentIndex, options);
     if (!parsedMemberValue) {
       return {
         value,
@@ -272,6 +282,9 @@ function parsePartialObject(
     }
 
     if (!parsedMemberValue.complete) {
+      if (options.partialValues) {
+        value[parsedKey.value] = parsedMemberValue.value;
+      }
       return {
         value,
         nextIndex: skipWhitespace(input, parsedMemberValue.nextIndex),
@@ -316,7 +329,11 @@ function parsePartialObject(
   };
 }
 
-function parsePartialJsonValue(input: string, index: number): PartialParseResult<unknown> | null {
+function parsePartialJsonValue(
+  input: string,
+  index: number,
+  options: PartialParseOptions,
+): PartialParseResult<unknown> | null {
   const currentIndex = skipWhitespace(input, index);
   const character = input[currentIndex];
 
@@ -328,10 +345,10 @@ function parsePartialJsonValue(input: string, index: number): PartialParseResult
     return parsePartialString(input, currentIndex);
   }
   if (character === "{") {
-    return parsePartialObject(input, currentIndex);
+    return parsePartialObject(input, currentIndex, options);
   }
   if (character === "[") {
-    return parsePartialArray(input, currentIndex);
+    return parsePartialArray(input, currentIndex, options);
   }
   if (character === "t" || character === "f" || character === "n") {
     return parsePartialLiteral(input, currentIndex);
@@ -343,11 +360,18 @@ function parsePartialJsonValue(input: string, index: number): PartialParseResult
   return null;
 }
 
+/**
+ * Reads the JSON object a stream has written so far. By default only members whose values are
+ * complete are kept; `partialValues` also keeps the member being written, with its text so far.
+ */
 export function parsePartialJsonObject(
   input: string,
+  options: Partial<PartialParseOptions> = {},
 ): { value: Record<string, unknown>; complete: boolean } | null {
   const currentIndex = skipWhitespace(input, 0);
-  const parsed = parsePartialObject(input, currentIndex);
+  const parsed = parsePartialObject(input, currentIndex, {
+    partialValues: options.partialValues ?? false,
+  });
   if (!parsed) {
     return null;
   }

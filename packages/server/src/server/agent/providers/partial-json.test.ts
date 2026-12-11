@@ -39,4 +39,35 @@ describe("parsePartialJsonObject", () => {
   it("returns null for non-object payloads", () => {
     expect(parsePartialJsonObject('"text"')).toBeNull();
   });
+
+  it("keeps the member being written with partialValues", () => {
+    expect(
+      parsePartialJsonObject('{"path":"a.py","content":"def f():\\n    return \\"x', {
+        partialValues: true,
+      }),
+    ).toEqual({
+      value: { path: "a.py", content: 'def f():\n    return "x' },
+      complete: false,
+    });
+  });
+
+  it("drops an escape cut off at the end of the stream", () => {
+    for (const input of ['{"input":"a\\', '{"input":"a\\u00']) {
+      expect(parsePartialJsonObject(input, { partialValues: true })).toEqual({
+        value: { input: "a" },
+        complete: false,
+      });
+    }
+  });
+
+  it("keeps partial nested values with partialValues", () => {
+    expect(
+      parsePartialJsonObject('{"path":"a.ts","edits":[{"oldText":"one","newText":"tw', {
+        partialValues: true,
+      }),
+    ).toEqual({
+      value: { path: "a.ts", edits: [{ oldText: "one", newText: "tw" }] },
+      complete: false,
+    });
+  });
 });

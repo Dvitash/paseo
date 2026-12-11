@@ -1438,6 +1438,18 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 
 早于此 API 的应用没有 `AgentStatusIcon`，该导出为 undefined。
 
+### 语法高亮 {#syntax-highlighting}
+
+`highlightCode(code, filePath)` 运行 Paseo 的语法高亮器，即文件预览和工具调用块所用的高亮器。文件路径的扩展名决定语言。它按行返回 `{ text, style }` 词元数组；代码过大或高亮失败时返回 `null`。用 `theme.colors.syntax[style]` 为词元着色，普通文本（`style` 为 null）使用 `theme.colors.foreground`；用户切换主题时 theme 属性会更新。这些数组由宿主缓存：只读，不要修改。
+
+```tsx
+const lines = highlightCode(content, "src/app.ts");
+const color = (token: CodeToken) =>
+  (token.style && theme.colors.syntax[token.style]) || theme.colors.foreground;
+```
+
+早于此 API 的应用没有 `highlightCode`，也没有 `theme.colors.syntax`。
+
 ## 聊天底部栏项 {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` 会在插件所在主机上每个可交互的滚动聊天底部注册一个按 Agent 渲染的组件，并返回一个清理函数。适用于随对话一起滚动、而不是固定悬停在 Composer 上方的实时 Agent 状态、后续提示或操作卡片。

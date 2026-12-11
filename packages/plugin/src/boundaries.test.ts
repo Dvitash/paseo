@@ -1289,6 +1289,42 @@ describe("agent status icon SDK boundary", () => {
   });
 });
 
+describe("code highlighter SDK boundary", () => {
+  it("exposes highlightCode, its token type and the theme's syntax colors", () => {
+    expect(
+      typeErrors(`
+      import { Text } from "react-native";
+      import type { PluginTheme } from "@getpaseo/plugin";
+      import { highlightCode, type CodeToken } from "@getpaseo/plugin/client/ui";
+
+      export function Code({ code, path, theme }: { code: string; path: string; theme: PluginTheme }) {
+        const lines: readonly (readonly CodeToken[])[] | null = highlightCode(code, path);
+        // @ts-expect-error the file path is required: it picks the language
+        highlightCode(code);
+        // @ts-expect-error the tokens are the host's cached arrays
+        lines?.[0]?.push({ text: "", style: null });
+        return (
+          <>
+            {lines?.map((line, row) => (
+              <Text key={row}>
+                {line.map((token, column) => (
+                  <Text
+                    key={column}
+                    style={{ color: (token.style && theme.colors.syntax[token.style]) || theme.colors.foreground }}
+                  >
+                    {token.text}
+                  </Text>
+                ))}
+              </Text>
+            ))}
+          </>
+        );
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("composer pill item SDK boundary", () => {
   it("types addComposerPillItem, PluginComposerPillItemProps, and ComposerPill", () => {
     expect(

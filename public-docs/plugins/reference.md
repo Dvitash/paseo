@@ -1812,6 +1812,23 @@ filled with `colors.surface2`.
 
 Apps older than this API have no `AgentStatusIcon`; the export is undefined there.
 
+### Syntax highlighting {#syntax-highlighting}
+
+`highlightCode(code, filePath)` runs Paseo's syntax highlighter, the one file previews and tool-call
+blocks use. The file path's extension picks the language. It returns one array of
+`{ text, style }` tokens per line, or `null` when the code is too large to highlight or
+highlighting fails. Color a token with `theme.colors.syntax[style]`, and plain text (`style` null)
+with `theme.colors.foreground`; the theme prop updates when the user changes theme. The arrays are
+cached by the host: read them, don't change them.
+
+```tsx
+const lines = highlightCode(content, "src/app.ts");
+const color = (token: CodeToken) =>
+  (token.style && theme.colors.syntax[token.style]) || theme.colors.foreground;
+```
+
+Apps older than this API have no `highlightCode` and no `theme.colors.syntax`.
+
 ## Chat footer items {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` registers a per-agent component at the bottom of each interactive scrolling chat on the plugin's host and returns a cleanup function. Use it for live per-agent status, follow-up prompts, or action cards that scroll with the conversation instead of staying pinned above the composer.

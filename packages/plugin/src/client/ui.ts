@@ -75,6 +75,22 @@ export interface AgentStatusIconProps {
  * the agent's tab shows it. Drawn for the sidebar surface. Undefined in apps older than this API.
  */
 export declare const AgentStatusIcon: ComponentType<AgentStatusIconProps>;
+
+export interface CodeToken {
+  text: string;
+  /** The token's style, a key of `theme.colors.syntax`. Null for plain text. */
+  style: string | null;
+}
+/**
+ * Paseo's syntax highlighter, the one its file previews and tool-call blocks use. Highlights `code`
+ * as the file at `filePath` (its extension picks the language), one array of tokens per line. Null
+ * when the code is too large to highlight or highlighting fails. Undefined in apps older than this
+ * API.
+ */
+export declare const highlightCode: (
+  code: string,
+  filePath: string,
+) => readonly (readonly CodeToken[])[] | null;
 export declare const Modal: ModalComponent;
 export declare function useToast(): ToastApi;
 export interface StreamedTextProps extends Omit<TextProps, "children"> {

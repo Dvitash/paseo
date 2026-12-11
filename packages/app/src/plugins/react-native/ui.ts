@@ -35,3 +35,4 @@ export { StreamedText } from "./streamed-text";
 export { Markdown } from "./markdown";
 export { AgentChat } from "./agent-chat";
 export { AgentStatusIcon } from "./agent-status-icon";
+export { highlightCode } from "./highlight-code";

@@ -117,6 +117,7 @@ import type {
 import {
   parseToolArgs,
   withOmpToolIntent,
+  withOmpEditArgs,
   parseToolResult,
   toolFailureMessage,
   isOmpToolFailure,
@@ -135,6 +136,7 @@ import { handleOmpHostToolRuntimeEvent, OmpHostToolRouter } from "./host-tools.j
 import { OmpSubagentIndex } from "./subagent-index.js";
 import { OmpQuestionUi } from "./question-ui.js";
 import { mapOmpToolDetail } from "./tool-call-mapper.js";
+import { OmpToolCallStream, streamedToolArgs, type StreamedToolCall } from "./tool-call-stream.js";
 import { OmpUsagePoller, type OmpUsagePollScheduler } from "./usage-poller.js";
 import { ompReplyStep, ompSessionMetrics } from "./metrics.js";
 import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
@@ -786,6 +788,7 @@ export class OmpAgentSession implements AgentSession {
     [];
   private activeAssistantMessageId: string | null = null;
   private readonly activeAssistantContent = new MessageContentStream();
+  private readonly toolCallStream = new OmpToolCallStream();
   private activeTurnTerminalAssistantMessage: OmpAgentMessage | null = null;
   // Set while the run has ended to wait on async work; holds what completes the turn.
   private messagesAwaitingAsyncWork: OmpAgentMessage[] | null = null;
@@ -1570,6 +1573,7 @@ export class OmpAgentSession implements AgentSession {
       this.emitToolCallEvent(toolCallId, toolCall, "canceled", null, null);
     }
     this.activeToolCalls.clear();
+    this.toolCallStream.reset();
     for (const event of this.subagentIndex.terminalizeRunning(this.runtimeSession)) {
       this.emit(event);
     }
@@ -2517,6 +2521,19 @@ export class OmpAgentSession implements AgentSession {
       turnId,
       message?.responseId,
     );
+    const streamed = this.toolCallStream.update(event.assistantMessageEvent, message);
+    if (streamed) this.emitStreamedToolCall(streamed);
+  }
+
+  // A write or edit the model is still writing: a running row that grows with its arguments, until
+  // tool_execution_start takes it over with the final ones. A call that never runs (the reply was
+  // cut off or aborted) stays in activeToolCalls and is canceled with the turn.
+  private emitStreamedToolCall(call: StreamedToolCall): void {
+    const args = streamedToolArgs(call);
+    if (!args) return;
+    const toolCall = parseToolArgs(call.toolName, args);
+    this.activeToolCalls.set(call.id, toolCall);
+    this.emitToolCallEvent(call.id, toolCall, "running", null, null);
   }
 
   private flushActiveAssistantContent(turnId: string | undefined, responseId?: string): void {
@@ -2564,6 +2581,7 @@ export class OmpAgentSession implements AgentSession {
       this.flushActiveAssistantContent(turnId);
       this.activeAssistantMessageId = event.message.responseId || null;
       this.activeAssistantContent.reset();
+      this.toolCallStream.reset();
     }
   }
 
@@ -2706,7 +2724,7 @@ export class OmpAgentSession implements AgentSession {
       type: "timeline",
       provider: this.provider,
       turnId,
-      item: withOmpToolIntent(item, toolCall),
+      item: withOmpEditArgs(withOmpToolIntent(item, toolCall), toolCall),
     });
     return true;
   }

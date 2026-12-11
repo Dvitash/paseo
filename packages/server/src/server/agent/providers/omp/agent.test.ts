@@ -1726,6 +1726,74 @@ describe("OMP agent client and session", () => {
     });
   });
 
+  test("streams a write's content and an edit's input while the model writes them", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("write it");
+    const runtime = omp.runtime();
+    const message: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-1",
+      content: [
+        { type: "toolCall", id: "write-1", name: "write", arguments: {} },
+        { type: "toolCall", id: "edit-1", name: "edit", arguments: {} },
+      ],
+    };
+    const update = (contentIndex: number, type: string, delta?: string) =>
+      runtime.emit(
+        OmpRuntimeEventSchema.parse({
+          type: "message_update",
+          message,
+          assistantMessageEvent: { type, contentIndex, ...(delta === undefined ? {} : { delta }) },
+        }),
+      );
+    runtime.emit({ type: "message_start", message });
+    update(0, "toolcall_start");
+    update(0, "toolcall_delta", '{"path": "a.');
+    update(0, "toolcall_delta", 'py", "content": "def f():\\n');
+    update(0, "toolcall_delta", '    return \\"x');
+    update(0, "toolcall_delta", '\\"\\n"}');
+    update(0, "toolcall_end");
+    update(1, "toolcall_start");
+    update(1, "toolcall_delta", '{"input": "[a.py#AB12]\\nPUT 2.=2:\\n+    ret');
+    update(1, "toolcall_end");
+
+    expect(omp.timeline().filter((item) => item.type === "tool_call")).toMatchObject([
+      {
+        callId: "write-1",
+        status: "running",
+        detail: { type: "write", filePath: "a.py", content: "def f():\n" },
+      },
+      { callId: "write-1", detail: { content: 'def f():\n    return "x' } },
+      { callId: "write-1", detail: { content: 'def f():\n    return "x"\n' } },
+      {
+        callId: "edit-1",
+        status: "running",
+        detail: { type: "edit", filePath: "a.py" },
+        metadata: { editArgs: { input: "[a.py#AB12]\nPUT 2.=2:\n+    ret" } },
+      },
+    ]);
+
+    // A call the model wrote but that never ran is canceled with the turn.
+    runtime.onAbort = () => {
+      runtime.finishTurn(ABORTED_TERMINAL_RESPONSE);
+    };
+    await omp.interrupt();
+    await waitForImmediate();
+    expect(
+      omp
+        .timeline()
+        .filter((item) => item.type === "tool_call")
+        .slice(-2)
+        .map((item) => [item.callId, item.status]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["write-1", "canceled"],
+        ["edit-1", "canceled"],
+      ]),
+    );
+  });
+
   test("shows a concise error for a failed tool while keeping shell output", async () => {
     const omp = new OmpHarness();
     await omp.start();
