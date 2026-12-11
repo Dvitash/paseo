@@ -5957,6 +5957,24 @@ def omp_model_args(args) -> list[str]:
     return [*(["--model", args.model] if args.model else []), *(["--thinking", args.thinking] if args.thinking else [])]
 
 
+def paseo_spawn_model(provider, model, thinking, checkout):
+    # An omitted model lets Paseo choose from its cached catalog.
+    if provider == "omp" and not model:
+        import yaml
+
+        config = HOME / ".omp/agent/config.yml"
+        try:
+            role = yaml.safe_load(config.read_text())["modelRoles"]["default"]
+        except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
+            die(f"Cannot read modelRoles.default from {config}: {exc}")
+        if not isinstance(role, str) or not role.strip():
+            die(f"Missing modelRoles.default in {config}")
+        model = re.sub(r":[^:/]+$", "", role.strip())
+        if not thinking:
+            return model
+    return paseo_request(action="validate", cwd=str(checkout), provider=provider, model=model, thinking=thinking)
+
+
 def cmd_spawn(args) -> None:
     """Start a slice agent: omp on PROMPT, with each --file attached (omp's
     `@PATH` arguments), in a tab of its own named after it (open_tab).
@@ -5978,9 +5996,7 @@ def cmd_spawn(args) -> None:
     title = (" ".join((args.title or "").split()) or clip(" ".join(prompt.split()[:6]).rstrip(".,;:!?"), 40)
              or "New slice")
     if backend() == "paseo":
-        if args.provider or args.model or args.thinking:
-            args.model = paseo_request(action="validate", cwd=str(checkout), provider=args.provider or "omp",
-                                        model=args.model, thinking=args.thinking)
+        args.model = paseo_spawn_model(args.provider or "omp", args.model, args.thinking, checkout)
     elif args.provider not in (None, "omp") or (args.thinking and args.thinking not in OMP_THINKING):
         die("This backend only supports OMP and its thinking levels")
     if args.slice:

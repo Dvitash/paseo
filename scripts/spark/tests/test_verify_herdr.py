@@ -162,6 +162,22 @@ class Detect(unittest.TestCase):
             self.assertIsNone(v.native_slice("demo", "lane", "different.jsonl"))
             self.assertIsNone(v.native_slice("demo", "other", owner))
 
+    def test_paseo_spawn_reads_current_omp_role_without_overriding_explicit_models(self):
+        v = self.v
+        v.HOME = self.dir
+        config = self.dir / ".omp/agent/config.yml"
+        config.parent.mkdir(parents=True)
+        for model in ("openai-codex/gpt-6.3-astra", "other/new"):
+            config.write_text(f"modelRoles:\n  default: '{model}:auto'\n")
+            self.assertEqual(v.paseo_spawn_model("omp", None, None, self.dir), model)
+        with mock.patch.object(v, "paseo_request", side_effect=lambda **kw: kw["model"]):
+            self.assertEqual(v.paseo_spawn_model("omp", None, "high", self.dir), "other/new")
+            self.assertEqual(v.paseo_spawn_model("omp", "chosen", None, self.dir), "chosen")
+            self.assertIsNone(v.paseo_spawn_model("codex", None, None, self.dir))
+        config.write_text("modelRoles: {}\n")
+        with self.assertRaises(SystemExit):
+            v.paseo_spawn_model("omp", None, None, self.dir)
+
     def test_native_spawn_tracks_provider_and_unlisted_effort(self):
         v = self.v
         rec = {"id": "chat", "provider": "custom", "lastStatus": "running",
