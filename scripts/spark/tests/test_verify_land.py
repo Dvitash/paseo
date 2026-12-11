@@ -1,10 +1,10 @@
-"""`approve --land` in spark/verify: stored with the notice, handed on by
-`notify-claim`, cleared by the next transition.
+"""Approval notices, queued preparation and serialized landings in spark/verify.
 
 Each test gets a private HOME and TERN_WORKTREES with one repository,
 ~/Games/demo, so nothing touches real boards.
 """
 
+import fcntl
 import json
 import os
 import subprocess
@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 VERIFY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "verify")
@@ -53,32 +55,40 @@ class ApproveLand(unittest.TestCase):
     def claim(self):
         return json.loads(self.verify("notify-claim", "--session-file", self.session).stdout)
 
-    def test_board_lands_without_an_agent_and_skips_failed_or_withdrawn_work(self):
-        home = Path(self.home)
-        for sid in ("first", "withdrawn", "manual", "last"):
-            wt = home / "worktrees/demo" / sid
+    def worktrees(self, *sids):
+        for sid in sids:
+            wt = Path(self.home) / "worktrees/demo" / sid
             subprocess.run(["git", "-C", self.main, "worktree", "add", "-q", "-b", sid, str(wt)],
                            env=self.env, check=True)
             self.verify("start", sid, "--title", sid, "--worktree", str(wt))
-        self.verify("approve", "first", "--notify", "--land", "pr")
-        self.verify("approve", "withdrawn", "--notify")
-        self.verify("feedback", "withdrawn", "wait")
-        self.verify("approve", "manual")
+
+    def install_lander(self, script):
+        home = Path(self.home)
         policy = Path(self.main) / ".agents/local/land.toml"
         policy.parent.mkdir(parents=True)
         policy.write_text('mode = "merge"')
         lander = home / ".omp/agent/tools/slice_lifecycle/land-approved.ts"
         lander.parent.mkdir(parents=True)
-        lander.write_text("""import sys, json
+        lander.write_text(script)
+        (home / "bun").symlink_to(sys.executable)
+        (home / "systemd-run").symlink_to("/bin/false")
+        self.env["PATH"] = self.home + os.pathsep + self.env["PATH"]
+        self.env["VERIFY_BACKEND"] = "tern"
+        return lander
+
+    def test_board_lands_without_an_agent_and_skips_failed_or_withdrawn_work(self):
+        self.worktrees("first", "withdrawn", "manual", "last")
+        self.verify("approve", "first", "--notify", "--land", "pr")
+        self.verify("approve", "withdrawn", "--notify")
+        self.verify("feedback", "withdrawn", "wait")
+        self.verify("approve", "manual")
+        self.install_lander("""import sys, json
 from pathlib import Path
 sid = sys.argv[sys.argv.index('--slice') + 1]
 with Path('calls').open('a') as log:
     print(json.dumps(sys.argv), file=log)
 print(json.dumps({'status': 'failed' if sid == 'first' else 'landed', 'merged_ref': 'test'}))
 """)
-        (home / "bun").symlink_to(sys.executable)
-        (home / "systemd-run").symlink_to("/bin/false")
-        self.env["PATH"] = self.home + os.pathsep + self.env["PATH"]
         self.env.pop("PI_SESSION_FILE", None)
         self.verify("approve", "last", "--notify")
         for _ in range(100):
@@ -94,6 +104,126 @@ print(json.dumps({'status': 'failed' if sid == 'first' else 'landed', 'merged_re
         self.assertEqual(self.slice("first")["landing"]["state"], "needs-agent")
         self.assertEqual(self.slice("last")["landing"]["state"], "landed")
         self.assertNotEqual(self.verify("approve", "last", "--notify", check=False).returncode, 0)
+
+    def install_queue(self):
+        # Install only after creating the backlog, so we control the competing workers.
+        self.env["VERIFY_PREPARED_MERGE"] = "f" * 40
+        self.events = Path(self.home) / "events"
+        self.events.touch()
+        common = """import fcntl, json, os, sys
+from pathlib import Path
+sid = sys.argv[sys.argv.index('--slice') + 1]
+mode = sys.argv[sys.argv.index('--mode') + 1] if '--mode' in sys.argv else None
+
+def record(event):
+    with (Path.home() / 'events').open('a') as log:
+        print(json.dumps([event, sid, os.getenv('VERIFY_PREPARED_MERGE'), mode]), file=log)
+
+def gate(name):
+    with (Path.home() / name).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+"""
+        lander = self.install_lander(common + """
+record('land')
+if sid == 'first':
+    gate('land')
+print(json.dumps({'status': 'landed', 'merged_ref': sid}))
+""")
+        lander.with_name("prepare-landing.ts").write_text(common + """
+record('prepare')
+gate('prepare')
+print('resolving ' + sid)
+sha = {'beta': 'b' * 40, 'charlie': 'c' * 64, 'drop': 'd' * 40, 'failed': 'a' * 40, 'bad': 'abc123'}[sid]
+print(json.dumps({'status': 'failed' if sid == 'failed' else 'prepared', 'commit': sha}), flush=True)
+record('answered')
+""")
+        return [str(Path(self.home) / "bun"), str(lander), "--integration", self.main]
+
+    @contextmanager
+    def hold(self, name):
+        with (Path(self.home) / name).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def calls(self, event):
+        return [(sid, sha, mode) for action, sid, sha, mode in map(json.loads, self.events.read_text().splitlines())
+                if action == event]
+
+    def wait_for_calls(self, event, *sids):
+        deadline = time.monotonic() + 5
+        while not set(sids).issubset(sid for sid, _, _ in self.calls(event)):
+            if time.monotonic() >= deadline:
+                self.fail(f"waiting for {event} {sids}; calls:\n{self.events.read_text()}")
+            time.sleep(0.02)
+
+    def test_pending_workers_prepare_backlog_in_parallel_but_land_once_in_order(self):
+        self.worktrees("first", "beta", "charlie")
+        self.verify("approve", "first", "--notify")
+        self.verify("approve", "beta", "--notify", "--land", "pr")
+        self.verify("approve", "charlie", "--notify")
+        self.install_queue()
+        with ThreadPoolExecutor() as pool, self.hold("land"):
+            with self.hold("prepare"):
+                workers = [pool.submit(self.verify, "land-pending") for _ in range(2)]
+                self.wait_for_calls("land", "first")
+                # Both must start before either is allowed to finish.
+                self.wait_for_calls("prepare", "beta", "charlie")
+            self.wait_for_calls("answered", "beta", "charlie")
+            self.assertEqual(self.calls("land"), [("first", None, None)])
+            for sid in ("beta", "charlie"):
+                self.assertEqual(self.slice(sid)["notify"], "pending")
+        for worker in workers:
+            worker.result()
+        self.assertCountEqual(self.calls("prepare"), [("beta", None, None), ("charlie", None, None)])
+        self.assertEqual(self.calls("land"), [
+            ("first", None, None), ("beta", "b" * 40, "pr"), ("charlie", "c" * 64, None),
+        ])
+
+    def test_extension_prepares_while_waiting_and_honors_withdrawal(self):
+        self.worktrees("first", "beta", "drop")
+        self.verify("approve", "beta", "--notify", "--land", "pr")
+        self.verify("approve", "drop", "--notify")
+        claims = self.claim()
+        self.verify("approve", "first", "--notify")
+        command = self.install_queue()
+        runs = {}
+        with ThreadPoolExecutor() as pool, self.hold("land"):
+            first = pool.submit(self.verify, "land-pending")
+            self.wait_for_calls("land", "first")
+            for claim in claims:
+                sid = claim["id"]
+                self.verify("landing", sid, "queued")
+                mode = ["--mode", claim["land"]] if claim["land"] else []
+                runs[sid] = pool.submit(self.verify, "land-run", sid, "--", *command, "--slice", sid,
+                                        "--scratch", "--title", sid, *mode)
+            self.wait_for_calls("answered", "beta", "drop")
+            self.assertEqual(self.calls("land"), [("first", None, None)])
+            self.assertEqual(self.slice("beta")["landing"]["state"], "queued")
+            self.verify("feedback", "drop", "not yet")
+        first.result()
+        self.assertEqual(json.loads(runs["drop"].result().stdout)["status"], "skipped")
+        self.assertEqual(json.loads(runs["beta"].result().stdout)["status"], "landed")
+        self.assertNotIn("landing", self.slice("drop"))
+        self.assertCountEqual(self.calls("prepare"), [("beta", None, None), ("drop", None, None)])
+        self.assertEqual(self.calls("land"), [("first", None, None), ("beta", "b" * 40, "pr")])
+
+    def test_failed_and_malformed_preparation_fall_back_to_normal_landing(self):
+        self.worktrees("first", "failed", "bad", "manual", "unapproved")
+        self.verify("approve", "first", "--notify")
+        self.verify("approve", "failed", "--notify", "--land", "pr")
+        self.verify("approve", "bad", "--notify")
+        self.verify("approve", "manual")
+        self.install_queue()
+        with ThreadPoolExecutor() as pool, self.hold("land"):
+            worker = pool.submit(self.verify, "land-pending")
+            self.wait_for_calls("land", "first")
+            self.wait_for_calls("answered", "failed", "bad")
+            self.assertEqual(self.calls("land"), [("first", None, None)])
+        worker.result()
+        self.assertCountEqual(self.calls("prepare"), [("failed", None, None), ("bad", None, None)])
+        self.assertEqual(self.calls("land"), [
+            ("first", None, None), ("failed", None, "pr"), ("bad", None, None),
+        ])
 
     def test_approve_land_is_stored_and_claimed(self):
         self.verify("start", "sl", "--title", "Some work")

@@ -1419,20 +1419,178 @@ def cmd_landing(args) -> None:
     print(f"{args.slice}: {args.state}")
 
 
+def can_land(s: dict | None) -> bool:
+    return bool(s and s.get("status") == "approved" and not s.get("merged")
+                and (s.get("landing") or {}).get("state") in (None, "queued"))
+
+
+def can_prepare(s: dict) -> bool:
+    return (can_land(s) and (s.get("notify_kind") or "approve") == "approve"
+            and s.get("kind") not in ("branch", "unpushed", "virtual") and bool(s.get("branch"))
+            and not s.get("derived") and not s.get("virtual")
+            and (s.get("notify") == "pending"
+                 or (s.get("notify") == "sent" and (s.get("landing") or {}).get("state") == "queued")))
+
+
 def pending_landing(s: dict) -> bool:
-    return (s.get("status") == "approved" and s.get("notify") == "pending"
-            and (s.get("notify_kind") or "approve") == "approve"
-            and s.get("kind") not in ("branch", "unpushed") and bool(s.get("branch"))
-            and not s.get("merged") and not s.get("landing"))
+    return can_prepare(s) and not s.get("landing")
+
+
+LANDER = HOME / ".omp/agent/tools/slice_lifecycle/land-approved.ts"
+PREPARER = LANDER.with_name("prepare-landing.ts")
 
 
 def landing_target(board: dict) -> tuple[Path, str, Path] | None:
     root = board["integration"].get("path")
-    lander = HOME / ".omp/agent/tools/slice_lifecycle/land-approved.ts"
     bun = shutil.which("bun") or str(HOME / ".bun/bin/bun")
-    if root and (Path(root) / ".agents/local/land.toml").is_file() and lander.is_file() and os.access(bun, os.X_OK):
-        return Path(root), bun, lander
+    if root and (Path(root) / ".agents/local/land.toml").is_file() and LANDER.is_file() and os.access(bun, os.X_OK):
+        return Path(root), bun, LANDER
     return None
+
+
+# Preparation never claims a notice. The extension can claim it while the
+# detached worker is looking ahead, and either runner can use the result.
+def landing_key(s: dict) -> str:
+    identity = [s["id"], len(s.get("history") or []), approved_at(s), s.get("branch"), s.get("tip")]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def prep_dir(repo: str) -> Path:
+    return board_path(repo).parent / ".landing-prep"
+
+
+def prep_result(f) -> dict:
+    f.seek(0)
+    try:
+        result = json.loads(f.read().strip().splitlines()[-1])
+        return result if isinstance(result, dict) else {}
+    except (ValueError, IndexError, RecursionError):
+        return {}
+
+
+def land_env(prepared: str | None = None) -> dict:
+    env = os.environ.copy()
+    env.pop("VERIFY_PREPARED_MERGE", None)
+    if prepared and re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", prepared):
+        env["VERIFY_PREPARED_MERGE"] = prepared
+    return env
+
+
+def prepare_ahead(repo: str, turn) -> None:
+    """Fill up to three slots across all runners on this board. The child
+    inherits just the slot and its locked result (stdout), never the turn or
+    board lock. Neither runner has to stay alive to deliver a result."""
+    with contextlib.suppress(OSError):
+        head = os.pread(turn.fileno(), 64, 0)
+        if not head:
+            return
+        board = load(repo)
+        if not board:
+            return
+        queued = [s for s in board["slices"] if can_prepare(s) and landing_key(s).encode() != head]
+        if not queued or not (target := landing_target(board)) or not PREPARER.is_file():
+            return
+        checkout, bun, _ = target
+        folder = prep_dir(repo)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        origin = None
+        for s in sorted(queued, key=lambda s: approved_at(s) or ""):
+            key = landing_key(s)
+            with (folder / key).open("a+b") as result:
+                try:
+                    fcntl.flock(result, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                if result.seek(0, os.SEEK_END):
+                    # Keep resolved commits across main advances. A clean
+                    # probe, unlike other skips, can become a conflict.
+                    r = prep_result(result)
+                    if r.get("status") != "skipped" or r.get("reason") != "no conflicts" or not r.get("base"):
+                        continue
+                    if origin is None:
+                        branch = main_branch(checkout)
+                        origin = git(checkout, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}") or ""
+                    if not origin or origin == r["base"]:
+                        continue
+                for i in range(3):
+                    with (folder / f"slot-{i}").open("a") as slot:
+                        try:
+                            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            continue
+                        current = find(load(repo), s["id"])
+                        if not current or not can_prepare(current) or landing_key(current) != key:
+                            break
+                        # The turn can advance under a contending runner.
+                        if os.pread(turn.fileno(), 64, 0) != head:
+                            return
+                        result.truncate(0)
+                        # Bound the resolver, allowing time for its TERM
+                        # cleanup. Mark even empty output as attempted, and
+                        # invalidate any JSON on nonzero exit. The shell alone
+                        # holds the slot via stderr, not the resolver's children.
+                        subprocess.Popen(
+                            ["sh", "-c", 'echo; timeout -k 130s 35m "$@" 2>/dev/null || echo failed', "prepare",
+                             bun, str(PREPARER), "--integration", str(checkout), "--slice", s["id"]],
+                            cwd=checkout, env=land_env(), stdin=subprocess.DEVNULL, stdout=result,
+                            stderr=slot, start_new_session=True)
+                        break
+                else:
+                    return
+
+
+def begin_landing(repo: str, turn, s: dict, pending: bool = False) -> str | None:
+    """Tell arriving runners which approval is at the head, then look ahead
+    and wait only for this turn's job. No board lock is held here."""
+    if not PREPARER.is_file():
+        return None
+    key = landing_key(s)
+    with contextlib.suppress(OSError):
+        os.pwrite(turn.fileno(), key.encode(), 0)
+        prepare_ahead(repo, turn)
+        with (prep_dir(repo) / key).open("rb") as result:
+            deadline = time.monotonic() + 38 * 60
+            delay = 0.025
+            while True:
+                try:
+                    fcntl.flock(result, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        return None
+                    time.sleep(delay)
+                    delay = min(0.5, 2 * delay)
+                    current = find(load(repo), s["id"])
+                    if not can_land(current) or landing_key(current) != key or (pending and not pending_landing(current)):
+                        return None
+            r = prep_result(result)
+            if r.get("status") == "prepared" and isinstance(r.get("commit"), str):
+                return r["commit"]
+    return None
+
+
+@contextlib.contextmanager
+def landing_turn(repo: str):
+    turn = board_path(repo).with_suffix(".landing.lock")
+    turn.parent.mkdir(parents=True, exist_ok=True)
+    with open(os.open(turn, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # Include new arrivals now, not after a long-running landing.
+            prepare_ahead(repo, lock)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield lock
+        finally:
+            with contextlib.suppress(OSError):
+                lock.truncate(0)
+                folder = prep_dir(repo)
+                if folder.is_dir():
+                    live = {landing_key(s) for s in load(repo)["slices"] if can_land(s)}
+                    for path in folder.iterdir():
+                        if re.fullmatch("[0-9a-f]{64}", path.name) and path.name not in live:
+                            path.unlink(missing_ok=True)
 
 
 def cmd_land_pending(args) -> None:
@@ -1444,14 +1602,17 @@ def cmd_land_pending(args) -> None:
     if not target:
         die("landing requires an integration checkout with land.toml, Bun and land-approved.ts")
     checkout, bun, lander = target
-    with open(board_path(repo).with_suffix(".landing.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with landing_turn(repo) as turn:
         while True:
+            first = min(filter(pending_landing, load(repo)["slices"]), key=lambda x: approved_at(x) or "", default=None)
+            if not first:
+                return
+            sid = first["id"]
+            prepared = begin_landing(repo, turn, first, pending=True)
             with locked(repo, cwd) as board:
-                s = min(filter(pending_landing, board["slices"]), key=lambda x: approved_at(x) or "", default=None)
-                if not s:
-                    return
-                sid = s["id"]
+                s = find(board, sid)
+                if not s or not pending_landing(s) or landing_key(s) != landing_key(first):
+                    continue
                 s["notify"], s["notify_sent_at"] = "sent", time.time()
                 s["landing"] = {"state": "landing", "at": int(time.time())}
             command = [bun, str(lander), "--integration", str(checkout), "--slice", sid, "--scratch"]
@@ -1459,7 +1620,7 @@ def cmd_land_pending(args) -> None:
                 command.extend(["--title", s["title"]])
             if s.get("notify_land"):
                 command.extend(["--mode", s["notify_land"]])
-            result = run_lander(command, checkout, 75 * 60)
+            result = run_lander(command, checkout, 75 * 60, prepared)
             record_landing(repo, checkout, sid, result)
             print(json.dumps({"slice": sid, "status": result.get("status"), "reason": result.get("reason")}), flush=True)
 
@@ -1478,17 +1639,16 @@ def cmd_land_run(args) -> None:
     repo, cwd = ctx(args)
     if not args.command:
         die("give the lander's command after --")
-    turn = board_path(repo).with_suffix(".landing.lock")
-    turn.parent.mkdir(parents=True, exist_ok=True)
-    with open(turn, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    entry = find(load(repo) or {"slices": []}, args.slice)
+    with landing_turn(repo) as turn:
+        prepared = begin_landing(repo, turn, entry) if can_land(entry) else None
         with locked(repo, cwd) as board:
             s = find(board, args.slice)
-            go = bool(s) and s.get("status") == "approved"
+            go = can_land(entry) and can_land(s) and landing_key(s) == landing_key(entry)
             if go:
                 s["landing"] = {"state": "landing", "at": int(datetime.now(timezone.utc).timestamp())}
         if go:
-            r = run_lander(args.command, cwd, args.timeout)
+            r = run_lander(args.command, cwd, args.timeout, prepared)
             record_landing(repo, cwd, args.slice, r)
         else:
             # Sent back or retired while it waited for its turn.
@@ -1497,12 +1657,13 @@ def cmd_land_run(args) -> None:
         print(json.dumps(r), flush=True)
 
 
-def run_lander(command: list[str], cwd: Path, timeout: int) -> dict:
+def run_lander(command: list[str], cwd: Path, timeout: int, prepared: str | None = None) -> dict:
     """The lander's JSON result: its last stdout line, or a failure saying why
     there was none."""
     text = lambda b: b.decode(errors="replace") if isinstance(b, bytes) else (b or "")
     try:
-        p = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        env = land_env(prepared if len(command) > 1 and Path(command[1]).name == "land-approved.ts" else None)
+        p = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
         out, err, why = p.stdout, p.stderr, f"exit {p.returncode}"
     except subprocess.TimeoutExpired as e:
         out, err, why = text(e.stdout), text(e.stderr), f"timed out after {timeout} s"
