@@ -38,7 +38,11 @@ export function subscribeBoardTabRequest(fn: TabListener): () => void {
 }
 
 export function openBoardTab(tab: string) {
-  for (const fn of tabRequests) fn(tab);
+  // Opening a new route remounts the board and discards its live data and chat.
+  if (tabRequests.size > 0) {
+    for (const fn of tabRequests) fn(tab);
+    return;
+  }
   runtime.client?.openScreen({ screenId: "board", params: { tab } });
 }
 

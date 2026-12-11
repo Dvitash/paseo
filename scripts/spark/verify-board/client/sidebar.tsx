@@ -17,7 +17,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Animated, Easing, Platform, Pressable, Text, View } from "react-native";
 import type { Board as BoardData, BoardsEvent } from "../shared/board";
 import { ompAgentTitles, ompDefaultModel } from "../shared/rpc";
-import { useBoardFeed } from "./board-feed";
+import { useQueryClient } from "@tanstack/react-query";
+import { noteClock } from "./trace";
+import { boardSnapshotKey, useBoardFeed } from "./board-feed";
 import {
   attentionCount,
   boardName,
@@ -311,12 +313,14 @@ function BoardMark({ state, theme }: { state: GameState; theme: PluginTheme }) {
 function ProjectRow({
   board,
   hubRef,
+  navigation,
   theme,
   active,
   onPress,
 }: {
   board: BoardData;
   hubRef?: AgentRef;
+  navigation: PrefetchNavigation;
   theme: PluginTheme;
   active: boolean;
   onPress(): void;
@@ -328,6 +332,9 @@ function ProjectRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={boardName(board)}
+      onHoverIn={() => {
+        if (hubRef && !active) navigation.prefetch?.(hubRef);
+      }}
       onPress={onPress}
       style={({ pressed }) => ({
         flexDirection: "row",
@@ -534,7 +541,12 @@ export function BoardSidebarView({
   const [pendingOpen, setPendingOpen] = useState<{ kind: "agent" | "terminal"; id: string } | null>(
     null,
   );
-  useBoardFeed(null, setBoardData);
+  const queries = useQueryClient();
+  useBoardFeed(null, (event) => {
+    noteClock(event);
+    queries.setQueryData(boardSnapshotKey, event);
+    setBoardData(event);
+  });
 
   const orderedAgentRefs = useAgents(adhocAgentQuery);
   const agentParentGroups = useAgents(adhocAgentParentQuery);
@@ -766,6 +778,7 @@ export function BoardSidebarView({
               <ProjectRow
                 key={b.repo}
                 board={b}
+                navigation={prefetchNavigation}
                 hubRef={hubRefById.get(hubPane(b) ?? "")}
                 theme={theme}
                 active={activeBoardTab === b.repo}

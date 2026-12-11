@@ -6,12 +6,12 @@ import {
   type PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import { AgentChat, copyText, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, View } from "react-native";
 import type { Action, Board as BoardData, BoardsEvent, Copy } from "../shared/board";
 import { boardAct, gameIcons, notesRead, type ActOp } from "../shared/rpc";
-import { useBoardFeed } from "./board-feed";
+import { boardSnapshotKey, useBoardFeed } from "./board-feed";
 import { AskRow, HubCard, SliceCard, SpawnCard, WorkingCard } from "./card";
 import { ChatModal, CommandModal, NewSliceModal, NotesPanel, PromptModal } from "./dialogs";
 import { RemoteImage, ZoomModal } from "./media";
@@ -547,7 +547,10 @@ export function BoardScreen({ theme, layout, params, navigation }: PluginScreenP
     setActiveBoardTab(tab);
   }, [tab]);
   useEffect(() => () => setActiveBoardTab(null), []);
-  const [data, setData] = useState<BoardsEvent | null>(null);
+  const queries = useQueryClient();
+  const [data, setData] = useState<BoardsEvent | null>(
+    () => queries.getQueryData<BoardsEvent>(boardSnapshotKey) ?? null,
+  );
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [chat, setChat] = useState<ChatTarget | null>(null);
   // Side-orchestrator override scoped to one repo (main orchestrator always docks for the open project).
