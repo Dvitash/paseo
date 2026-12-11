@@ -86,7 +86,9 @@ export function LiveLine({ live }: { live: Live | null }) {
   if (!live) return null;
   const text = live.intent || live.said;
   const todo = live.todo?.total
-    ? ` · ${live.todo.done ?? 0}/${live.todo.total}${live.todo.current ? ` ${oneLine(live.todo.current, 80)}` : ""}`
+    ? ` · ${live.todo.done ?? 0}/${live.todo.total}${
+        live.todo.current ? ` ${oneLine(live.todo.current, 80)}` : ""
+      }`
     : "";
   if (!text && !todo) return null;
   const state = live.busy
@@ -218,9 +220,22 @@ function Media({ sl }: { sl: Slice }) {
           {sl.sheet ? (
             <Thumb
               width={width}
-              item={{ path: sl.sheet, thumb: null, label: `All ${shots.length} shots` }}
+              item={{
+                path: sl.sheet,
+                thumb: null,
+                label: `All ${shots.length} shots`,
+              }}
               onPress={() =>
-                openZoom([{ path: sl.sheet ?? "", thumb: null, label: "Contact sheet" }], 0)
+                openZoom(
+                  [
+                    {
+                      path: sl.sheet ?? "",
+                      thumb: null,
+                      label: "Contact sheet",
+                    },
+                  ],
+                  0,
+                )
               }
             />
           ) : null}
@@ -325,11 +340,9 @@ function History({ repo, id }: { repo: string; id: string }) {
   return (
     <View style={{ gap: 3 }}>
       {history.data.entries.map((h, i) => (
-        <T
-          key={i}
-          size={12}
-          muted={!h.note}
-        >{`${h.at.slice(5, 16).replace("T", " ")} · ${h.status}${h.note ? ` · ${oneLine(h.note, 300)}` : ""}`}</T>
+        <T key={i} size={12} muted={!h.note}>{`${h.at
+          .slice(5, 16)
+          .replace("T", " ")} · ${h.status}${h.note ? ` · ${oneLine(h.note, 300)}` : ""}`}</T>
       ))}
     </View>
   );
@@ -346,7 +359,22 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
   const stat = sl.diff
     ? `+${sl.diff.add ?? 0} −${sl.diff.del ?? 0} · ${plural(sl.diff.files ?? 0, "file")}`
     : null;
+  const [expanded, setExpanded] = useState(false);
   const open = !(sl.status === "approved" && sl.merged);
+  const media =
+    sl.status === "ready" &&
+    Boolean(
+      sl.shots.length || sl.videos.length || sl.audio.length || sl.previews.length || sl.sheet,
+    );
+  const hasDetails = Boolean(
+    (sl.title && sl.title.length > 80) ||
+    sl.note ||
+    sl.feedback ||
+    sl.landing?.reason ||
+    sl.closed?.reason ||
+    media ||
+    (open && (sl.changes.length || tests.length || sl.checks.length)),
+  );
   const accent =
     sl.status === "ready"
       ? theme.colors.statusSuccess
@@ -360,9 +388,17 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
     <Card accent={accent}>
       <Row style={{ alignItems: "flex-start" }}>
         <StatusBadge sl={sl} />
-        <T weight="600" size={14} style={{ flex: 1 }}>
+        <T weight="600" size={14} lines={expanded ? undefined : 2} style={{ flex: 1 }}>
           {sl.title || sl.id}
         </T>
+        {hasDetails ? (
+          <Btn
+            small
+            on={expanded}
+            label={expanded ? "Less" : media ? "Details + media" : "Details"}
+            onPress={() => setExpanded(!expanded)}
+          />
+        ) : null}
         <T muted size={12}>
           {ago(sl.updated_ago)}
         </T>
@@ -383,15 +419,16 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
       {sl.feedback ? (
         <T
           size={12.5}
+          lines={expanded ? undefined : 1}
           color={theme.colors.statusWarning}
-        >{`Your feedback: ${oneLine(sl.feedback, 400)}`}</T>
+        >{`Your feedback: ${expanded ? sl.feedback : oneLine(sl.feedback, 160)}`}</T>
       ) : null}
-      {sl.note ? (
-        <T muted size={12.5}>
-          {sl.note}
+      {sl.note && (expanded || !sl.feedback) ? (
+        <T muted size={12.5} lines={expanded ? undefined : 1}>
+          {expanded ? sl.note : oneLine(sl.note, 160)}
         </T>
       ) : null}
-      {sl.changes.length && open ? (
+      {expanded && sl.changes.length && open ? (
         <View style={{ gap: 3 }}>
           <T weight="600" size={12}>
             What changed
@@ -399,7 +436,7 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
           <Bullets items={sl.changes} />
         </View>
       ) : null}
-      {tests.length && open ? (
+      {expanded && tests.length && open ? (
         <View style={{ gap: 3 }}>
           <T weight="600" size={12}>
             How to test
@@ -407,10 +444,10 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
           <Bullets items={tests} />
         </View>
       ) : null}
-      {sl.checks.length && open ? <Bullets items={sl.checks} /> : null}
-      {sl.status === "ready" ? <Media sl={sl} /> : null}
+      {expanded && sl.checks.length && open ? <Bullets items={sl.checks} /> : null}
+      {expanded && media ? <Media sl={sl} /> : null}
       {sl.landing?.state && !sl.merged ? (
-        <T muted size={12}>
+        <T muted size={12} lines={expanded ? undefined : 1}>
           {LANDING[sl.landing.state] ?? sl.landing.state}
           {sl.landing.reason ? ` · ${sl.landing.reason}` : ""}
         </T>
@@ -419,10 +456,9 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
         <PrChecks url={sl.landing.url} />
       ) : null}
       {sl.closed ? (
-        <T
-          muted
-          size={12}
-        >{`Closed ${ago(sl.closed.ago)}${sl.closed.reason ? ` · ${sl.closed.reason}` : ""}`}</T>
+        <T muted lines={expanded ? undefined : 1} size={12}>{`Closed ${ago(
+          sl.closed.ago,
+        )}${sl.closed.reason ? ` · ${sl.closed.reason}` : ""}`}</T>
       ) : null}
       {open ? (
         <Row wrap>
@@ -543,7 +579,14 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
     <>
       {todo?.total ? (
         <View style={pill}>
-          <View style={{ width: 24, height: 4, borderRadius: 2, backgroundColor: c.surface0 }}>
+          <View
+            style={{
+              width: 24,
+              height: 4,
+              borderRadius: 2,
+              backgroundColor: c.surface0,
+            }}
+          >
             <View
               style={{
                 width: Math.round((24 * Math.min(todo.done ?? 0, todo.total)) / todo.total),
@@ -732,7 +775,13 @@ export function HubCard({ b }: { b: Board }) {
   const pane = hubPane(b);
   const name = `${boardName(b)} · orchestrator`;
   const chat = (p: string | null) =>
-    openChat({ repo: b.repo, name, pane: p, readyId: null, said: b.hub.live?.said ?? null });
+    openChat({
+      repo: b.repo,
+      name,
+      pane: p,
+      readyId: null,
+      said: b.hub.live?.said ?? null,
+    });
   const terminal = async () => {
     if (pane) {
       openTerminal(gameDir(b), pane, name);
