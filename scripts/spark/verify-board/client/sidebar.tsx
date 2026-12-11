@@ -700,7 +700,7 @@ export function BoardSidebarView({
             justifyContent: "space-between",
             paddingHorizontal: 10,
             paddingTop: 8,
-            paddingBottom: 6,
+            paddingBottom: 2,
             gap: 6,
           }}
         >
@@ -748,7 +748,7 @@ export function BoardSidebarView({
         </View>
         <ScrollView
           style={{ flex: 1 }}
-          contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 8, gap: 2 }}
+          contentContainerStyle={{ paddingHorizontal: 6, paddingTop: 4, paddingBottom: 8, gap: 2 }}
         >
           {workingProjects.length === 0 ? (
             <Text
