@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +27,7 @@ export function ImportSessionList<Item>({
   renderItem,
   header,
   footer,
+  activeIndex,
 }: ImportSessionListProps<Item>) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
@@ -72,6 +74,9 @@ export function ImportSessionList<Item>({
     overscan: 5,
     rangeExtractor,
   });
+  useEffect(() => {
+    if (activeIndex >= 0) virtualizer.scrollToIndex(activeIndex, { align: "auto" });
+  }, [activeIndex, virtualizer]);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       const target = event.target;

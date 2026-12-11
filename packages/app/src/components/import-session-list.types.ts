@@ -6,6 +6,8 @@ export interface ImportSessionListProps<Item> {
   renderItem: (item: Item) => ReactNode;
   header: ReactElement | null;
   footer: ReactElement | null;
+  /** Index of the keyboard's row; the list scrolls it into view. -1 when none. */
+  activeIndex: number;
 }
 
 export type ImportSessionListComponent = <Item>(

@@ -241,6 +241,7 @@ export const zhCN: TranslationResources = {
       archiveAgent: "归档当前 Agent",
       freshDraft: "归档此 Agent 并开始新的草稿",
       forkAgent: "将此对话分叉到旁边的新窗格",
+      resumeSession: "在此标签页中恢复之前的会话",
     },
     github: {
       searching: "正在搜索...",
@@ -491,6 +492,7 @@ export const zhCN: TranslationResources = {
     },
   },
   importSession: {
+    resumeTitle: "恢复会话",
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "导入会话",
     searchPlaceholder: "搜索会话...",

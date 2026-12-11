@@ -1498,6 +1498,7 @@ function ComposerContentImpl({
       if (command.execution !== "immediate" || !onClientSlashCommand) {
         return false;
       }
+      if (commandDraft && !command.inDrafts) return false;
 
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
@@ -1521,6 +1522,7 @@ function ComposerContentImpl({
     [
       blurOnSubmit,
       clearDraft,
+      commandDraft,
       handlesClientCommands,
       onClientSlashCommand,
       resetSuppression,

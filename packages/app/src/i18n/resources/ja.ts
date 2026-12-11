@@ -243,6 +243,7 @@ export const ja: TranslationResources = {
       archiveAgent: "現在のエージェントをアーカイブ",
       freshDraft: "このエージェントをアーカイブして新しい下書きを開始",
       forkAgent: "このチャットを隣の新しいペインにフォーク",
+      resumeSession: "以前のセッションをこのタブで再開",
     },
     github: {
       searching: "検索中...",
@@ -496,6 +497,7 @@ export const ja: TranslationResources = {
     },
   },
   importSession: {
+    resumeTitle: "セッションを再開",
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "セッションをインポート",
     searchPlaceholder: "セッションを検索...",

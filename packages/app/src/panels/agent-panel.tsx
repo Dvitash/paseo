@@ -126,6 +126,10 @@ import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-w
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
 import { forkAgentSession } from "@/client-slash-commands/fork-agent";
+import {
+  useResumeSessionSheet,
+  type ResumedSessionPlacement,
+} from "@/client-slash-commands/resume-session";
 import { openWorkspaceTargetInNewSplit } from "@/workspace-tabs/open-beside";
 
 interface ChatAgentStateShape {
@@ -1698,6 +1702,10 @@ function DraftComposerSection({
     },
     [retargetCurrentTab, serverId],
   );
+  const handleResumed = useCallback(
+    (agentId: string) => retargetCurrentTab({ kind: "agent", agentId }),
+    [retargetCurrentTab],
+  );
 
   return (
     <WorkspaceDraftComposer
@@ -1710,6 +1718,7 @@ function DraftComposerSection({
       editingSession={editingSession}
       onCreated={handleCreated}
       onOpenImportSheet={openImportSheet}
+      onResumed={handleResumed}
     />
   );
 }
@@ -1870,8 +1879,8 @@ function AgentComposer({
 }
 
 /**
- * A workspace tab's composer: `/exit` and `/clear` close or retarget the tab, and `/fork` opens
- * the fork in a new pane beside it.
+ * A workspace tab's composer: `/exit` and `/clear` close or retarget the tab, `/fork` opens the
+ * fork in a new pane beside it, and `/resume` puts the picked session in this tab.
  */
 function PaneAgentComposer(props: AgentComposerProps) {
   const { agentId, serverId, cwd } = props;
@@ -1906,11 +1915,58 @@ function PaneAgentComposer(props: AgentComposerProps) {
     [isCompactFormFactor, openInSidePane, serverId, workspaceId],
   );
 
+  const agentProvider = useSessionStore(
+    (state) => resolveChatAgentFromSession(state, serverId, agentId)?.provider ?? null,
+  );
+  // Like `/clear`, `/resume` leaves this chat for another: the chat is archived, and `/resume`
+  // can bring it back.
+  const handleResumed = useCallback(
+    (resumedAgentId: string, placement: ResumedSessionPlacement) => {
+      const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
+      if (workspaceKey) {
+        unpinWorkspaceAgent(workspaceKey, agentId);
+        hideWorkspaceAgent(workspaceKey, agentId);
+      }
+      if (placement === "here") {
+        retargetCurrentTab({ kind: "agent", agentId: resumedAgentId });
+      } else if (workspaceKey) {
+        closeWorkspaceTab(workspaceKey, tabId);
+      }
+      archiveAgent({ serverId, agentId }).catch((error: unknown) => {
+        console.error("[AgentPanel] Failed to archive the chat /resume replaced:", error);
+      });
+    },
+    [
+      agentId,
+      archiveAgent,
+      closeWorkspaceTab,
+      hideWorkspaceAgent,
+      retargetCurrentTab,
+      serverId,
+      tabId,
+      unpinWorkspaceAgent,
+      workspaceId,
+    ],
+  );
+  const resumeSheet = useResumeSessionSheet({
+    serverId,
+    cwd,
+    workspaceId,
+    providerId: agentProvider,
+    onResumed: handleResumed,
+  });
+  const openResumeSheet = resumeSheet.open;
+
   const handleClientSlashCommand = useCallback(
     async (command: ClientSlashCommand) => {
       const agent = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
       if (!agent) {
         throw new Error("Agent not found");
+      }
+
+      if (command.kind === "resume-session") {
+        openResumeSheet();
+        return;
       }
 
       if (command.kind === "fork-agent") {
@@ -1946,6 +2002,7 @@ function PaneAgentComposer(props: AgentComposerProps) {
       archiveAgent,
       closeWorkspaceTab,
       hideWorkspaceAgent,
+      openResumeSheet,
       retargetCurrentTab,
       serverId,
       tabId,
@@ -1955,36 +2012,70 @@ function PaneAgentComposer(props: AgentComposerProps) {
   );
 
   return (
-    <AgentComposer
-      {...props}
-      workspaceId={workspaceId}
-      onClientSlashCommand={handleClientSlashCommand}
-      attachmentScopeKeys={attachmentScopeKeys}
-      onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
-      autoFocus
-    />
+    <>
+      <AgentComposer
+        {...props}
+        workspaceId={workspaceId}
+        onClientSlashCommand={handleClientSlashCommand}
+        attachmentScopeKeys={attachmentScopeKeys}
+        onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
+        autoFocus
+      />
+      {resumeSheet.sheet}
+    </>
   );
 }
 
 /**
  * The composer of an embed. It has no tab: `/clear` archives the agent and opens a fresh draft in
- * the agent's workspace, as forking to a tab does, and `/fork` opens the fork in that workspace.
- * It does not take focus on mount; the plugin's screen decides where the user starts.
+ * the agent's workspace, as forking to a tab does, `/fork` opens the fork in that workspace, and
+ * `/resume` opens the picked session there and archives this agent. It does not take focus on
+ * mount; the plugin's screen decides where the user starts.
  */
 function EmbeddedAgentComposer({
   options,
   ...props
 }: AgentComposerProps & { options: EmbeddedComposer }) {
-  const { agentId, serverId } = props;
+  const { agentId, serverId, cwd } = props;
   const workspaceId = useSessionStore(
     (state) => resolveChatAgentFromSession(state, serverId, agentId)?.workspaceId ?? null,
   );
+  const agentProvider = useSessionStore(
+    (state) => resolveChatAgentFromSession(state, serverId, agentId)?.provider ?? null,
+  );
   const { archiveAgent } = useArchiveAgent();
+  const handleResumed = useCallback(
+    (resumedAgentId: string, placement: ResumedSessionPlacement) => {
+      if (placement === "here" && workspaceId) {
+        navigateToWorkspace({
+          serverId,
+          workspaceId,
+          target: { kind: "agent", agentId: resumedAgentId },
+        });
+      }
+      archiveAgent({ serverId, agentId }).catch((error: unknown) => {
+        console.error("[AgentPanel] Failed to archive the chat /resume replaced:", error);
+      });
+    },
+    [agentId, archiveAgent, serverId, workspaceId],
+  );
+  const resumeSheet = useResumeSessionSheet({
+    serverId,
+    cwd,
+    workspaceId,
+    providerId: agentProvider,
+    onResumed: handleResumed,
+  });
+  const openResumeSheet = resumeSheet.open;
   const handleClientSlashCommand = useCallback(
     async (command: ClientSlashCommand) => {
       const agent = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
       if (!agent) {
         throw new Error("Agent not found");
+      }
+      if (command.kind === "resume-session") {
+        openResumeSheet();
+        return;
       }
       if (command.kind === "fork-agent") {
         if (!agent.workspaceId) {
@@ -2010,18 +2101,21 @@ function EmbeddedAgentComposer({
       }
       await archiveAgent({ serverId, agentId });
     },
-    [agentId, archiveAgent, serverId],
+    [agentId, archiveAgent, openResumeSheet, serverId],
   );
 
   return (
-    <AgentComposer
-      {...props}
-      workspaceId={workspaceId}
-      onClientSlashCommand={handleClientSlashCommand}
-      autoFocus={false}
-      inputMode={options.inputMode}
-      placeholder={options.placeholder}
-    />
+    <>
+      <AgentComposer
+        {...props}
+        workspaceId={workspaceId}
+        onClientSlashCommand={handleClientSlashCommand}
+        autoFocus={false}
+        inputMode={options.inputMode}
+        placeholder={options.placeholder}
+      />
+      {resumeSheet.sheet}
+    </>
   );
 }
 

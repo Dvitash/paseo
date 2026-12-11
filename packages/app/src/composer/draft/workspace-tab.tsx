@@ -47,6 +47,11 @@ import {
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreationKey } from "@/composer/draft/creation-key";
+import type { ClientSlashCommand } from "@/client-slash-commands";
+import {
+  useResumeSessionSheet,
+  type ResumedSessionPlacement,
+} from "@/client-slash-commands/resume-session";
 
 interface AutoSubmitConfig {
   provider: string;
@@ -291,6 +296,8 @@ interface WorkspaceDraftComposerProps {
   editingSession: ComposerEditingSession;
   onCreated: (snapshot: AgentSnapshotPayload) => void;
   onOpenImportSheet?: () => void;
+  /** `/resume` picked a session in this workspace; the tab shows it in place of the draft. */
+  onResumed?: (agentId: string) => void;
 }
 
 function resolveImportPillPress(
@@ -317,6 +324,7 @@ export function WorkspaceDraftComposer({
   editingSession,
   onCreated,
   onOpenImportSheet,
+  onResumed,
 }: WorkspaceDraftComposerProps) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
@@ -357,6 +365,27 @@ export function WorkspaceDraftComposer({
   if (!composerState) {
     throw new Error("Workspace draft composer state is required");
   }
+
+  const handleResumed = useCallback(
+    (agentId: string, placement: ResumedSessionPlacement) => {
+      if (placement === "here") onResumed?.(agentId);
+    },
+    [onResumed],
+  );
+  const resumeSheet = useResumeSessionSheet({
+    serverId,
+    cwd: composerState.workingDir || null,
+    workspaceId,
+    providerId: composerState.selectedProvider,
+    onResumed: handleResumed,
+  });
+  const openResumeSheet = resumeSheet.open;
+  const handleClientSlashCommand = useCallback(
+    async (command: ClientSlashCommand) => {
+      if (command.kind === "resume-session") openResumeSheet();
+    },
+    [openResumeSheet],
+  );
 
   const clearDraftInput = draftInput.clear;
   const replaceDraftText = draftInput.replaceText;
@@ -577,6 +606,7 @@ export function WorkspaceDraftComposer({
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
         onSubmitMessage={handleCreateFromInput}
+        onClientSlashCommand={onResumed ? handleClientSlashCommand : undefined}
         isSubmitLoading={isSubmitting}
         blurOnSubmit={true}
         textSource={draftInput.textSource}
@@ -598,6 +628,7 @@ export function WorkspaceDraftComposer({
         isCompactLayout={isCompactComposerLayout}
         error={formErrorMessage || null}
       />
+      {resumeSheet.sheet}
     </View>
   );
 }

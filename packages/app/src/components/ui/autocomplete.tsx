@@ -13,6 +13,7 @@ import Archive from "lucide-react-native/icons/archive";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import File from "lucide-react-native/icons/file";
 import Folder from "lucide-react-native/icons/folder";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
 import Puzzle from "lucide-react-native/icons/puzzle";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Sparkles from "lucide-react-native/icons/sparkles";
@@ -36,6 +37,7 @@ export type AutocompleteOptionIcon =
   | "archive"
   | "new-draft"
   | "fork"
+  | "resume"
   | "file"
   | "directory";
 
@@ -72,6 +74,7 @@ const ROW_ICONS = {
   archive: withUnistyles(Archive, mutedIconColorMapping),
   "new-draft": withUnistyles(SquarePen, mutedIconColorMapping),
   fork: withUnistyles(Split, mutedIconColorMapping),
+  resume: withUnistyles(History, mutedIconColorMapping),
   file: withUnistyles(File, mutedIconColorMapping),
   directory: withUnistyles(Folder, mutedIconColorMapping),
 } satisfies Record<AutocompleteOptionIcon, unknown>;

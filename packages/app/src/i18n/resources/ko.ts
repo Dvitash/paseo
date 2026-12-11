@@ -241,6 +241,7 @@ export const ko: TranslationResources = {
       archiveAgent: "현재 에이전트 보관",
       freshDraft: "이 에이전트를 보관하고 새 초안을 시작합니다",
       forkAgent: "이 채팅을 옆의 새 창으로 포크합니다",
+      resumeSession: "이 탭에서 이전 세션을 재개합니다",
     },
     github: {
       searching: "검색 중...",
@@ -492,6 +493,7 @@ export const ko: TranslationResources = {
     },
   },
   importSession: {
+    resumeTitle: "세션 재개",
     chooseHostTitle: "호스트에서 가져오기",
     title: "세션 가져오기",
     searchPlaceholder: "세션 검색...",

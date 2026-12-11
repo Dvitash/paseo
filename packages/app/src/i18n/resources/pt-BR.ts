@@ -242,6 +242,7 @@ export const ptBR: TranslationResources = {
       archiveAgent: "Arquivar o agente atual",
       freshDraft: "Arquivar este agente e iniciar um novo rascunho",
       forkAgent: "Bifurcar este chat em um novo painel ao lado",
+      resumeSession: "Retomar uma sessão anterior nesta aba",
     },
     github: {
       searching: "Buscando...",
@@ -495,6 +496,7 @@ export const ptBR: TranslationResources = {
     },
   },
   importSession: {
+    resumeTitle: "Retomar sessão",
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Importar sessão",
     searchPlaceholder: "Buscar sessões...",

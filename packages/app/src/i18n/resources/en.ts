@@ -239,6 +239,7 @@ export const en = {
       archiveAgent: "Archive the current agent",
       freshDraft: "Archive this agent and start a fresh draft",
       forkAgent: "Fork this chat into a new pane beside it",
+      resumeSession: "Resume a previous session in this tab",
     },
     github: {
       searching: "Searching...",
@@ -490,6 +491,7 @@ export const en = {
     },
   },
   importSession: {
+    resumeTitle: "Resume session",
     title: "Import session",
     chooseHostTitle: "Import from host",
     searchPlaceholder: "Search sessions...",

@@ -172,6 +172,7 @@ const CLIENT_COMMAND_ICONS = {
   "archive-agent": "archive",
   "replace-agent-with-draft": "new-draft",
   "fork-agent": "fork",
+  "resume-session": "resume",
 } as const satisfies Record<ClientSlashCommand["kind"], AutocompleteOption["icon"]>;
 
 interface CommandOptionContext {
@@ -256,7 +257,10 @@ function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAu
         );
       },
     })
-      .filter((entry) => !input.isDraftContext || entry.source !== "built-in")
+      // A draft has no agent to archive or fork yet; only commands that start one apply.
+      .filter(
+        (entry) => !input.isDraftContext || entry.source !== "built-in" || entry.command.inDrafts,
+      )
       .map((entry): AvailableCommand => {
         if (entry.source === "built-in") return { source: "client", command: entry.command };
         return entry;

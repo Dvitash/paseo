@@ -60,6 +60,7 @@ describe("resolveClientSlashCommand", () => {
       ["exit", ["quit", "q"], "immediate"],
       ["clear", ["new"], "immediate"],
       ["fork", [], "immediate"],
+      ["resume", [], "immediate"],
     ]);
   });
 

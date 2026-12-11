@@ -244,6 +244,7 @@ export const fr: TranslationResources = {
       archiveAgent: "Archiver l’agent actuel",
       freshDraft: "Archiver cet agent et démarrer un nouveau brouillon",
       forkAgent: "Dupliquer cette conversation dans un nouveau panneau à côté",
+      resumeSession: "Reprendre une session précédente dans cet onglet",
     },
     github: {
       searching: "Recherche…",
@@ -496,6 +497,7 @@ export const fr: TranslationResources = {
     },
   },
   importSession: {
+    resumeTitle: "Reprendre une session",
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Importer une session",
     searchPlaceholder: "Rechercher des sessions…",

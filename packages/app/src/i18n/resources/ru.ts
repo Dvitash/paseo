@@ -243,6 +243,7 @@ export const ru: TranslationResources = {
       archiveAgent: "Архивировать текущего агента",
       freshDraft: "Архивировать этого агента и создать новый черновик",
       forkAgent: "Ответвить этот чат в новую панель рядом",
+      resumeSession: "Возобновить предыдущий сеанс в этой вкладке",
     },
     github: {
       searching: "Идет поиск...",
@@ -495,6 +496,7 @@ export const ru: TranslationResources = {
     },
   },
   importSession: {
+    resumeTitle: "Возобновить сеанс",
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Импортировать сессию",
     searchPlaceholder: "Поиск сессий...",

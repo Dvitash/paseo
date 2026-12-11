@@ -1,7 +1,11 @@
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
 
-export type ClientSlashCommandKind = "archive-agent" | "replace-agent-with-draft" | "fork-agent";
+export type ClientSlashCommandKind =
+  | "archive-agent"
+  | "replace-agent-with-draft"
+  | "fork-agent"
+  | "resume-session";
 export type ClientSlashCommandExecution = "immediate" | "insert";
 
 export interface ClientSlashCommand {
@@ -11,10 +15,13 @@ export interface ClientSlashCommand {
   descriptionKey:
     | "composer.clientCommands.archiveAgent"
     | "composer.clientCommands.freshDraft"
-    | "composer.clientCommands.forkAgent";
+    | "composer.clientCommands.forkAgent"
+    | "composer.clientCommands.resumeSession";
   argumentHint: string;
   kind: ClientSlashCommandKind;
   execution: ClientSlashCommandExecution;
+  /** Also runs in a draft composer, before the tab has an agent. */
+  inDrafts: boolean;
 }
 
 export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
@@ -26,6 +33,7 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
     argumentHint: "",
     kind: "archive-agent",
     execution: "immediate",
+    inDrafts: false,
   },
   {
     name: "clear",
@@ -35,6 +43,7 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
     argumentHint: "",
     kind: "replace-agent-with-draft",
     execution: "immediate",
+    inDrafts: false,
   },
   {
     name: "fork",
@@ -44,6 +53,17 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
     argumentHint: "",
     kind: "fork-agent",
     execution: "immediate",
+    inDrafts: false,
+  },
+  {
+    name: "resume",
+    aliases: [],
+    description: "Resume a previous session in this tab",
+    descriptionKey: "composer.clientCommands.resumeSession",
+    argumentHint: "",
+    kind: "resume-session",
+    execution: "immediate",
+    inDrafts: true,
   },
 ];
 

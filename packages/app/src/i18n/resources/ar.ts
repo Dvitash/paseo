@@ -241,6 +241,7 @@ export const ar: TranslationResources = {
       archiveAgent: "أرشفة الوكيل الحالي",
       freshDraft: "أرشفة هذا الوكيل وابدأ مسودة جديدة",
       forkAgent: "تفريع هذه المحادثة إلى جزء جديد بجانبها",
+      resumeSession: "استئناف جلسة سابقة في هذه العلامة",
     },
     github: {
       searching: "جارٍ البحث...",
@@ -491,6 +492,7 @@ export const ar: TranslationResources = {
     },
   },
   importSession: {
+    resumeTitle: "استئناف جلسة",
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "جلسة الاستيراد",
     searchPlaceholder: "البحث في الجلسات...",

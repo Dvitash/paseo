@@ -22,6 +22,7 @@ import {
   AdaptiveModalSheet,
   SheetHeaderIconButton,
   type SheetHeader,
+  type SheetKeyboard,
 } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { ImportSessionList } from "@/components/import-session-list";
@@ -35,6 +36,8 @@ import { useHostProjects } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
 import { i18n } from "@/i18n/i18next";
+import { useHardwareKeyboardPresent, type KeyboardInputEvent } from "@/keyboard";
+import { isWeb } from "@/constants/platform";
 import {
   aggregateSessionEntries,
   ALL_FILTER_VALUE,
@@ -62,6 +65,16 @@ const IMPORT_SHEET_SNAP_POINTS = ["70%", "92%"];
 const DISABLED_ACCESSIBILITY_STATE = { disabled: true };
 /** Long enough that a typed word is one request, short enough to feel live. */
 const SEARCH_DEBOUNCE_MS = 200;
+const SHEET_LIST_KEYS = ["ArrowUp", "ArrowDown", "Enter"] as const;
+const ACTIVATES_ON_ENTER =
+  'button, a[href], [role="button"], [role="link"], [role="combobox"], [role="menuitem"]';
+
+/** A focused button, such as Load more or a row the user tabbed to, presses itself on Enter. */
+function focusedControlOwnsEnter(): boolean {
+  if (!isWeb) return false;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active.matches(ACTIVATES_ON_ENTER);
+}
 
 type RecentProviderSessionsClient = Pick<
   DaemonClient,
@@ -83,6 +96,10 @@ interface ImportSessionSheetProps {
   onImportedAgent?: (agentId: string) => void;
   /** The agent belongs to its own workspace; open that workspace and navigate. */
   onImported?: (agent: ImportedAgent) => void;
+  /** Replaces the "Import session" title, as `/resume` does. */
+  title?: string;
+  /** Lists only this provider's sessions, as `/resume` does. */
+  providerId?: string | null;
 }
 
 type SessionsQueryKey = ReadonlyArray<string | number | null>;
@@ -318,6 +335,7 @@ function ImportSessionSheetRow({
   disabled,
   importing,
   folder,
+  active,
   onImportSession,
 }: {
   serverId: string | null;
@@ -326,6 +344,8 @@ function ImportSessionSheetRow({
   importing: boolean;
   /** The row's directory, shown only when rows can come from more than one. */
   folder: string | null;
+  /** The row Enter resumes, moved with the arrow keys. */
+  active: boolean;
   onImportSession: (entry: FetchRecentProviderSessionEntry) => void;
 }) {
   const { theme } = useUnistyles();
@@ -343,14 +363,20 @@ function ImportSessionSheetRow({
   const pressableStyle = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.row,
-      Boolean(hovered) && styles.rowHovered,
+      (Boolean(hovered) || active) && styles.rowHovered,
       pressed && styles.rowPressed,
     ],
-    [],
+    [active],
   );
+  const rowRef = useRef<View>(null);
+  useEffect(() => {
+    if (!active || !isWeb) return;
+    (rowRef.current as unknown as HTMLElement | null)?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
 
   return (
     <Pressable
+      ref={rowRef}
       disabled={disabled}
       onPress={handlePress}
       accessibilityRole="button"
@@ -425,8 +451,10 @@ function SessionRows({
   entries,
   disabled,
   importingSessionKey,
+  activeIndex,
   resolveFolder,
   onImportSession,
+  keyboard,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -437,11 +465,16 @@ function SessionRows({
   entries: ReadonlyArray<FetchRecentProviderSessionEntry>;
   disabled: boolean;
   importingSessionKey: string | null;
+  /** Index into `entries` of the keyboard's row, or -1 when none is shown. */
+  activeIndex: number;
   resolveFolder: (entry: FetchRecentProviderSessionEntry) => string | null;
   onImportSession: (entry: FetchRecentProviderSessionEntry) => void;
+  keyboard?: SheetKeyboard;
 }) {
   // Keep short results content-sized; only long lists need a bounded viewport.
   const virtualized = ImportSessionList !== null && entries.length > 8;
+  const activeEntry = entries[activeIndex];
+  const activeSessionKey = activeEntry ? getSessionRowKey(activeEntry) : null;
   const renderSessionRow = useCallback(
     (entry: FetchRecentProviderSessionEntry) => (
       <ImportSessionSheetRow
@@ -451,10 +484,11 @@ function SessionRows({
         disabled={disabled}
         importing={importingSessionKey === getSessionRowKey(entry)}
         folder={resolveFolder(entry)}
+        active={activeSessionKey === getSessionRowKey(entry)}
         onImportSession={onImportSession}
       />
     ),
-    [serverId, disabled, importingSessionKey, resolveFolder, onImportSession],
+    [serverId, disabled, importingSessionKey, resolveFolder, activeSessionKey, onImportSession],
   );
   const renderItem = useCallback(
     (item: FetchRecentProviderSessionEntry) => (
@@ -482,6 +516,7 @@ function SessionRows({
       snapPoints={IMPORT_SHEET_SNAP_POINTS}
       scrollable={!virtualized}
       contentStyle={virtualized ? styles.listBody : undefined}
+      keyboard={keyboard}
     >
       {ImportSessionList && virtualized ? (
         <View style={styles.list}>
@@ -491,6 +526,7 @@ function SessionRows({
             renderItem={renderItem}
             header={virtualHeader}
             footer={virtualFooter}
+            activeIndex={activeIndex}
           />
         </View>
       ) : (
@@ -516,6 +552,8 @@ export function ImportSessionSheet({
   onClose,
   onImportedAgent,
   onImported,
+  title,
+  providerId,
 }: ImportSessionSheetProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -559,10 +597,13 @@ export function ImportSessionSheet({
     supportsWorkspaceTarget,
   });
 
-  const providersToFetch = useMemo(
-    () => (requiresHostUpgrade ? null : resolveProvidersToFetch(supportsSnapshot, snapshotEntries)),
-    [requiresHostUpgrade, supportsSnapshot, snapshotEntries],
-  );
+  const providersToFetch = useMemo(() => {
+    if (requiresHostUpgrade) return null;
+    const providers = resolveProvidersToFetch(supportsSnapshot, snapshotEntries);
+    return providers && providerId
+      ? providers.filter((provider) => provider === providerId)
+      : providers;
+  }, [requiresHostUpgrade, supportsSnapshot, snapshotEntries, providerId]);
 
   const providerLabelById = useMemo(
     () => buildProviderLabelMap(snapshotEntries),
@@ -754,6 +795,46 @@ export function ImportSessionSheet({
     [importMutation],
   );
 
+  // With a hardware keyboard the sheet works like a picker: the arrows move a row highlight and
+  // Enter resumes it. New results start at the top again.
+  const keyboardPresent = useHardwareKeyboardPresent();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const activeResetKey = `${visible}\0${scopeCwd}\0${query}\0${selectedProvider}`;
+  const [lastActiveResetKey, setLastActiveResetKey] = useState(activeResetKey);
+  if (lastActiveResetKey !== activeResetKey) {
+    setLastActiveResetKey(activeResetKey);
+    setActiveIndex(0);
+  }
+  const activeEntryIndex =
+    keyboardPresent && visibleEntries.length > 0
+      ? Math.min(activeIndex, visibleEntries.length - 1)
+      : -1;
+  const isImporting = importMutation.isPending;
+  const mutateImport = importMutation.mutate;
+  const keyboard = useMemo<SheetKeyboard | undefined>(
+    () =>
+      keyboardPresent
+        ? {
+            keys: SHEET_LIST_KEYS,
+            onKeyDown: (event: KeyboardInputEvent) => {
+              const count = visibleEntries.length;
+              if (count === 0 || activeEntryIndex < 0) return false;
+              if (event.key === "Enter") {
+                if (isImporting || focusedControlOwnsEnter()) return false;
+                mutateImport(visibleEntries[activeEntryIndex]!);
+                return true;
+              }
+              // The sheet passes every key, so typed text must fall through to the search field.
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return false;
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              setActiveIndex((activeEntryIndex + step + count) % count);
+              return true;
+            },
+          }
+        : undefined,
+    [keyboardPresent, visibleEntries, activeEntryIndex, isImporting, mutateImport],
+  );
+
   const providerErrorRows = useMemo(
     () => collectProviderErrorRows(providersToFetch, queries, providerLabelById),
     [queries, providersToFetch, providerLabelById],
@@ -794,7 +875,7 @@ export function ImportSessionSheet({
 
   const header = useMemo<SheetHeader>(
     () => ({
-      title: t("importSession.title"),
+      title: title ?? t("importSession.title"),
       subtitle: (
         <ScopeSubtitle
           hostLabel={hostLabel}
@@ -811,6 +892,7 @@ export function ImportSessionSheet({
               // field has to be told to drop the text the state already dropped.
               resetKey: visible ? "open" : "closed",
               testID: "import-session-search",
+              autoFocus: keyboardPresent,
             },
           }
         : {}),
@@ -824,7 +906,18 @@ export function ImportSessionSheet({
         />
       ),
     }),
-    [handleRefresh, handleShowAll, hostLabel, isRefreshing, scopeCwd, supportsSearch, t, visible],
+    [
+      handleRefresh,
+      handleShowAll,
+      hostLabel,
+      isRefreshing,
+      keyboardPresent,
+      scopeCwd,
+      supportsSearch,
+      t,
+      title,
+      visible,
+    ],
   );
 
   const isSnapshotUnsupported = requiresHostUpgrade;
@@ -971,7 +1064,9 @@ export function ImportSessionSheet({
       disabled={importMutation.isPending}
       importingSessionKey={importingSessionKey}
       resolveFolder={resolveFolder}
+      activeIndex={activeEntryIndex}
       onImportSession={handleImportSession}
+      keyboard={keyboard}
     />
   );
 }
