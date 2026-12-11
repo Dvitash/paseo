@@ -1,7 +1,9 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useId, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { LocalComposerEditingScope } from "@/composer/editing-session";
+import { queryClient } from "@/data/query-client";
 import {
   AgentPanelContent,
   type ConversationSurface,
@@ -34,8 +36,21 @@ export interface AgentEmbedProps {
  * Several embeds can share a screen. Like workspace panes, the one the user last pressed owns the
  * composer's key handlers, and only while its pane or screen is the one in front. Each embed edits
  * in its own composer session, even inside a workspace panel that has one of its own.
+ *
+ * A plugin's surface renders under the plugin's own query cache, which the host's push router and
+ * reconnect repair never reach. The embed is host code, so it reads the host cache like the agent
+ * tab does; otherwise a provider snapshot fetched while a directory's models still load stays
+ * "Loading..." in the model pill.
  */
-export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedProps) {
+export function AgentEmbed(props: AgentEmbedProps) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AgentEmbedContent {...props} />
+    </QueryClientProvider>
+  );
+}
+
+function AgentEmbedContent({ serverId, agentId, composer, testID }: AgentEmbedProps) {
   const viewerId = `embed:${useId()}`;
   useViewedAgent({ sourceId: viewerId, serverId, agentId });
   const isSurfaceActive = useEmbedSurfaceActive();
