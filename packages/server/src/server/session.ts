@@ -163,6 +163,7 @@ import type {
   AgentManagerEvent,
   AgentTimelineCursor,
   AgentTimelineFetchDirection,
+  AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   ManagedAgent,
 } from "./agent/agent-manager.js";
@@ -2618,16 +2619,24 @@ export class Session {
   }
 
   /** The agent whose history a read serves, without opening its provider when it is stored. */
-  private async loadAgentHistoryPayload(agentId: string): Promise<AgentSnapshotPayload> {
-    const source = await loadAgentHistory(agentId, {
+  private resolveHistory(agentId: string) {
+    return loadAgentHistory(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
       logger: this.sessionLogger,
       purpose: "history",
     });
-    return source.kind === "live"
-      ? await this.buildAgentPayload(source.agent)
-      : this.buildStoredAgentPayload(source.record);
+  }
+
+  private async fetchHistoryPage(agentId: string, options: AgentTimelineFetchOptions) {
+    // Resolve stored history and any pending provider switch before starting either read.
+    const source = await this.resolveHistory(agentId);
+    return Promise.all([
+      source.kind === "live"
+        ? this.buildAgentPayload(source.agent)
+        : this.buildStoredAgentPayload(source.record),
+      this.agentManager.fetchTimeline(agentId, options),
+    ]);
   }
 
   private buildStoredAgentPayload(
@@ -9412,9 +9421,7 @@ export class Session {
     const cursor = msg.cursor ? this.readWireCursor(msg.cursor, source) : undefined;
 
     try {
-      const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
-
-      const fetchedControlTimeline = await this.agentManager.fetchTimeline(msg.agentId, {
+      const [agentPayload, fetchedControlTimeline] = await this.fetchHistoryPage(msg.agentId, {
         direction,
         cursor,
         limit: msg.limit,
@@ -9553,7 +9560,7 @@ export class Session {
     source?: object,
   ): Promise<void> {
     try {
-      await this.loadAgentHistoryPayload(msg.agentId);
+      await this.resolveHistory(msg.agentId);
       const rows = await this.agentManager.getTimelineRows(msg.agentId);
       const before = await this.agentManager.fetchTimeline(msg.agentId, {
         direction: "tail",
@@ -9604,7 +9611,7 @@ export class Session {
     source?: object,
   ): Promise<void> {
     try {
-      await this.loadAgentHistoryPayload(msg.agentId);
+      await this.resolveHistory(msg.agentId);
       const { head, rows } = await this.agentManager.getTimelinePrompts(msg.agentId);
       const index = buildTimelinePromptIndex(
         this.wireEpoch(head.epoch, head.retirementCount, source),
@@ -9987,8 +9994,7 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.fork_context.request" }>,
   ): Promise<void> {
     try {
-      const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
-      const timeline = await this.agentManager.fetchTimeline(msg.agentId, {
+      const [agentPayload, timeline] = await this.fetchHistoryPage(msg.agentId, {
         direction: "tail",
         limit: 0,
       });

@@ -1606,13 +1606,18 @@ export class VoiceAssistantWebSocketServer {
       : undefined;
   }
 
-  private readonly frameCodecs: readonly FrameCodec[] = [createNodeDeflateRawCodec()];
+  private readonly frameCodecs: readonly FrameCodec[] = [
+    // Keep history compression from blocking live updates on other sockets.
+    createNodeDeflateRawCodec({ asyncThresholdBytes: 64 * 1024 }),
+  ];
   private readonly frameSockets = new WeakMap<WebSocketLike, FrameTransport>();
 
   private frameSocket(ws: WebSocketLike): FrameTransport {
     let transport = this.frameSockets.get(ws);
     if (!transport) {
       transport = new FrameTransport({
+        // Stream events often fit below 1 KiB. Keep short control frames on the raw path.
+        minCompressBytes: 320,
         frameBytes: ws.maxFrameBytes ?? 32 * 1024 * 1024,
         supportsConcurrentWrites: ws.supportsConcurrentWrites,
         onFailure: (err) =>

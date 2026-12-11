@@ -231,6 +231,13 @@ describe("FrameTransport deflate-raw E2E", () => {
         expect(metered.stats.outboundFrames.every((f) => !f.isBinary)).toBe(true);
         expect(metered.stats.inboundFrames.every((f) => !f.isBinary)).toBe(true);
 
+        // Exercise a sub-KiB reply with a known payload and verify the client decoded it.
+        metered.stats.reset();
+        const requestId = "stream-update-".repeat(30);
+        expect((await client.ping({ requestId })).requestId).toBe(requestId);
+        expect(metered.stats.totalInboundBytes).toBeLessThan(DEFAULT_FRAME_COMPRESSION_MIN_BYTES);
+        expect(metered.stats.inboundFrames.some(isEncodedFrame)).toBe(Boolean(capabilities));
+
         // Large timeline fetch
         metered.stats.reset();
         const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
