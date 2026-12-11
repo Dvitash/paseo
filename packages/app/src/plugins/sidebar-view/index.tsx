@@ -9,6 +9,8 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
+import { cancelScheduledPrefetch } from "@/hover-prefetch";
+import { prefetchPluginRef } from "../client-state/prefetch";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
@@ -96,6 +98,7 @@ function SidebarView({
   const navigation = useMemo<PluginSidebarViewProps["navigation"]>(
     () => ({
       openWorkspace(ref) {
+        cancelScheduledPrefetch();
         navigateToWorkspace({ serverId: ref.hostId, workspaceId: ref.id });
         dismiss();
       },
@@ -105,6 +108,7 @@ function SidebarView({
           toast.error(t("sidebar.view.agentUnavailable"));
           return;
         }
+        cancelScheduledPrefetch();
         navigateToWorkspace({
           serverId: ref.hostId,
           workspaceId: agent.workspace.id,
@@ -118,6 +122,7 @@ function SidebarView({
           toast.error(t("sidebar.view.terminalUnavailable"));
           return;
         }
+        cancelScheduledPrefetch();
         navigateToWorkspace({
           serverId: ref.hostId,
           workspaceId: terminal.workspace.id,
@@ -140,6 +145,9 @@ function SidebarView({
           }),
         );
         dismiss();
+      },
+      prefetch(ref) {
+        prefetchPluginRef(ref, source);
       },
     }),
     [dismiss, toast, t],

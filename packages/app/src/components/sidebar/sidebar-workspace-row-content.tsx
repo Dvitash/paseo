@@ -42,6 +42,8 @@ import {
   SidebarWorkspaceArchiveButton,
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
+import { prefetchWorkspace } from "@/hover-prefetch";
+import { useHoverIntent } from "@/hover-prefetch/use-hover-intent";
 
 const needsInputColorMapping = (theme: Theme) => ({
   color: theme.colors.surface0,
@@ -82,10 +84,18 @@ export function SidebarWorkspaceRowFrame({
 }) {
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const { serverId, workspaceId } = workspace;
+  const prefetchIntent = useHoverIntent(
+    useCallback(() => prefetchWorkspace({ serverId, workspaceId }), [serverId, workspaceId]),
+  );
   const handlePointerEnter = useCallback(() => {
     if (!contextMenuOpen) setIsHovered(true);
-  }, [contextMenuOpen]);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+    prefetchIntent.start();
+  }, [contextMenuOpen, prefetchIntent]);
+  const handlePointerLeave = useCallback(() => {
+    setIsHovered(false);
+    prefetchIntent.cancel();
+  }, [prefetchIntent]);
   const handleContextMenuOpenChange = useCallback((open: boolean) => {
     setContextMenuOpen(open);
     if (open) setIsHovered(false);

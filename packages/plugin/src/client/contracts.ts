@@ -154,6 +154,12 @@ export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | 
     openAgent(ref: AgentRef): void;
     openTerminal(ref: TerminalRef): void;
     openProject(ref: ProjectRef): void;
+    /**
+     * Loads what opening `ref` would show, so the open is instant: the chat's history, and on the
+     * web a pre-render of its tab. Call it when the pointer enters a row. The host waits for the
+     * pointer to rest before it loads anything, so calling it on every entry is cheap.
+     */
+    prefetch(ref: WorkspaceRef | AgentRef | TerminalRef): void;
   };
   dismiss(): void;
 }

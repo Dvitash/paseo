@@ -7,6 +7,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { createPluginHosts } from "../hosts";
 import type { InstalledPlugin } from "../types";
+import { prefetchPluginRef } from "./prefetch";
 import { createPluginClientStateSource } from "./source";
 
 interface InstallationApi {
@@ -59,6 +60,9 @@ export function getPluginClientApi(plugin: InstalledPlugin): InstallationApi {
             displayName: project.displayName,
           }),
         );
+      },
+      prefetch(ref) {
+        prefetchPluginRef(ref, state);
       },
     },
   });

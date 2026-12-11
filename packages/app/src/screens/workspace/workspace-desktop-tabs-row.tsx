@@ -37,6 +37,8 @@ import type {
   DraggableRenderItemInfo,
 } from "@/components/draggable-list.types";
 import { isNative, isWeb } from "@/constants/platform";
+import { prefetchWorkspaceTarget } from "@/hover-prefetch";
+import { useHoverIntent } from "@/hover-prefetch/use-hover-intent";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useSettings } from "@/hooks/use-settings";
 import {
@@ -833,17 +835,29 @@ function TabChip({
     [chipBackdrop, isDragging, isFilled, resolvedTabWidth],
   );
 
+  const prefetchIntent = useHoverIntent(
+    useCallback(
+      () =>
+        prefetchWorkspaceTarget({ serverId, workspaceId, target: tab.target, tabId: tab.tabId }),
+      [serverId, workspaceId, tab],
+    ),
+  );
+
   const handleTabPointerEnter = useCallback(() => {
     setHovered(true);
-  }, []);
+    if (!isActive) prefetchIntent.start();
+  }, [isActive, prefetchIntent]);
 
   const handleTabPointerLeave = useCallback(() => {
     setHovered(false);
-  }, []);
+    prefetchIntent.cancel();
+  }, [prefetchIntent]);
 
   const handleNavigateTab = useCallback(() => {
+    // Opening the tab now does the work the prefetch would have done.
+    prefetchIntent.cancel();
     onNavigateTab(tab.tabId);
-  }, [onNavigateTab, tab.tabId]);
+  }, [onNavigateTab, prefetchIntent, tab.tabId]);
 
   const handleCloseButtonPressIn = useCallback((event: { stopPropagation?: () => void }) => {
     event.stopPropagation?.();

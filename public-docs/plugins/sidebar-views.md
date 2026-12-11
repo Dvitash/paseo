@@ -69,7 +69,10 @@ A view that throws shows a placeholder with **Use default view**.
 The view renders once across connected hosts. `active.workspace` and `active.agent` are refs or
 `null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal` or `openProject` with a ref;
 `openProject` starts the new workspace flow. Navigation closes the compact sidebar. Call
-`dismiss()` after navigation you implement yourself.
+`dismiss()` after navigation you implement yourself. Call `navigation.prefetch(ref)` with a
+workspace, agent or terminal ref when the pointer enters its row: once the pointer rests, Paseo
+loads the chat's history and, on the web, renders its tab in the background, so the open is
+instant.
 
 ## Query refs, read each row
 

@@ -41,6 +41,10 @@ export function WorkspaceRow({
     () => view.navigation.openWorkspace(reference),
     [view.navigation, reference],
   );
+  const prefetch = useCallback(
+    () => view.navigation.prefetch(reference),
+    [view.navigation, reference],
+  );
   const style = useMemo(
     () => ({ color: view.theme.colors.foreground, fontSize: 12, lineHeight: 16 }),
     [view.theme],
@@ -63,6 +67,7 @@ export function WorkspaceRow({
       accessibilityRole="button"
       accessibilityLabel={`Open ${workspace.title ?? workspace.name}`}
       onPress={open}
+      onHoverIn={prefetch}
       onLongPress={onLongPress}
       style={background}
     >
@@ -87,6 +92,10 @@ export function AgentRow({
     () => view.navigation.openAgent(reference),
     [view.navigation, reference],
   );
+  const prefetch = useCallback(
+    () => view.navigation.prefetch(reference),
+    [view.navigation, reference],
+  );
   const style = useMemo(
     () => ({ color: view.theme.colors.foreground, fontSize: 12 }),
     [view.theme],
@@ -102,6 +111,7 @@ export function AgentRow({
       accessibilityRole="button"
       accessibilityLabel={`Open agent ${agent.title ?? agent.provider}`}
       onPress={open}
+      onHoverIn={prefetch}
       style={rowStyle}
     >
       <Text numberOfLines={1} style={style}>

@@ -1,4 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { Activity, memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { isWeb } from "@/constants/platform";
+import { usePrewarmedTabId } from "@/hover-prefetch";
 import { RetainedPanel } from "@/components/retained-panel";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import {
@@ -8,6 +10,7 @@ import {
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { MOUNTED_TAB_CAP, useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { RenderProfile } from "@/utils/render-profiler";
 
 interface WorkspacePanelHostProps {
@@ -88,7 +91,11 @@ function useStableTabs(tabs: WorkspaceTabDescriptor[]) {
   return stableTabs;
 }
 
-/** Mounts panel implementations behind the shared host contract and retains modified tabs. */
+/**
+ * Mounts panel implementations behind the shared host contract and retains modified tabs. On the
+ * web it also pre-renders the tab the pointer rests on inside a hidden Activity: React renders it
+ * at idle priority without running its effects, and clicking the tab reveals that tree.
+ */
 export function WorkspacePanelHost({
   paneId,
   tabs,
@@ -113,16 +120,27 @@ export function WorkspacePanelHost({
     retainedTabIds,
     cap: MOUNTED_TAB_CAP,
   });
-  const mountedIds = useMemo(
-    () => tabIds.filter((tabId) => mountedTabIds.has(tabId)),
-    [mountedTabIds, tabIds],
+  const prewarmedTabId = usePrewarmedTabId(
+    isWeb
+      ? buildWorkspaceTabPersistenceKey({
+          serverId: normalizedServerId,
+          workspaceId: normalizedWorkspaceId,
+        })
+      : null,
+  );
+  const renderedIds = useMemo(
+    () => tabIds.filter((tabId) => mountedTabIds.has(tabId) || tabId === prewarmedTabId),
+    [mountedTabIds, prewarmedTabId, tabIds],
   );
 
-  return mountedIds.map((tabId) => {
+  return renderedIds.map((tabId) => {
     const tab = stableTabs.get(tabId);
     if (!tab) return null;
-    const visible = tabId === activeTabId;
-    return (
+    const mounted = mountedTabIds.has(tabId);
+    // A pre-rendered tab renders exactly as it will once shown, so revealing it changes no props
+    // and React keeps the tree. A hidden Activity runs no effects, so it cannot take focus early.
+    const visible = !mounted || tabId === activeTabId;
+    const mountedTab = (
       <MountedTab
         key={tabId}
         tab={tab}
@@ -133,6 +151,12 @@ export function WorkspacePanelHost({
         onFocusPane={onFocusPane}
         buildPaneContentModel={buildPaneContentModel}
       />
+    );
+    if (!isWeb) return mountedTab;
+    return (
+      <Activity key={tabId} mode={mounted ? "visible" : "hidden"}>
+        {mountedTab}
+      </Activity>
     );
   });
 }
