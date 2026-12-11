@@ -8461,7 +8461,8 @@ export class AgentManager {
         cwd: config.cwd,
         force: false,
       });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
+      const preferred = catalog.models.find((model) => model.isDefault);
+      return (preferred ?? (config.provider === "omp" ? undefined : catalog.models[0]))?.id;
     } catch {
       // Provider may not support model listing — leave model undefined.
       return undefined;

@@ -671,7 +671,8 @@ export function BoardSidebarView({
       let model = ompDefault;
       if (!model) {
         const { models } = await paseo.providers.listModels("omp");
-        model = models?.find((m) => m.isDefault)?.id ?? models?.[0]?.id ?? "default";
+        model = models?.find((m) => m.isDefault)?.id ?? null;
+        if (!model) throw new Error("OMP did not report a default model.");
       }
       const agent = await ws.agents.create({ config: { provider: `omp/${model}` } });
       setPendingOpen({ kind: "agent", id: agent.id });

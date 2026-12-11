@@ -9,13 +9,13 @@ import {
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
 describe("create agent preferences", () => {
-  it("never remembers a thinking level for OMP, which keeps its own default", () => {
+  it("keeps OMP mode but never carries model or thinking into another chat", () => {
     const merged = mergeProviderPreferences({
       preferences: {},
       provider: "omp",
-      updates: { model: "anthropic/claude-opus-5-5", thinkingByModel: { x: "high" } },
+      updates: { model: "other/model", mode: "plan", thinkingByModel: { x: "high" } },
     });
-    expect(merged.providerPreferences?.omp).toEqual({ model: "anthropic/claude-opus-5-5" });
+    expect(merged.providerPreferences?.omp).toEqual({ mode: "plan" });
 
     const stored = parseFormPreferences({
       providerPreferences: {
@@ -23,8 +23,15 @@ describe("create agent preferences", () => {
         codex: { model: "c", thinkingByModel: { c: "low" } },
       },
     });
-    expect(stored.providerPreferences?.omp).toEqual({ model: "m" });
-    expect(stored.providerPreferences?.codex?.thinkingByModel).toEqual({ c: "low" });
+    expect(stored.providerPreferences?.omp).toEqual({});
+    expect(stored.providerPreferences?.codex).toEqual({
+      model: "c",
+      thinkingByModel: { c: "low" },
+    });
+    const legacy = parseFormPreferences({
+      providerPreferences: { omp: { model: "m", mode: "plan", thinkingOptionId: "high" } },
+    });
+    expect(legacy.providerPreferences?.omp).toEqual({ mode: "plan" });
   });
 
   it("keeps the selected mode after saving model and thinking", async () => {

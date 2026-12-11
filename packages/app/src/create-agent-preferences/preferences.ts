@@ -57,20 +57,14 @@ function convertLegacyCodexOptions(
   return { ...preferences, codex: { ...codex, options } };
 }
 
-/**
- * OMP keeps its own default thinking level (`defaultThinkingLevel`), which the daemon reports as
- * each model's default. Remembering the last level picked on some agent would override it on every
- * new one, so OMP's preferences never keep a thinking level.
- */
-const PROVIDER_WITHOUT_THINKING_PREFERENCE = "omp";
-
-function dropUnrememberedThinking(
+// A model or effort picked for one chat must not override OMP's next session.
+function dropOmpSelections(
   preferences: Record<string, ProviderPreferences>,
 ): Record<string, ProviderPreferences> {
-  const entry = preferences[PROVIDER_WITHOUT_THINKING_PREFERENCE];
-  if (!entry?.thinkingByModel) return preferences;
-  const { thinkingByModel: _dropped, ...rest } = entry;
-  return { ...preferences, [PROVIDER_WITHOUT_THINKING_PREFERENCE]: rest };
+  const entry = preferences.omp;
+  if (!entry || (entry.model === undefined && !entry.thinkingByModel)) return preferences;
+  const { model: _model, thinkingByModel: _thinking, ...rest } = entry;
+  return { ...preferences, omp: rest };
 }
 
 const launchTargetSchema: z.ZodType<LaunchTarget> = z.discriminatedUnion("kind", [
@@ -83,7 +77,7 @@ export const FormPreferencesSchema = z.strictObject({
   providerPreferences: z
     .record(z.string(), providerPreferencesSchema)
     .transform(convertLegacyCodexOptions)
-    .transform(dropUnrememberedThinking)
+    .transform(dropOmpSelections)
     .optional(),
   // COMPAT(agentProfileFavoriteMigration): favourites were removed in v0.3.2.
   // Keep the legacy payload alive until every capable host has had a chance to
@@ -130,7 +124,7 @@ const LegacyFormPreferencesSchema = z
     return {
       ...(provider !== undefined ? { provider } : {}),
       ...(providerPreferences !== undefined
-        ? { providerPreferences: migratedProviderPreferences }
+        ? { providerPreferences: dropOmpSelections(migratedProviderPreferences) }
         : {}),
     };
   });
@@ -198,15 +192,10 @@ export function mergeProviderPreferences(args: {
   return {
     ...preferences,
     provider,
-    providerPreferences: {
+    providerPreferences: dropOmpSelections({
       ...existingProviderPreferences,
-      [provider]: applyProviderPreferenceUpdates(
-        existing,
-        provider === PROVIDER_WITHOUT_THINKING_PREFERENCE
-          ? { ...updates, thinkingByModel: undefined }
-          : updates,
-      ),
-    },
+      [provider]: applyProviderPreferenceUpdates(existing, updates),
+    }),
   };
 }
 

@@ -1157,6 +1157,29 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("an unmarked OMP snapshot does not override OMP with the first model", async () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        omp: createExtraClient("omp", {
+          isAvailable: async () => true,
+          fetchCatalog: async () => ({
+            models: [{ provider: "omp", id: "first/model", label: "First" }],
+            modes: [],
+          }),
+        }),
+      },
+    });
+    try {
+      expect(await manager.resolveDefaultModel({ provider: "omp" })).toBeUndefined();
+      expect(
+        await manager.resolveDefaultModel({ provider: "omp", requestedModel: "first/model" }),
+      ).toBe("first/model");
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("resolveDefaultModel returns the requested model verbatim when provided", async () => {
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),

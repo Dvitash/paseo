@@ -2905,6 +2905,22 @@ test("normalizeConfig injects the provider default model while leaving mode omit
   expect(snapshot.config.modeId).toBeUndefined();
 });
 
+test("an unmarked OMP catalog leaves model selection to OMP", async () => {
+  const client = new TestAgentClient("omp");
+  const catalog = await client.fetchCatalog();
+  for (const model of catalog.models) model.isDefault = false;
+  vi.spyOn(client, "fetchCatalog").mockResolvedValue(catalog);
+  const manager = new AgentManager({ clients: { omp: client }, logger });
+  try {
+    await manager.createAgent({ provider: "omp", cwd: tmpdir() }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(client.createdConfigs[0].model).toBeUndefined();
+  } finally {
+    await manager.flushForShutdown();
+  }
+});
+
 test("normalizeConfig leaves Claude mode omitted", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-claude-default-test-"));
   const manager = new AgentManager({

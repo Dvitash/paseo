@@ -340,7 +340,7 @@ PASEO = os.environ.get("VERIFY_PASEO") or str(HOME / ".local/opt/paseo-own/bin/p
 # itself when an orchestrator finishes (hub_notices in verify-board/host.luau).
 OMP_QUIET = ["--config", str(Path(os.path.realpath(__file__)).parent / "quiet.yml")]
 OMP_THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max", "auto")
-HUB_MODEL = os.environ.get("VERIFY_HUB_MODEL", "antigravity-cli/gemini-4-neon")
+HUB_MODEL = os.environ.get("VERIFY_HUB_MODEL")
 VIEWER = os.environ.get("VERIFY_VIEWER_URL", "https://dgx-spark.taild1bcdf.ts.net:20099/?pip={port}")
 STORY_PREVIEW = os.environ.get("STORY_PREVIEW_URL", "https://dgx-spark.taild1bcdf.ts.net:20120").rstrip("/")
 STATUSES = ("working", "blocked", "failed", "asking", "ready", "approved")
@@ -7008,6 +7008,8 @@ def paseo_hub(repo: str, checkout: Path, side: bool) -> str:
     again = not side and sdir.is_dir() and any(sdir.glob("**/*.jsonl"))
     sdir.mkdir(parents=True, exist_ok=True)
     model = (last_session_model(HUB_SESSIONS / repo) if again or side else None) or HUB_MODEL
+    if not model:
+        model = paseo_spawn_model("omp", None, None, checkout)
     name = game_name(repo)
     return paseo_start(checkout, f"Orchestrator{' 2' if side else ''} · {name}", None,
                        labels={"role": "hub-side" if side else "hub", "repo": repo},

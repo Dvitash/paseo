@@ -3197,10 +3197,15 @@ export class OmpAgentClient implements AgentClient {
         "get_available_models",
         () => Promise.all([catalogSession.getAvailableModels(null), catalogSession.getState()]),
       );
+      // This session has no saved conversation or model override. OMP has resolved
+      // the workspace default, including the provider for ambiguous model IDs.
+      const defaultId = modelToId(state.model);
       const configuredThinking = normalizeOmpThinkingOption(state.configuredThinkingLevel);
-      const models = ompModels.map((model) =>
-        mapOmpModel(model, this.provider, configuredThinking),
-      );
+      const models = ompModels.map((model) => {
+        const entry = mapOmpModel(model, this.provider, configuredThinking);
+        if (entry.id === defaultId) entry.isDefault = true;
+        return entry;
+      });
       return { models, modes: [...OMP_MODES] };
     } finally {
       context?.signal.removeEventListener("abort", handleAbort);

@@ -914,8 +914,8 @@ export class ProviderSnapshotManager {
         cwd: input.cwd ? expandTilde(input.cwd) : undefined,
         wait: true,
       });
-      const preferred = models.find((model) => model.isDefault) ?? models[0];
-      return preferred?.id;
+      const preferred = models.find((model) => model.isDefault);
+      return (preferred ?? (input.provider === "omp" ? undefined : models[0]))?.id;
     } catch (error) {
       this.logger.warn({ err: error, provider: input.provider }, "Failed to resolve default model");
       return undefined;

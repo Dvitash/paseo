@@ -3089,6 +3089,26 @@ describe("OMP catalog model labels", () => {
   });
 });
 
+test("OMP catalog follows the fresh session model, not list order or a matching bare ID", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const models = [
+    { provider: "first", id: "other" },
+    { provider: "mirror", id: "nested/model" },
+    { provider: "chosen", id: "nested/model" },
+  ];
+  for (const selected of [models[2], models[0], null]) {
+    runtime.queueSessionSetup((session) => {
+      session.models = models;
+      session.state = { ...session.state, model: selected };
+    });
+    const catalog = await client.fetchCatalog({ scope: "workspace", cwd: "/tmp", force: true });
+    expect(catalog.models.filter((entry) => entry.isDefault).map((entry) => entry.id)).toEqual(
+      selected ? [`${selected.provider}/${selected.id}`] : [],
+    );
+  }
+});
+
 test("OMP catalog sessions skip startup work that agent sessions keep", async () => {
   const runtime = new FakeOmp();
   const client = new OmpAgentClient({ logger: createTestLogger(), runtime });

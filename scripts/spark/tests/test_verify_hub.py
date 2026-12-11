@@ -979,8 +979,8 @@ class Tabs(Hub):
         argv = self.verify("hub").stdout.splitlines()
         self.assertEqual(argv[0], "--config", "the board notifies for an orchestrator, not its own tab")
         self.assertIn("programStatus: false", Path(argv[1]).read_text())
-        self.assertEqual(argv[2:4], ["--model", "antigravity-cli/gemini-4-neon"])
-        self.assertEqual(argv[4:6], ["--session-dir", str(self.home / ".omp" / "agent" / "hub-sessions" / "demo")])
+        self.assertNotIn("--model", argv)
+        self.assertEqual(argv[2:4], ["--session-dir", str(self.home / ".omp" / "agent" / "hub-sessions" / "demo")])
 
     def test_hub_side_runs_a_fresh_session_on_the_orchestrators_model(self):
         (self.home / "bin" / "omp").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\necho "side=$VERIFY_HUB_SIDE"\n')
@@ -1670,10 +1670,20 @@ class Helpers(unittest.TestCase):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             (base / rel).write_text(body)
 
-    def test_the_hub_runs_on_neon_unless_verify_hub_model_says_otherwise(self):
-        self.assertEqual(self.v.HUB_MODEL, "antigravity-cli/gemini-4-neon")
-        with mock.patch.dict(os.environ, {"VERIFY_HUB_MODEL": "anthropic/claude-opus-5-5"}):
-            self.assertEqual(load_verify().HUB_MODEL, "anthropic/claude-opus-5-5")
+    def test_paseo_hub_uses_omp_default_unless_overridden_or_resuming(self):
+        v = self.v
+        v.HOME = self.root
+        v.HUB_SESSIONS = self.root / "hubs"
+        self.files(self.root, {".omp/agent/config.yml": "modelRoles:\n  default: chosen/model:auto\n"})
+        with mock.patch.object(v, "paseo_start") as launch, mock.patch.object(v, "game_name", return_value="Demo"):
+            v.paseo_hub("demo", self.root, False)
+            self.assertEqual(launch.call_args.kwargs["model"], "chosen/model")
+            with mock.patch.object(v, "HUB_MODEL", "override/model"):
+                v.paseo_hub("demo", self.root, False)
+                self.assertEqual(launch.call_args.kwargs["model"], "override/model")
+                self.files(v.HUB_SESSIONS, {"demo/session.jsonl": '{"type":"model_change","model":"saved/model"}\n'})
+                v.paseo_hub("demo", self.root, False)
+                self.assertEqual(launch.call_args.kwargs["model"], "saved/model")
 
     def test_brief_targets_are_existing_repo_files_and_qualified_symbols(self):
         self.files(self.root, {"src/Shared/Rope.luau": "", "tools/check.ts": "", "tests/test_rope.py": "", "a.json": ""})
