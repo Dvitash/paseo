@@ -387,6 +387,12 @@ describe("desktop stops and terminals", () => {
         ),
       ).resolves.toBe(0);
       await expect(
+        handlers.read_attachment_chunk(
+          { path: written.path, offset: 1 },
+          { senderWebContentsId: 10 },
+        ),
+      ).resolves.toEqual(new Uint8Array([2, 3]));
+      await expect(
         handlers.read_file_base64({ path: written.path }, { senderWebContentsId: 10 }),
       ).resolves.toBe(Buffer.from([1, 2, 3]).toString("base64"));
     } finally {

@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
 
@@ -48,6 +48,10 @@ export interface DesktopAttachmentManager {
     input: { attachmentId?: unknown; sourcePath?: unknown; extension?: unknown },
     windowId?: number,
   ): Promise<AttachmentFileResult>;
+  readManagedFileChunk(
+    input: { path?: unknown; offset?: unknown },
+    windowId?: number,
+  ): Promise<Uint8Array>;
   readManagedFileBase64(input: { path?: unknown }, windowId?: number): Promise<string>;
   deleteManagedAttachmentFile(input: { path?: unknown }, windowId?: number): Promise<boolean>;
   garbageCollectManagedAttachmentFiles(
@@ -281,6 +285,24 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
           byteSize: fileInfo.size,
         };
       });
+    },
+
+    async readManagedFileChunk(input, windowId = DEFAULT_WINDOW_ID) {
+      const filePath = resolveManagedAttachmentPath(input.path);
+      const { offset } = input;
+      if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {
+        throw new Error("Invalid attachment offset.");
+      }
+      const attachmentId = parseAttachmentIdFromPath(filePath);
+      if (attachmentId) touchWindowAttachment(windowId, attachmentId);
+      const handle = await open(filePath, "r");
+      try {
+        const buffer = new Uint8Array(4 * 1024 * 1024);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+        return buffer.subarray(0, bytesRead);
+      } finally {
+        await handle.close();
+      }
     },
 
     async readManagedFileBase64(input, windowId = DEFAULT_WINDOW_ID) {

@@ -1321,6 +1321,23 @@ describe("findForgeItemByOption / isAttachmentSelectedForForgeItem", () => {
 });
 
 describe("file upload preparation", () => {
+  it("passes a 1 GB file to the upload transport", async () => {
+    const uploadFile = vi.fn(async () => {
+      throw new Error("transport reached");
+    });
+    await expect(
+      uploadFileAttachments({
+        client: { uploadFile },
+        files: [
+          {
+            fileName: "video.mp4",
+            mimeType: "video/mp4",
+            readBytes: async () => new Uint8Array(1024 ** 3),
+          },
+        ],
+      }),
+    ).rejects.toThrow("transport reached");
+  });
   it("waits for file bytes and daemon acknowledgement before returning the attachment", async () => {
     let resolveRead!: (bytes: Uint8Array) => void;
     const read = new Promise<Uint8Array>((resolve) => {
@@ -1389,7 +1406,7 @@ describe("file upload preparation", () => {
               fileName: "missing.bin",
               mimeType: "application/octet-stream",
               readBytes: async () => {
-                if (failure === "oversized") return new Uint8Array(50 * 1024 * 1024 + 1);
+                if (failure === "oversized") return new Uint8Array(1024 ** 3 + 1);
                 throw new Error("read failed");
               },
             },

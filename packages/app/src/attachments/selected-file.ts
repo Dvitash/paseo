@@ -1,6 +1,8 @@
 import { getFileExtension, getMimeTypeFromPath } from "@/attachments/file-types";
 import { copyDesktopAttachmentFile } from "@/desktop/attachments/desktop-file-commands";
-import { readDesktopFileBase64 } from "@/desktop/attachments/desktop-preview-url";
+import { invokeDesktopCommand } from "@/desktop/electron/invoke";
+import { FILE_UPLOAD_MAX_BYTES, FILE_UPLOAD_MAX_LABEL } from "@/attachments/upload-limit";
+import { i18n } from "@/i18n/i18next";
 
 export interface SelectedFile {
   fileName: string;
@@ -42,21 +44,30 @@ export function selectedFileFromDesktopPath(
   };
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
-  const binaryString = atob(base64);
-  const bytes = new Uint8Array(binaryString.length);
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return bytes;
-}
-
 export async function readDesktopFileBytes(path: string): Promise<Uint8Array> {
-  const { path: managedPath } = await copyDesktopAttachmentFile({
+  const { path: managedPath, byteSize } = await copyDesktopAttachmentFile({
     attachmentId: crypto.randomUUID(),
     sourcePath: path,
     extension: getFileExtension(path) || null,
   });
-  const base64 = await readDesktopFileBase64(managedPath);
-  return base64ToUint8Array(base64);
+  if (byteSize > FILE_UPLOAD_MAX_BYTES) {
+    throw new Error(
+      i18n.t("composer.errors.fileTooLarge", {
+        size: FILE_UPLOAD_MAX_LABEL,
+        fileName: fileNameFromPath(path),
+      }),
+    );
+  }
+  // A single base64 string for a large video exceeds V8's string limit.
+  const bytes = new Uint8Array(byteSize);
+  for (let offset = 0; offset < byteSize; ) {
+    const chunk = await invokeDesktopCommand<Uint8Array>("read_attachment_chunk", {
+      path: managedPath,
+      offset,
+    });
+    if (!chunk.byteLength) throw new Error("Unexpected end of attachment.");
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }

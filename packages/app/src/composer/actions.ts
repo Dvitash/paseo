@@ -1,6 +1,6 @@
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { FILE_UPLOAD_MAX_BYTES, FILE_UPLOAD_MAX_LABEL } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
@@ -152,7 +152,10 @@ export async function uploadFileAttachments(input: {
     const bytes = await file.readBytes();
     if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
       throw new Error(
-        i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName: file.fileName }),
+        i18n.t("composer.errors.fileTooLarge", {
+          size: FILE_UPLOAD_MAX_LABEL,
+          fileName: file.fileName,
+        }),
       );
     }
     prepared.push({

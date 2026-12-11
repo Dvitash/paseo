@@ -541,6 +541,8 @@ export function createDaemonCommandHandlers(options?: {
       attachments.writeAttachmentBytes(args ?? {}, context?.senderWebContentsId),
     copy_attachment_file: (args, context) =>
       attachments.copyAttachmentFileToManagedStorage(args ?? {}, context?.senderWebContentsId),
+    read_attachment_chunk: (args, context) =>
+      attachments.readManagedFileChunk(args ?? {}, context?.senderWebContentsId),
     read_file_base64: (args, context) =>
       attachments.readManagedFileBase64(args ?? {}, context?.senderWebContentsId),
     delete_attachment_file: (args, context) =>

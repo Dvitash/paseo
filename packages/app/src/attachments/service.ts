@@ -5,7 +5,7 @@ import {
 } from "@/attachments/gc-retention";
 import { getAttachmentStore } from "@/attachments/store";
 import type { AttachmentMetadata, SaveAttachmentInput } from "@/attachments/types";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { IMAGE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import { i18n } from "@/i18n/i18next";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
@@ -209,7 +209,7 @@ export async function uploadImageAttachments(input: {
     for (const attachment of input.images ?? []) {
       const fileName = resolveUploadedImageFileName(attachment);
       const bytes = await readAttachmentBytes(attachment);
-      if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
+      if (bytes.byteLength > IMAGE_UPLOAD_MAX_BYTES) {
         throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
       }
       const response = await input.client.uploadFile({

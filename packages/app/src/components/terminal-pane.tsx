@@ -1,3 +1,4 @@
+import { FILE_UPLOAD_MAX_LABEL } from "@/attachments/upload-limit";
 import { TerminalFind, type TerminalPaneFindHandle } from "@/terminal/find";
 import type { TerminalFindResult } from "@/terminal/runtime/terminal-emulator-runtime";
 import type { TerminalCharacterWidths } from "@/terminal/character-widths";
@@ -383,7 +384,10 @@ export function TerminalPane({
   const reportFilePasteFailure = useStableEvent((error: unknown) => {
     const reason =
       error instanceof TerminalFileTooLargeError
-        ? t("composer.errors.fileTooLarge", { size: "50MB", fileName: error.fileName })
+        ? t("composer.errors.fileTooLarge", {
+            size: FILE_UPLOAD_MAX_LABEL,
+            fileName: error.fileName,
+          })
         : toErrorMessage(error);
     toast.error(t("workspace.terminal.pasteFileFailed", { reason }));
   });
