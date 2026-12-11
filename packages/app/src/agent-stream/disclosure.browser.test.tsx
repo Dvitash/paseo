@@ -204,6 +204,35 @@ describe("tool badge file action", () => {
   });
 });
 
+describe("tool badge file path", () => {
+  it("keeps the file name whole and cuts its long folder from the start", async () => {
+    const folder =
+      "~/.omp/antigravity-cli/gemini/68624e116ab04bfe0f55038017709f487443856c61d5ed32d67320c1ebecce11/brain";
+    container.style.width = "420px";
+    act(() =>
+      root.render(
+        <ExpandableBadge
+          label="Read"
+          secondaryLabel="conversation.json:40-80"
+          secondaryHint={folder}
+          isExpanded={false}
+        />,
+      ),
+    );
+    const name = view().getByText("conversation.json:40-80");
+    const hint = view().getByText(folder, { exact: false });
+    // A fraction of a pixel of shrink already draws an ellipsis, so compare the text's own width.
+    const nameText = document.createRange();
+    nameText.selectNodeContents(name);
+    expect(nameText.getBoundingClientRect().width).toBeLessThanOrEqual(
+      name.getBoundingClientRect().width,
+    );
+    expect(hint.scrollWidth).toBeGreaterThan(hint.clientWidth);
+    // Cut from the start: the box overflows to the left, so the nearest folders stay in view.
+    expect(getComputedStyle(hint).direction).toBe("rtl");
+  });
+});
+
 const longDetail = {
   type: "unknown" as const,
   input: { text: "input\n".repeat(80) },

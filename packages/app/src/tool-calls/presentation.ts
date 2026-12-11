@@ -1,6 +1,7 @@
 import type { PlanOutcome } from "@/components/plan-card";
 import type { ComponentType } from "react";
 import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
+import { stripCwdPrefix } from "@getpaseo/protocol/path-utils";
 import type { ToolCallDisplayInput } from "@/utils/tool-call-display";
 import { buildToolCallDisplayModel } from "@/utils/tool-call-display";
 import { extractToolCallFilePath } from "@/utils/extract-tool-call-file-path";
@@ -8,6 +9,7 @@ import {
   hasMeaningfulToolCallDetail,
   isPendingToolCallDetail,
 } from "@/utils/tool-call-detail-state";
+import { formatFilePathLabel, type FilePathLabel } from "./file-path-label";
 
 type ToolCallStatus = "executing" | "running" | "completed" | "failed" | "canceled";
 export type ToolCallPresentationIcon = ComponentType<{ size?: number; color?: string }>;
@@ -28,6 +30,8 @@ export interface ToolCallPresentation {
   detail: ToolCallDetail | undefined;
   displayName: string;
   summary?: string;
+  /** Set when the summary is a file path: the badge shows its name first and folder dimmed. */
+  summaryPath?: FilePathLabel;
   errorText?: string;
   icon: ToolCallPresentationIcon;
   isLoadingDetails: boolean;
@@ -50,6 +54,22 @@ function displayStatus(status: ToolCallStatus): ToolCallDisplayInput["status"] {
 
 function displayDetail(detail: ToolCallDetail | undefined): ToolCallDetail {
   return detail ?? { type: "unknown", input: null, output: null };
+}
+
+function resolveSummaryPath(
+  detail: ToolCallDetail,
+  summary: string | undefined,
+  cwd: string | undefined,
+): FilePathLabel | undefined {
+  if (detail.type !== "read" && detail.type !== "edit" && detail.type !== "write") {
+    return undefined;
+  }
+  // Only the canonical file display; a catalog entry that renamed the summary keeps its text.
+  if (!summary || summary !== stripCwdPrefix(detail.filePath, cwd)) {
+    return undefined;
+  }
+  const lines = detail.type === "read" ? { offset: detail.offset, limit: detail.limit } : undefined;
+  return formatFilePathLabel(detail.filePath, cwd, lines) ?? undefined;
 }
 
 export function buildToolCallPresentation(
@@ -78,6 +98,7 @@ export function buildToolCallPresentation(
     detail,
     displayName: displayModel.displayName,
     summary: displayModel.summary,
+    summaryPath: resolveSummaryPath(detailForDisplay, displayModel.summary, input.cwd),
     errorText: displayModel.errorText,
     icon: input.resolveIcon(input.toolName, detail, input.mcp),
     isLoadingDetails,

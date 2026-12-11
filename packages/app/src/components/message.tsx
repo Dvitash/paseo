@@ -1050,6 +1050,22 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   secondaryLabelActive: {
     color: theme.colors.foreground,
   },
+  // A file's folder: takes only the room the name leaves (zero basis) and keeps its end, the
+  // nearest folders. React Native Web ignores ellipsizeMode="head", so web cuts the start with RTL.
+  secondaryHint: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minWidth: 0,
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+    marginLeft: theme.spacing[2],
+    ...(isWeb ? { writingDirection: "rtl" as const, textAlign: "left" as const } : null),
+  },
+  secondaryHintActive: {
+    color: theme.colors.foregroundMuted,
+  },
   chevron: {
     flexShrink: 0,
   },
@@ -1667,6 +1683,8 @@ export const TodoListCard = memo(function TodoListCard({
 interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
+  /** Dim trailing context after the secondary label, truncated from its start. */
+  secondaryHint?: string;
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1702,11 +1720,18 @@ function ExpandableBadgeSecondaryLabel({
   );
 }
 
+// Left-to-right marks keep a path's own order (`~/.omp/…`) inside the RTL box on web.
+function headTruncatable(text: string): string {
+  return isWeb ? `\u200E${text}\u200E` : text;
+}
+
 interface ExpandableBadgeLabelRowProps {
   label: string;
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
+  secondaryHint?: string;
+  secondaryHintStyle: StyleProp<TextStyle>;
   isLoading: boolean;
 }
 
@@ -1715,6 +1740,8 @@ function ExpandableBadgeLabelRow({
   labelStyle,
   secondaryLabel,
   secondaryLabelStyle,
+  secondaryHint,
+  secondaryHintStyle,
   isLoading,
 }: ExpandableBadgeLabelRowProps) {
   const measuring = useLabelMeasurements(isLoading);
@@ -1728,6 +1755,11 @@ function ExpandableBadgeLabelRow({
         secondaryLabelStyle={secondaryLabelStyle}
         onLayout={measuring.onSecondaryLayout}
       />
+      {secondaryHint ? (
+        <Text style={secondaryHintStyle} numberOfLines={1} ellipsizeMode="head">
+          {headTruncatable(secondaryHint)}
+        </Text>
+      ) : null}
       {isLoading ? (
         <LabelShimmer
           label={label}
@@ -1839,6 +1871,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
+  secondaryHint,
   icon,
   isExpanded,
   onToggle,
@@ -1941,6 +1974,14 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isActive],
   );
 
+  const secondaryHintStyle = useMemo(
+    () => [
+      expandableBadgeStylesheet.secondaryHint,
+      isActive && expandableBadgeStylesheet.secondaryHintActive,
+    ],
+    [isActive],
+  );
+
   const chevronStyle = useMemo(
     () => [
       expandableBadgeStylesheet.chevron,
@@ -1991,6 +2032,8 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
             secondaryLabelStyle={secondaryLabelStyle}
+            secondaryHint={secondaryHint}
+            secondaryHintStyle={secondaryHintStyle}
             isLoading={isLoading}
           />
         </Pressable>
@@ -2024,6 +2067,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
   if (previous.secondaryLabel !== next.secondaryLabel) return false;
+  if (previous.secondaryHint !== next.secondaryHint) return false;
   if (previous.icon !== next.icon) return false;
   if (previous.isExpanded !== next.isExpanded) return false;
   if (previous.style !== next.style) return false;
@@ -2225,7 +2269,8 @@ export const ToolCall = memo(function ToolCall({
     <ExpandableBadge
       testID="tool-call-badge"
       label={presentation.displayName}
-      secondaryLabel={presentation.summary}
+      secondaryLabel={presentation.summaryPath?.name ?? presentation.summary}
+      secondaryHint={presentation.summaryPath?.location}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}
