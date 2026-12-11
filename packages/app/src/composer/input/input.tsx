@@ -71,7 +71,14 @@ import {
   collectImageFilesFromClipboardData,
   filesToImageAttachments,
 } from "@/utils/image-attachments-from-files";
-import { isRasterImageFile } from "@/attachments/file-types";
+import { isRasterImageFile, isRasterImagePath } from "@/attachments/file-types";
+import { pastedFilePaths } from "@/attachments/pasted-files";
+import {
+  selectedFileFromDesktopPath,
+  selectedFileFromWebFile,
+  type SelectedFile,
+} from "@/attachments/selected-file";
+import { filePathToImageAttachment } from "@/components/file-drop/use-drop-listeners";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "@/composer/types";
 import { focusWithRetries } from "@/utils/web-focus";
@@ -181,7 +188,7 @@ export interface MessageInputProps {
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef?: (node: View | null) => void;
   onAddImages?: (images: ImageAttachment[]) => void;
-  onPasteFiles?: (files: File[]) => void;
+  onPasteFiles?: (files: SelectedFile[]) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
@@ -534,7 +541,7 @@ interface PasteEffectArgs {
   isDictating: boolean;
   isRealtimeVoiceForCurrentAgent: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
-  onPasteFiles: ((files: File[]) => void) | undefined;
+  onPasteFiles: ((files: SelectedFile[]) => void) | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
@@ -555,7 +562,30 @@ function usePasteEffect(args: PasteEffectArgs): void {
     const files = Array.from(clipboardData?.files ?? []).filter((file) => !isRasterImageFile(file));
     if (files.length === 0) return false;
 
-    onPasteFiles(files);
+    onPasteFiles(files.map(selectedFileFromWebFile));
+    return true;
+  });
+
+  // The desktop app gets files copied in a file manager as file:// URIs rather than clipboard
+  // files. Images among them become image attachments, the rest upload like dropped files.
+  const pasteDesktopFiles = useEffectEvent((clipboardData: DataTransfer | null) => {
+    if (!isConnected || isSubmitLoading || !onPasteFiles || !getIsElectron()) return false;
+
+    const paths = pastedFilePaths(clipboardData);
+    if (paths.length === 0) return false;
+
+    const otherPaths = paths.filter((path) => !isRasterImagePath(path));
+    if (otherPaths.length > 0) {
+      onPasteFiles(otherPaths.map((path) => selectedFileFromDesktopPath(path)));
+    }
+    const imagePaths = paths.filter(isRasterImagePath);
+    if (imagePaths.length > 0 && onAddImages) {
+      void Promise.all(imagePaths.map(filePathToImageAttachment))
+        .then(onAddImages)
+        .catch((error) => {
+          console.error("[MessageInput] Failed to process pasted image files:", error);
+        });
+    }
     return true;
   });
 
@@ -567,6 +597,11 @@ function usePasteEffect(args: PasteEffectArgs): void {
     let disposed = false;
     const handlePaste = (event: ClipboardEvent) => {
       if (disabled || isDictating || isRealtimeVoiceForCurrentAgent) return;
+
+      if (pasteDesktopFiles(event.clipboardData)) {
+        event.preventDefault();
+        return;
+      }
 
       const imageFiles = collectImageFilesFromClipboardData(event.clipboardData);
       const didPasteFiles = pasteFiles(event.clipboardData);
@@ -1239,7 +1274,7 @@ interface ResolvedMessageInputProps {
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
-  onPasteFiles: ((files: File[]) => void) | undefined;
+  onPasteFiles: ((files: SelectedFile[]) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;

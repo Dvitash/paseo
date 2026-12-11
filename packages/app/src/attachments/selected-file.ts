@@ -8,11 +8,37 @@ export interface SelectedFile {
   readBytes(): Promise<Uint8Array>;
 }
 
-export function selectedFileFromWebFile(file: File): SelectedFile {
+/** A browser `File`, or anything shaped like one (a plugin's clipboard file). */
+export type WebFileLike = Pick<File, "name" | "type" | "arrayBuffer">;
+
+export function selectedFileFromWebFile(file: WebFileLike): SelectedFile {
   return {
     fileName: file.name,
     mimeType: file.type || getMimeTypeFromPath(file.name),
     readBytes: async () => new Uint8Array(await file.arrayBuffer()),
+  };
+}
+
+function fileNameFromPath(path: string): string {
+  const segments = path.split(/[/\\]/);
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const segment = segments[index];
+    if (segment) {
+      return segment;
+    }
+  }
+  return path;
+}
+
+/** A file on the desktop app's machine, read through the desktop bridge when uploaded. */
+export function selectedFileFromDesktopPath(
+  path: string,
+  readBytes: (path: string) => Promise<Uint8Array> = readDesktopFileBytes,
+): SelectedFile {
+  return {
+    fileName: fileNameFromPath(path),
+    mimeType: getMimeTypeFromPath(path),
+    readBytes: () => readBytes(path),
   };
 }
 

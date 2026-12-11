@@ -26,7 +26,7 @@ interface DesktopDragDropEvent {
   payload: DesktopDragDropPayload;
 }
 
-async function filePathToImageAttachment(path: string): Promise<ImageAttachment> {
+export async function filePathToImageAttachment(path: string): Promise<ImageAttachment> {
   const mimeType = resolveRasterImageMimeType({ path });
   if (!mimeType) {
     throw new Error(`Unsupported image type for '${path}'.`);

@@ -172,7 +172,7 @@ import type {
   WorkspaceFileComposerAttachment,
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
-import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
+import type { SelectedFile } from "@/attachments/selected-file";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
 import { ComposerInputProvider, type ComposerInput } from "@/composer/session";
 import type { ComposerFocusOptions } from "@/composer/model";
@@ -1991,8 +1991,8 @@ function ComposerContentImpl({
   );
 
   const handlePasteFiles = useCallback(
-    (files: File[]) => {
-      void uploadSelectedFiles(files.map(selectedFileFromWebFile));
+    (files: SelectedFile[]) => {
+      void uploadSelectedFiles(files);
     },
     [uploadSelectedFiles],
   );

@@ -183,6 +183,38 @@ export declare function getPaseoClient(serverId: string): import("@getpaseo/clie
  */
 export declare function openExternalUrl(url: string): Promise<void>;
 
+/** A file in a paste event's clipboard data; a DOM `File` fits. */
+export interface PluginClipboardFile {
+  readonly name: string;
+  readonly type: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+/** A paste event's `clipboardData`; a DOM `DataTransfer` fits. */
+export interface PluginClipboardData {
+  readonly files: ArrayLike<PluginClipboardFile>;
+  getData(format: string): string;
+}
+/** A pasted file stored on the installation's host. */
+export interface PluginUploadedFile {
+  readonly fileName: string;
+  readonly mimeType: string;
+  readonly size: number;
+  /** Absolute path on the host, for agents and tools there. */
+  readonly path: string;
+}
+/** Resolves with the stored files, or is null when the paste holds no files. */
+export type PluginPasteUpload = (
+  clipboard: PluginClipboardData | null,
+) => Promise<readonly PluginUploadedFile[]> | null;
+/**
+ * Returns an uploader for paste events: it stores the files a paste carries on the installation's
+ * host and resolves with their host paths. It takes the clipboard's own files, and on the desktop
+ * app files copied in a file manager (which reach the clipboard as `file://` URIs). Call it during
+ * the event; it returns null at once when the paste holds no files, so the caller can leave the
+ * event alone, and otherwise the caller should `preventDefault()` it.
+ */
+export declare function usePasteUpload(): PluginPasteUpload;
+
 export { defineTranslations, useTranslation } from "./translations.js";
 export type { PluginI18n } from "./translations.js";
 export type { PluginText, PluginMessage, PluginTranslations } from "../text.js";
