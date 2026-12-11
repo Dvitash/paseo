@@ -13,7 +13,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import type { Root } from "react-dom/client";
 import { createRegistriesRoot } from "@/core-actions/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { PortalProvider } from "@gorhom/portal";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
@@ -27,6 +27,7 @@ import {
   HoverCardTrigger,
   useHoverCardOpen,
 } from "@/components/ui/hover-card";
+import { RetainedChatContent as DesktopChat } from "./retained-chat-content.electron";
 import { RetainedChatContent as NativeChat } from "./retained-chat-content.native";
 import { RetainedChatContent as WebChat } from "./retained-chat-content.web";
 import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
@@ -132,6 +133,55 @@ for (const [runtime, Chat] of [
     expect(mounts).toBe(runtime === "native" ? 1 : 2);
   });
 }
+
+it("keeps desktop layout effects through quick switches and freezes after sustained inactivity", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let mounts = 0;
+    function Content() {
+      const active = useRetainedPanelActive();
+      const [draft] = useState(() => "draft-" + (mounts + 1));
+      useLayoutEffect(() => {
+        mounts++;
+      }, []);
+      return (
+        <span>
+          {active ? "active" : "hidden"}:{draft}
+        </span>
+      );
+    }
+    const render = (active: boolean) =>
+      act(() =>
+        root.render(
+          <RetainedPanelActivity active={active}>
+            <DesktopChat>
+              <Content />
+            </DesktopChat>
+          </RetainedPanelActivity>,
+        ),
+      );
+    const wait = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    render(true);
+    render(false);
+    expect(container.textContent).toBe("hidden:draft-1");
+    wait(500);
+    render(true);
+    render(false);
+    wait(500);
+    render(true);
+    expect(mounts).toBe(1);
+    render(false);
+    wait(1000);
+    render(true);
+    expect(mounts).toBe(2);
+    expect(container.textContent).toBe("active:draft-1");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("retains modified panels beyond the LRU cap and evicts them normally after save", () => {
   let mounted: string[] = [];

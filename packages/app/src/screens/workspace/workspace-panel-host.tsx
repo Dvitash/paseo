@@ -147,7 +147,7 @@ export function WorkspacePanelHost({
         paneId={paneId}
         visible={visible}
         interactive={isPaneFocused && visible}
-        isWorkspaceFocused={isWorkspaceFocused}
+        isWorkspaceFocused={visible && isWorkspaceFocused}
         onFocusPane={onFocusPane}
         buildPaneContentModel={buildPaneContentModel}
       />

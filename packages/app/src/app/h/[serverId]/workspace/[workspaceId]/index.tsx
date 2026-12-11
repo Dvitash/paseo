@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useNavigation } from "expo-router/react-navigation";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
@@ -229,7 +229,7 @@ function WorkspaceDeck() {
   );
 }
 
-function WorkspaceDeckEntry({
+const WorkspaceDeckEntry = memo(function WorkspaceDeckEntry({
   selection,
   active,
   onUnmountInactive,
@@ -268,7 +268,7 @@ function WorkspaceDeckEntry({
       />
     </RetainedPanel>
   );
-}
+});
 
 const styles = StyleSheet.create({
   deck: {
