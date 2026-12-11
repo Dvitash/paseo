@@ -13,9 +13,8 @@ export interface PastedClipboard {
 }
 
 /**
- * Local paths of files copied in a file manager. The desktop app's clipboard carries them as
- * `file://` URIs, not as clipboard files. Returns [] unless every line is a file URI, so pasting
- * ordinary text (or a URI inside a sentence) stays text.
+ * Local paths of `file://` URIs a paste carries as text. Returns [] unless every line is a file
+ * URI, so ordinary text (or a URI inside a sentence) stays text.
  */
 export function pastedFilePaths(clipboard: Pick<PastedClipboard, "getData"> | null): string[] {
   const text = clipboard?.getData("text/uri-list") || clipboard?.getData("text/plain") || "";
@@ -28,15 +27,11 @@ export function pastedFilePaths(clipboard: Pick<PastedClipboard, "getData"> | nu
 }
 
 /**
- * Every file a paste carries: on the desktop app the file-manager copies (read from disk when
- * uploaded), elsewhere the clipboard's own files.
+ * Every file a paste carries: the clipboard's files (a file-manager copy arrives this way in
+ * browsers and the desktop app), else on the desktop app file URIs pasted as text.
  */
-export function pastedSelectedFiles(
-  clipboard: PastedClipboard | null,
-  isDesktop: boolean,
-): SelectedFile[] {
-  if (isDesktop) {
-    return pastedFilePaths(clipboard).map((path) => selectedFileFromDesktopPath(path));
-  }
-  return Array.from(clipboard?.files ?? [], selectedFileFromWebFile);
+export function pastedFiles(clipboard: PastedClipboard | null, isDesktop: boolean): SelectedFile[] {
+  const files = Array.from(clipboard?.files ?? [], selectedFileFromWebFile);
+  if (files.length > 0 || !isDesktop) return files;
+  return pastedFilePaths(clipboard).map((path) => selectedFileFromDesktopPath(path));
 }

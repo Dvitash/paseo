@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 import type { PluginClipboardData, PluginPasteUpload } from "@getpaseo/plugin/client";
-import { pastedSelectedFiles } from "@/attachments/pasted-files";
-import { uploadFileAttachments } from "@/composer/actions";
+import { pastedFiles } from "@/attachments/pasted-files";
 import { getIsElectron } from "@/constants/platform";
+import { uploadFileAttachments } from "@/composer/actions";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { usePluginInstallationServerId } from "../installation-provider";
 
@@ -12,8 +12,8 @@ export function usePasteUpload(): PluginPasteUpload {
   const client = useHostRuntimeClient(serverId ?? "");
   return useCallback(
     (clipboard: PluginClipboardData | null) => {
-      // Read the clipboard now: it is empty once the paste event returns.
-      const files = pastedSelectedFiles(clipboard, getIsElectron());
+      // Take the files now: the clipboard data is empty once the paste event returns.
+      const files = pastedFiles(clipboard, getIsElectron());
       if (files.length === 0) return null;
       return (async () => {
         if (!client) throw new Error("The Paseo host is not connected.");

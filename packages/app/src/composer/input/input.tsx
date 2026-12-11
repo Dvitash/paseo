@@ -557,7 +557,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
   } = args;
 
   const pasteFiles = useEffectEvent((clipboardData: DataTransfer | null) => {
-    if (!isConnected || isSubmitLoading || !onPasteFiles || getIsElectron()) return false;
+    if (!isConnected || isSubmitLoading || !onPasteFiles) return false;
 
     const files = Array.from(clipboardData?.files ?? []).filter((file) => !isRasterImageFile(file));
     if (files.length === 0) return false;
@@ -566,8 +566,8 @@ function usePasteEffect(args: PasteEffectArgs): void {
     return true;
   });
 
-  // The desktop app gets files copied in a file manager as file:// URIs rather than clipboard
-  // files. Images among them become image attachments, the rest upload like dropped files.
+  // The desktop app can get copied files as file:// URIs in text rather than clipboard files.
+  // Images among them become image attachments, the rest upload like dropped files.
   const pasteDesktopFiles = useEffectEvent((clipboardData: DataTransfer | null) => {
     if (!isConnected || isSubmitLoading || !onPasteFiles || !getIsElectron()) return false;
 
