@@ -574,6 +574,7 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
+  observePrompt?: (text: string) => Promise<void>;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
   clients?: ProviderClientMap;
@@ -1314,6 +1315,7 @@ export class AgentManager {
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
+  private readonly observePrompt?: AgentManagerOptions["observePrompt"];
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
@@ -1337,6 +1339,7 @@ export class AgentManager {
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
+    this.observePrompt = options.observePrompt;
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
       reloadSessionCloseMs:
@@ -7954,6 +7957,16 @@ export class AgentManager {
       );
     }
     await Promise.all(writes);
+    if (outcome === "accepted") this.learnSubmittedWords(agent, items);
+  }
+
+  private learnSubmittedWords(agent: ActiveManagedAgent, items: AgentTimelineItem[]) {
+    if (!agent.internal && !agent.background && !getParentAgentIdFromLabels(agent.labels)) {
+      for (const item of items) {
+        if (item.type === "user_message" && item.text.trim())
+          void this.observePrompt?.(item.text).catch(() => undefined);
+      }
+    }
   }
 
   /** A prompt already recorded under its `clientMessageId` is not recorded again. */

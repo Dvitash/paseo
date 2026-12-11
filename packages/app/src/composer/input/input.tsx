@@ -63,7 +63,12 @@ import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
-import { resolvePredictionGhost, type PredictionGhost } from "@/composer/prediction";
+import {
+  resolvePredictionGhost,
+  wordQuery,
+  type WordSuggestion,
+  type PredictionGhost,
+} from "@/composer/prediction";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
@@ -159,6 +164,7 @@ export interface ComposerInputSnapshot {
 }
 
 export interface ComposerKeyPressEvent {
+  word?: WordSuggestion | null;
   key: string;
   /** Shift, Alt, Ctrl, or Meta was held. */
   hasModifier: boolean;
@@ -224,6 +230,11 @@ export interface MessageInputProps {
   onKeyPress?: (event: ComposerKeyPressEvent) => boolean;
   /** Likely next messages, most likely first, offered as dim text after the caret. */
   predictions?: readonly string[] | null;
+  completeWord?: (
+    before: string,
+    prefix: string,
+    acceptedSuffix?: string,
+  ) => Promise<string | null>;
   /** Reports selection updates from user input and programmatic replacements. */
   onSelectionChange?: (selection: { start: number; end: number }) => void;
   onFocusChange?: (focused: boolean) => void;
@@ -1409,6 +1420,67 @@ function shouldShowFullscreenControl(
   return compact && !readOnly && !overlayVisible && renderedLines > 2;
 }
 
+function usePredictionGhost(
+  valueRef: React.RefObject<string>,
+  selectionRef: React.RefObject<ComposerInputSnapshot["selection"]>,
+  predictions: MessageInputProps["predictions"],
+  completeWord: MessageInputProps["completeWord"],
+  readOnly: boolean,
+) {
+  const tracking = Boolean(predictions || completeWord);
+  const predictionsRef = useRef(tracking);
+  predictionsRef.current = tracking;
+  // Draft and caret as the ghost last saw them; tracked only while predictions are offered.
+  const [predictionInput, setPredictionInput] = useState<ComposerInputSnapshot | null>(null);
+  const trackPredictionInput = useCallback(() => {
+    if (!predictionsRef.current) return;
+    setPredictionInput({ text: valueRef.current, selection: { ...selectionRef.current } });
+  }, [valueRef, selectionRef]);
+  useEffect(() => {
+    setPredictionInput(
+      tracking ? { text: valueRef.current, selection: { ...selectionRef.current } } : null,
+    );
+  }, [tracking, valueRef, selectionRef]);
+  const promptGhost = useMemo(() => {
+    if (!predictionInput || readOnly) return null;
+    const ghost = resolvePredictionGhost(predictions, predictionInput);
+    return ghost ? { ...ghost, draft: predictionInput.text } : null;
+  }, [predictions, predictionInput, readOnly]);
+  const [word, setWord] = useState<WordSuggestion | null>(null);
+  useEffect(() => {
+    if (!completeWord || !predictionInput || promptGhost || readOnly) return;
+    const query = wordQuery(predictionInput);
+    if (!query) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void completeWord(query.before, query.prefix)
+        .then((suffix) => {
+          if (current) return setWord(suffix ? { draft: predictionInput.text, suffix } : null);
+          return undefined;
+        })
+        .catch(() => undefined);
+    }, 35);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [completeWord, predictionInput, promptGhost, readOnly]);
+  const visibleWord =
+    completeWord &&
+    !readOnly &&
+    !promptGhost &&
+    predictionInput &&
+    word?.draft === predictionInput.text &&
+    wordQuery(predictionInput)
+      ? word
+      : null;
+  const predictionGhost = useMemo(
+    () => promptGhost ?? (visibleWord ? { ...visibleWord, more: 0 } : null),
+    [promptGhost, visibleWord],
+  );
+  return { visibleWord, predictionGhost, trackPredictionInput };
+}
+
 export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
   function MessageInput(props, ref) {
     const {
@@ -1495,24 +1567,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const appliedTextReplacementKeyRef = useRef(textReplacement.key);
     const webTextareaRef = useRef<HTMLElement | null>(null);
     const predictions = props.predictions;
-    const predictionsRef = useRef(predictions);
-    predictionsRef.current = predictions;
-    // Draft and caret as the ghost last saw them; tracked only while predictions are offered.
-    const [predictionInput, setPredictionInput] = useState<ComposerInputSnapshot | null>(null);
-    const trackPredictionInput = useCallback(() => {
-      if (!predictionsRef.current) return;
-      setPredictionInput({ text: valueRef.current, selection: { ...selectionRef.current } });
-    }, []);
-    useEffect(() => {
-      setPredictionInput(
-        predictions ? { text: valueRef.current, selection: { ...selectionRef.current } } : null,
-      );
-    }, [predictions]);
-    const predictionGhost = useMemo(() => {
-      if (!predictionInput || readOnly) return null;
-      const ghost = resolvePredictionGhost(predictions, predictionInput);
-      return ghost ? { ...ghost, draft: predictionInput.text } : null;
-    }, [predictions, predictionInput, readOnly]);
+    const completeWord = props.completeWord;
+    const { visibleWord, predictionGhost, trackPredictionInput } = usePredictionGhost(
+      valueRef,
+      selectionRef,
+      predictions,
+      completeWord,
+      readOnly,
+    );
     const updateLiveTextPresence = useCallback((text: string) => {
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
@@ -2040,7 +2102,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       (event: WebTextInputKeyPressEvent) => {
         if (!shouldHandleKeyPress) return;
         handleDesktopKeyPressImpl(event, {
-          onKeyPressCallback,
+          onKeyPressCallback: (press) =>
+            onKeyPressCallback?.({ ...press, word: visibleWord }) ?? false,
           input: getComposerInputSnapshot(
             textInputRef.current,
             valueRef.current,
@@ -2059,6 +2122,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       },
       [
         shouldHandleKeyPress,
+        visibleWord,
         onKeyPressCallback,
         shouldSubmitOnEnter,
         sendShortcut,

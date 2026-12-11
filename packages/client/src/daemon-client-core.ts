@@ -7264,6 +7264,19 @@ export class DaemonClientCore {
     }
   }
 
+  async completeWord(
+    before: string,
+    prefix: string,
+    acceptedSuffix?: string,
+  ): Promise<string | null> {
+    const result = await this.sendCorrelatedSessionRequest({
+      message: { type: "composer.word.complete.request", before, prefix, acceptedSuffix },
+      responseType: "composer.word.complete.response",
+      timeout: 3000,
+    });
+    return result.suffix;
+  }
+
   async listCommands(options: ListCommandsOptions): Promise<ListCommandsPayload>;
   async listCommands(agentId: string, requestId?: string): Promise<ListCommandsPayload>;
   async listCommands(

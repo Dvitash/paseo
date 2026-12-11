@@ -148,7 +148,7 @@ import { resolveActiveSendBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
-import { acceptPrediction } from "@/composer/prediction";
+import { acceptPrediction, acceptWord, wordQuery } from "@/composer/prediction";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import {
   ComposerKeyboardScopeProvider,
@@ -1233,6 +1233,14 @@ function ComposerContentImpl({
   const { settings: appSettings } = useAppSettings();
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
+  const supportsWords = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.wordCompletion === true,
+  );
+  const completeWord = useMemo(
+    () =>
+      isWeb && supportsWords && client && !readOnly ? client.completeWord.bind(client) : undefined,
+    [client, supportsWords, readOnly],
+  );
   const composerPredictions = useSessionStore(
     useShallow(
       (state) =>
@@ -2148,6 +2156,15 @@ function ComposerContentImpl({
         replaceUserInput(predicted);
         return true;
       }
+      const completed = acceptWord(event.word, event);
+      if (completed !== null && event.word) {
+        event.preventDefault();
+        replaceUserInput(completed);
+        const query = wordQuery(event.input);
+        if (query)
+          void completeWord?.(query.before, query.prefix, event.word.suffix).catch(() => undefined);
+        return true;
+      }
       const recalledText = recall.handleKeyPress(event, () =>
         selectAgentSentMessages(useSessionStore.getState().sessions[serverId], agentId),
       );
@@ -2156,7 +2173,7 @@ function ComposerContentImpl({
       replaceUserInput(recalledText);
       return true;
     },
-    [agentId, offeredPredictions, recall, replaceUserInput, serverId],
+    [agentId, completeWord, offeredPredictions, recall, replaceUserInput, serverId],
   );
 
   const cancelButtonStyle = useCallback(
@@ -2627,6 +2644,7 @@ function ComposerContentImpl({
         onSubmitLoadingPress={submitLoadingPressHandler}
         onKeyPress={handleCommandKeyPress}
         predictions={offeredPredictions}
+        completeWord={completeWord}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
         onHeightChange={onComposerHeightChange}

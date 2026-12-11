@@ -66,3 +66,29 @@ export function acceptPrediction(
   if (!match) return null;
   return event.key === "Tab" ? match.tab : match.right;
 }
+
+export interface WordSuggestion {
+  draft: string;
+  suffix: string;
+}
+
+export function wordQuery(input: ComposerInputSnapshot) {
+  const { text, selection } = input;
+  if (selection.start !== text.length || selection.end !== text.length) return null;
+  const match = /[\p{L}\p{M}']+$/u.exec(text);
+  if (!match || match[0].length > 128) return null;
+  const before = text.slice(0, match.index);
+  if (/[^\s("“]$/u.test(before) || before.split("`").length % 2 === 0 || /^\s*\//.test(text))
+    return null;
+  return { before: before.slice(-2000), prefix: match[0] };
+}
+
+export function acceptWord(
+  word: WordSuggestion | null | undefined,
+  event: Pick<ComposerKeyPressEvent, "key" | "hasModifier" | "input">,
+) {
+  if (!word || word.draft !== event.input.text || event.hasModifier || !wordQuery(event.input))
+    return null;
+  if (event.key !== "Tab" && event.key !== "ArrowRight") return null;
+  return word.draft + word.suffix + (event.key === "Tab" ? " " : "");
+}

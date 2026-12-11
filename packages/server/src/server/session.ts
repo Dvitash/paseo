@@ -1,3 +1,4 @@
+import { completeWord } from "./word-completion.js";
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
@@ -3975,6 +3976,14 @@ export class Session {
 
   private async dispatchMiscMessage(msg: SessionInboundMessage): Promise<void> {
     switch (msg.type) {
+      case "composer.word.complete.request": {
+        const suffix = await completeWord(this.paseoHome, msg);
+        this.emit({
+          type: "composer.word.complete.response",
+          payload: { requestId: msg.requestId, suffix },
+        });
+        return;
+      }
       case "list_commands_request":
         await this.handleListCommandsRequest(msg);
         return;

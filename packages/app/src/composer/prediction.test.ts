@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { acceptPrediction, resolvePredictionGhost } from "@/composer/prediction";
+import {
+  acceptPrediction,
+  resolvePredictionGhost,
+  wordQuery,
+  acceptWord,
+} from "@/composer/prediction";
 
 const CHOICES = ["run the tests", "commit it", "open a PR"];
 
@@ -63,5 +68,23 @@ describe("acceptPrediction", () => {
     expect(acceptPrediction(CHOICES, press("Enter", ""))).toBeNull();
     expect(acceptPrediction(CHOICES, press("ArrowRight", "run", { caret: 1 }))).toBeNull();
     expect(acceptPrediction(undefined, press("Tab", ""))).toBeNull();
+  });
+});
+
+describe("OMP word completion", () => {
+  it("queries a partial prose word with bounded context", () => {
+    expect(wordQuery(snapshot("run the té"))).toEqual({ before: "run the ", prefix: "té" });
+    expect(wordQuery(snapshot("a ".repeat(1100) + "test"))?.before).toHaveLength(2000);
+    for (const draft of ["run ", "/help", "@file", "src/test", "`code", "https://example"])
+      expect(wordQuery(snapshot(draft))).toBeNull();
+  });
+  it("adds a space on Tab only and ignores stale suggestions", () => {
+    const word = { draft: "run te", suffix: "sts" };
+    expect(acceptWord(word, press("Tab", "run te"))).toBe("run tests ");
+    expect(acceptWord(word, press("ArrowRight", "run te"))).toBe("run tests");
+    expect(acceptWord(word, press("Tab", "run tex"))).toBeNull();
+    expect(acceptWord(word, press("Tab", "run te", { caret: 2 }))).toBeNull();
+    expect(acceptWord(word, press("Tab", "run te", { hasModifier: true }))).toBeNull();
+    expect(acceptWord(word, press("Enter", "run te"))).toBeNull();
   });
 });

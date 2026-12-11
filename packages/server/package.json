@@ -128,6 +128,7 @@
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/sdk": "1.29.0",
     "@modelcontextprotocol/server": "2.4.0",
+    "@oh-my-pi/pi-natives": "19.5.1",
     "@opencode-ai/sdk": "1.14.46",
     "@opencode/client": "2.0.10",
     "@silvia-odwyer/photon-node": "0.3.4",
