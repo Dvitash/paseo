@@ -11,6 +11,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -219,6 +220,48 @@ class Events(unittest.TestCase):
         self.w.rescan_due = self.w.redecorate = False
         self.w.on_event(str(d), self.v.Inotify.CLOSE_WRITE if mask is None else mask, name, self.now)
         return self.w.due.get("demo")
+
+    def test_codex_activity_follows_the_selected_thread_as_it_grows(self):
+        v = self.v
+        thread = "01234567-1234-1234-1234-0123456789ab"
+        rec = {"provider": "codex", "id": "agent", "lastStatus": "running",
+               "persistence": {"nativeHandle": thread}}
+        path = self.home / f"rollout-demo-{thread}.jsonl"
+        db = sqlite3.connect(self.home / "state_5.sqlite")
+        db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT)")
+        db.execute("INSERT INTO threads VALUES (?, ?)", (thread, str(path)))
+        db.commit()
+        db.close()
+
+        def append(age, kind, **payload):
+            with path.open("a") as stream:
+                print(json.dumps({"timestamp": iso(age), "type": kind, "payload": payload}), file=stream)
+
+        ctx = {"owner": None, "sub": None}
+        v.LIVE_TAILS = {}
+        with mock.patch.dict(os.environ, CODEX_HOME=str(self.home)), mock.patch.object(v, "native_slice", return_value=rec):
+            self.assertIsNone(v.card_live("demo", "s1", ctx, True)["trace"])
+            append(10, "event_msg", type="item_completed",
+                   item={"type": "UserMessage", "content": [{"type": "text", "text": "Run tests"}]})
+            append(9, "response_item", type="reasoning", summary="private")
+            append(8, "response_item", type="custom_tool_call", name="exec", call_id="a",
+                   input='await tools.exec_command({cmd:"npm test"})')
+            part = v.card_live("demo", "s1", ctx, True)
+            self.assertEqual(v.slot_files({"kind": "slice", "ctx": ctx, "file": part["live"]["file"]}), [str(path)])
+            self.assertEqual(part["trace"]["user_text"], ["Run tests"])
+            self.assertEqual(part["trace"]["calls"][0][1:5], [None, "bash", True, "npm test"])
+            append(6, "response_item", type="custom_tool_call_output", call_id="a",
+                   output=[{"type": "input_text", "text": "Process exited with code 1"}])
+            append(5, "response_item", type="function_call", name="apply_patch", call_id="b", arguments="{}")
+            append(4, "response_item", type="function_call_output", call_id="b", output="ok")
+            append(3, "response_item", type="message", role="assistant", content=[{"type": "output_text", "text": "Fixed"}])
+            append(2, "event_msg", type="task_complete")
+            live = v.hub_live("demo", path, True, "agent")
+            self.assertFalse(live["busy"])
+            self.assertEqual(live["said"], "Fixed")
+            self.assertEqual(len(live["trace"]["ends_at"]), 1)
+            self.assertEqual([row[1:4] for row in live["trace"]["calls"]], [[2, "bash", False], [1, "edit", True]])
+            self.assertNotIn("private", json.dumps(live))
 
     def test_board_files_mark_their_board_and_locks_and_temp_files_do_not(self):
         soon = self.now + self.v.WATCH_DEBOUNCE_S

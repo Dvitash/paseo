@@ -304,6 +304,7 @@ import select
 import shlex
 import signal
 import socket
+import sqlite3
 import struct
 import sys
 import threading
@@ -3346,6 +3347,88 @@ def transcript_title(path: Path) -> str | None:
     return o.get("title") if isinstance(o, dict) and o.get("type") == "title" else None
 
 
+def codex_rollout(rec: dict | None) -> Path | None:
+    """Resolve only the selected Paseo agent's thread, including resumed sessions."""
+    if not rec or rec.get("provider") != "codex":
+        return None
+    persistence = rec.get("persistence") or {}
+    if not isinstance(persistence, dict):
+        return None
+    thread = persistence.get("nativeHandle") or persistence.get("sessionId")
+    if not is_agent_id(thread):
+        return None
+    root = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+    try:
+        db = sqlite3.connect((root / "state_5.sqlite").as_uri() + "?mode=ro", uri=True, timeout=0.05)
+        try:
+            row = db.execute("SELECT rollout_path FROM threads WHERE id = ?", (thread,)).fetchone()
+        finally:
+            db.close()
+        if row and isinstance(row[0], str):
+            path = Path(row[0])
+            if path.name.endswith(f"-{thread}.jsonl") and path.is_file():
+                return path
+    except (sqlite3.Error, OSError, ValueError):
+        pass
+    return None
+
+
+def codex_entry(o: dict) -> dict | None:
+    """Map public Codex events onto the same call clock used for OMP.
+    Use completed user items to avoid treating injected context as prompts.
+    Nested command events duplicate the outer exec call, so skip them."""
+    data = o.get("payload")
+    if not isinstance(data, dict):
+        return None
+    kind, stamp = data.get("type"), o.get("timestamp")
+    msg = {}
+    if o["type"] == "event_msg":
+        if kind in ("task_complete", "turn_aborted", "task_aborted"):
+            return {"type": "custom", "customType": "session_exit", "timestamp": stamp}
+        item = data.get("item")
+        if kind == "item_completed" and isinstance(item, dict) and item.get("type") == "UserMessage":
+            msg = {"role": "user", "content": text_of(item.get("content"))}
+        elif kind == "user_message" and isinstance(data.get("message"), str):
+            msg = {"role": "user", "content": data["message"]}
+    elif kind == "message" and data.get("role") == "assistant":
+        blocks = data.get("content")
+        if isinstance(blocks, list):
+            text = "\n".join(b["text"] for b in blocks if isinstance(b, dict)
+                             and b.get("type") == "output_text" and isinstance(b.get("text"), str))
+            msg = {"role": "assistant", "stopReason": "toolUse", "content": [{"type": "text", "text": text}]}
+    elif isinstance(cid := data.get("call_id"), str):
+        if kind in ("function_call", "custom_tool_call") and isinstance(data.get("name"), str):
+            name = data["name"]
+            try:
+                args = json.loads(data.get("arguments") or "{}")
+            except (TypeError, ValueError):
+                args = {}
+            args = args if isinstance(args, dict) else {}
+            code = data.get("input")
+            label = args.get("cmd") or args.get("command") or args.get("path") or args.get("query")
+            if name == "exec" and isinstance(code, str):
+                match = re.search(r"""\bcmd\s*:\s*["'`]([^"'\n`]+)""", code)
+                label = match[1] if match else name
+                if "tools.apply_patch(" in code:
+                    name = "apply_patch"
+            if name == "apply_patch" and isinstance(code, str):
+                match = re.search(r"\*\*\* (?:Update|Add|Delete) File: ([^\n]+)", code)
+                label = match[1] if match else "Apply patch"
+            tool = {"exec": "bash", "exec_command": "bash", "shell_command": "bash",
+                    "apply_patch": "edit", "spawn_agent": "task", "wait_agent": "wait"}.get(name, name)
+            call = {"type": "toolCall", "id": cid, "name": tool,
+                    "arguments": {"command": label if isinstance(label, str) else name}}
+            msg = {"role": "assistant", "stopReason": "toolUse", "content": [call]}
+        elif kind in ("function_call_output", "custom_tool_call_output"):
+            output = data.get("output")
+            if isinstance(output, list):
+                output = next((b.get("text") for b in output if isinstance(b, dict) and b.get("text")), "")
+            header = output[:256] if isinstance(output, str) else ""
+            failed = bool(re.search(r"^(?:Process exited with code [1-9]|Exit code: [1-9]|Script failed|Error:)", header, re.M))
+            msg = {"role": "toolResult", "toolCallId": cid, "isError": failed}
+    return {"type": "message", "timestamp": stamp, "message": msg} if msg else None
+
+
 class LiveParse:
     """What `live` shows of a transcript, folded entry by entry (`feed`), with
     Unix times where live_view gives ages; `result()` is parse_live's dict.
@@ -3409,6 +3492,10 @@ class LiveParse:
         return self
 
     def feed(self, o: dict) -> None:
+        if o.get("type") in ("event_msg", "response_item"):
+            o = codex_entry(o)
+            if not o:
+                return
         kind, msg, at = o.get("type"), o.get("message") or {}, _ts(o)
         role = msg.get("role")
         self.fed += 1
@@ -3828,8 +3915,13 @@ def card_live(repo: str, sid: str, c: dict, with_live: bool) -> dict:
               "turn_s": heard if busy else None, "idle_s": age_s(rec.get("lastActivityAt")) or 0,
               "heard_s": heard, "intent": None, "todo": None, "steps": [], "said": None,
               "images": [], "chat": [], "waits": False, "ask": None}
+        if with_live and (path := codex_rollout(rec)):
+            activity = live_view(repo, path, "session", rec.get("title"), busy, rec["id"])
+            if activity:
+                lv.update(file=str(path), said=activity["said"], steps=activity["steps"],
+                          idle_s=activity["idle_s"], trace=activity.get("trace"))
         shots = peek_shots(repo, sid) if with_live else []
-        return {"live": lv, "ask": None, "trace": None,
+        return {"live": lv, "ask": None, "trace": lv.pop("trace", None),
                 "live_shots": card_shots(repo, shots) if shots else None}
     lv = sublv = None
     if sub:
@@ -4107,7 +4199,7 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
             if parts["ask"]:
                 v["ask"] = parts["ask"]
             if LIVE_SLOTS is not None and with_live:
-                LIVE_SLOTS.append({"kind": "slice", "id": v["id"], "ctx": ctx})
+                LIVE_SLOTS.append({"kind": "slice", "id": v["id"], "ctx": ctx, "file": lv and lv.get("file")})
         heard = lv and lv.get("heard_s")
         if v["status"] in ("blocked", "failed") and not v.get("ask") and heard is not None \
                 and v["updated_ago"] is not None and heard < v["updated_ago"]:
@@ -5440,7 +5532,7 @@ def hub_panes(repo: str, integ: str | None, views: list[dict]) -> tuple[list[dic
             if pane in claimed or gone(pane):
                 continue
             keep.append(e)
-            f = by_pane.get(pane)
+            f = (codex_rollout(paseo_agents().get(pane)) if is_agent_id(pane) else None) or by_pane.get(pane)
             lv = live_view(repo, f, "session", None, True, pane) if f else None
             if f and LIVE_SLOTS is not None:
                 LIVE_SLOTS.append({"kind": "spawn", "id": e.get("id"), "f": str(f), "pane": pane})
@@ -6586,6 +6678,9 @@ def hub_view(repo: str) -> dict:
     rec = load_dict(hub_path(repo))
     listed = live_panes() if is_pane_id(rec.get("pane")) else None
     pane = rec["pane"] if listed and rec["pane"] in listed else running
+    agent = paseo_agents().get(pane) if is_agent_id(pane) else None
+    if agent and agent.get("provider") == "codex":
+        f, running = codex_rollout(agent), pane
     live = None
     if f:
         alive = running is not None or f in live_sessions(f.parent)
@@ -6614,7 +6709,10 @@ def side_sessions(repo: str) -> list[tuple[Path, int | str | None]]:
 def hub_live(repo: str, f: Path, alive: bool, pane: int | str | None) -> dict | None:
     """hub_view's `live` for the orchestrator's session `f`."""
     live = live_view(repo, f, "session", None, alive, pane)
-    if live:
+    if live and f.name.startswith("rollout-"):
+        live.update(agents=[], jobs=[], quiet_s=live["idle_s"],
+                    stale=live["busy"] and live["idle_s"] >= HUB_STALL_S)
+    elif live:
         agents = background_agents(f) if alive else []
         jobs = background_jobs(f) if alive and not live["busy"] else []
         quiet_s = min([live["idle_s"], *(a["idle_s"] for a in agents)])
@@ -8757,7 +8855,10 @@ def apply_board_delta(state: dict | None, msg: dict) -> dict:
 def slot_files(s: dict) -> list[str]:
     """The transcripts a live slot (LIVE_SLOTS) is read from."""
     if s["kind"] == "slice":
-        return [f for f in (s["ctx"]["sub"], s["ctx"]["owner"]) if f]
+        files = [f for f in (s["ctx"]["sub"], s["ctx"]["owner"]) if f]
+        if (path := s.get("file")) and path.endswith(".jsonl") and path not in files:
+            files.append(path)
+        return files
     return [s["f"]]
 
 
