@@ -525,6 +525,13 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { commandCenter: false, focusScope: ["message-input", "editable", "other"] },
   },
   {
+    id: "message-input-model-toggle-alt-p",
+    actionId: "paseo/message-input.model-toggle",
+    combo: "Alt+P",
+    repeat: false,
+    when: { mac: false, commandCenter: false, focusScope: ["message-input", "editable", "other"] },
+  },
+  {
     id: "message-input-effort-cycle-mod-shift-slash",
     actionId: "paseo/message-input.effort-cycle",
     combo: "Mod+Shift+/",
