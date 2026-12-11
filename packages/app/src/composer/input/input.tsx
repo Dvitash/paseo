@@ -104,6 +104,8 @@ import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
 import { ComposerInputPresentation } from "./presentation";
+import { ComposerLinkLayer } from "./link-layer";
+import { findComposerLinks, type ComposerLink } from "./links";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { pasteLinkedClipboardText } from "@/composer/pasted-text";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
@@ -527,6 +529,17 @@ function handleDesktopKeyPressImpl(
   ctx.handleDefaultSendAction();
 }
 
+interface LinkDraft {
+  text: string;
+  links: ComposerLink[];
+}
+
+function resolveLinkDraft(text: string): LinkDraft | null {
+  if (!isWeb) return null;
+  const links = findComposerLinks(text);
+  return links.length > 0 ? { text, links } : null;
+}
+
 function getTextInputNativeElement(current: ComposerTextInputHandle | null): HTMLElement | null {
   if (!current) return null;
   const native = typeof current.getNativeRef === "function" ? current.getNativeRef() : current;
@@ -767,6 +780,8 @@ interface ComposerTextSurfaceProps {
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
   predictionGhost: (PredictionGhost & { draft: string }) | null;
+  linkDraft: LinkDraft | null;
+  webTextArea: HTMLElement | null;
 }
 
 /**
@@ -875,6 +890,13 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
             </Text>
           ) : null}
         </Text>
+      ) : null}
+      {props.linkDraft ? (
+        <ComposerLinkLayer
+          links={props.linkDraft.links}
+          text={props.linkDraft.text}
+          textArea={props.webTextArea}
+        />
       ) : null}
       {shouldShowFocusHint && !props.predictionGhost ? (
         <Text
@@ -1497,6 +1519,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       hasLiveTextRef.current = nextHasLiveText;
       setHasLiveText(nextHasLiveText);
     }, []);
+    // The draft while it holds links, for the web link layer; null otherwise, so typing without
+    // links does not rerender the composer.
+    const [linkDraft, setLinkDraft] = useState<LinkDraft | null>(() => resolveLinkDraft(value));
+    const trackLinkDraft = useCallback((text: string) => {
+      const next = resolveLinkDraft(text);
+      setLinkDraft((previous) => (next === null && previous === null ? previous : next));
+    }, []);
 
     // One editor stays mounted through every layout mode, so this ref only follows
     // the editor's own mount and unmount.
@@ -1582,6 +1611,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
+        trackLinkDraft(nextText);
         selectionRef.current = selection ?? { start: nextText.length, end: nextText.length };
         trackPredictionInput();
         if (nextText === "") {
@@ -1598,6 +1628,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onSelectionChangeCallback,
         updateComposerHeightForText,
         updateLiveTextPresence,
+        trackLinkDraft,
         trackPredictionInput,
       ],
     );
@@ -1665,6 +1696,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       updateComposerHeightForText?.(valueRef.current, textReplacement.text);
       valueRef.current = textReplacement.text;
       updateLiveTextPresence(textReplacement.text);
+      trackLinkDraft(textReplacement.text);
       const retainedSelection =
         textReplacement.kind === "hydrated" ? retainedSelectionRef.current : null;
       retainedSelectionRef.current = null;
@@ -1677,7 +1709,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       } else {
         textInputRef.current?.replaceText(textReplacement.text);
       }
-    }, [textReplacement, updateComposerHeightForText, updateLiveTextPresence]);
+    }, [textReplacement, updateComposerHeightForText, updateLiveTextPresence, trackLinkDraft]);
 
     useEffect(() => {
       return () => {
@@ -2103,9 +2135,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         valueRef.current = nextValue;
         trackPredictionInput();
         updateLiveTextPresence(nextValue);
+        trackLinkDraft(nextValue);
         onChangeText(nextValue);
       },
-      [onChangeText, trackPredictionInput, updateComposerHeightForText, updateLiveTextPresence],
+      [
+        onChangeText,
+        trackPredictionInput,
+        updateComposerHeightForText,
+        updateLiveTextPresence,
+        trackLinkDraft,
+      ],
     );
 
     const handleInputFocus = useCallback(() => {
@@ -2308,6 +2347,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             readOnlyTextStyle={readOnlyTextStyle}
             placeholder={placeholder ?? t("composer.placeholders.fallback")}
             predictionGhost={predictionGhost}
+            linkDraft={linkDraft}
+            webTextArea={webTextArea}
             accessibilityLabel={t(mode.accessibilityLabelKey)}
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
@@ -2365,6 +2406,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         value,
         focusInputKeys,
         predictionGhost,
+        linkDraft,
+        webTextArea,
       ],
     );
     const leadingEdge = resolveComposerLeadingEdge({
