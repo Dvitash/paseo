@@ -1,4 +1,7 @@
-import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
+import {
+  TIMELINE_FETCH_PAGE_SIZE,
+  TIMELINE_INITIAL_PAGE_SIZE,
+} from "@/timeline/timeline-fetch-policy";
 
 export interface TimelineSyncCursor {
   epoch: string;
@@ -61,7 +64,7 @@ export function planTimelineResumeFetch(
 ): ProjectedTimelineForwardFetchPlan {
   return range
     ? planTimelineCatchUpAfter({ epoch: range.epoch, seq: range.endSeq })
-    : planTimelineTailFetch();
+    : { ...planTimelineTailFetch(), limit: TIMELINE_INITIAL_PAGE_SIZE };
 }
 
 /**

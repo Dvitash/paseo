@@ -371,7 +371,7 @@ class TimelineWorld {
   }
 }
 
-test("uses a tail fetch when an agent becomes visible", async () => {
+test("requests a smaller first page of complete turns when an agent becomes visible", async () => {
   const world = new TimelineWorld();
   world.sync.setConnected(true);
   world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
@@ -381,7 +381,7 @@ test("uses a tail fetch when an agent becomes visible", async () => {
   const fetch = await world.nextFetch("agent-a");
   expect(fetch.request).toEqual({
     direction: "tail",
-    limit: 40,
+    limit: 16,
     projection: "projected",
     wholeTurns: true,
   });
