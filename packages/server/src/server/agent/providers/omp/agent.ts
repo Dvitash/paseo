@@ -780,6 +780,7 @@ class OmpHistorySession implements AgentSession {
 export class OmpAgentSession implements AgentSession {
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
+  readonly hasInitialHistory: boolean;
 
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private pendingOutput: Promise<void> | null = null;
@@ -870,6 +871,8 @@ export class OmpAgentSession implements AgentSession {
     this.restartRuntime = options.restartRuntime;
     this.config = options.config;
     this.state = options.initialState;
+    // A wrapper can pass --session or --continue even on createSession.
+    this.hasInitialHistory = Boolean(this.state.sessionFile) && this.state.messageCount > 0;
     this.openOptionsPatch = this.fastModeDifference(options.config.providerOptions?.fast_mode);
     // A replacement runtime starts from the Fast this one opened with, not the one it was asked for.
     if (typeof this.openOptionsPatch.fast_mode === "boolean")

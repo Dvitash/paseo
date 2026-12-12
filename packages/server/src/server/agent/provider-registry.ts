@@ -476,6 +476,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get initialTimeline() {
       return inner.initialTimeline;
     },
+    get hasInitialHistory() {
+      return inner.hasInitialHistory;
+    },
     get persistenceUpdatedOnResume() {
       return inner.persistenceUpdatedOnResume;
     },

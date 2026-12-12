@@ -6724,15 +6724,16 @@ def hub_path(repo: str) -> Path:
     return board_path(repo).parent / "hub.json"
 
 
+def hub_transcript(repo: str) -> Path | None:
+    """Only top-level transcripts belong to the orchestrator, not its subagents."""
+    newest = max((HUB_SESSIONS / repo).glob("*.jsonl"), key=lambda f: f.stat().st_mtime, default=None)
+    return newest.resolve() if newest else None
+
+
 def hub_session(repo: str) -> tuple[Path | None, int | str | None]:
-    """The orchestrator's newest session transcript and the Tern pane its
-    omp runs in (None when it isn't running in Tern)."""
-    sdir = HUB_SESSIONS / repo
-    files = list(sdir.glob("*.jsonl")) if sdir.is_dir() else []
-    if not files:
-        return None, None
-    newest = Path(os.path.realpath(max(files, key=lambda f: f.stat().st_mtime)))
-    return newest, session_panes(sdir).get(newest)
+    """The orchestrator's newest session transcript and its pane, if running."""
+    newest = hub_transcript(repo)
+    return newest, session_panes(HUB_SESSIONS / repo).get(newest) if newest else None
 
 
 @functools.cache
@@ -7001,7 +7002,7 @@ def cmd_hub(args) -> None:
         if not f.is_file():
             die(f"missing {f}")
     sdir = (HUB_SIDE_SESSIONS if args.side else HUB_SESSIONS) / repo
-    again = not args.side and sdir.is_dir() and any(sdir.glob("**/*.jsonl"))
+    transcript = hub_transcript(repo)
     sdir.mkdir(parents=True, exist_ok=True)
     os.chdir(checkout)
     os.environ["VERIFY_HUB"] = repo
@@ -7010,9 +7011,9 @@ def cmd_hub(args) -> None:
         os.environ["VERIFY_HUB_SIDE"] = "1"
     else:
         os.environ.pop("VERIFY_HUB_SIDE", None)
-    model = (last_session_model(HUB_SESSIONS / repo) if again or args.side else None) or HUB_MODEL
+    model = last_session_model(transcript) or HUB_MODEL
     os.execvp("omp", ["omp", *OMP_QUIET, *(["--model", model] if model else []),
-                      "--session-dir", str(sdir), *(["--continue"] if again else []),
+                      "--session-dir", str(sdir), *(["--session", str(transcript)] if transcript and not args.side else []),
                       "-e", str(ext), "--append-system-prompt", str(prompt)])
 
 
@@ -7036,16 +7037,13 @@ def hub_side_dock(repo: str, checkout: Path, args) -> None:
         print(f"second orchestrator for {repo}: pane {pane}")
 
 
-def last_session_model(sdir: Path) -> str | None:
-    """The model the newest session in sdir last switched to (its last
-    model_change), so a restarted orchestrator keeps the one the user picked
-    instead of HUB_MODEL."""
-    files = sorted(sdir.glob("**/*.jsonl"), key=lambda p: p.stat().st_mtime)
-    if not files:
+def last_session_model(transcript: Path | None) -> str | None:
+    """Keep the model the user last picked in the main orchestrator."""
+    if not transcript:
         return None
     model = None
     try:
-        with open(files[-1], encoding="utf-8") as f:
+        with open(transcript, encoding="utf-8") as f:
             for line in f:
                 if '"model_change"' not in line:
                     continue
@@ -7166,16 +7164,16 @@ def paseo_hub(repo: str, checkout: Path, side: bool) -> str:
         if not f.is_file():
             die(f"missing {f}")
     sdir = (HUB_SIDE_SESSIONS if side else HUB_SESSIONS) / repo
-    again = not side and sdir.is_dir() and any(sdir.glob("**/*.jsonl"))
+    transcript = hub_transcript(repo)
     sdir.mkdir(parents=True, exist_ok=True)
-    model = (last_session_model(HUB_SESSIONS / repo) if again or side else None) or HUB_MODEL
+    model = last_session_model(transcript) or HUB_MODEL
     if not model:
         model = paseo_spawn_model("omp", None, None, checkout)
     name = game_name(repo)
     return paseo_start(checkout, f"Orchestrator{' 2' if side else ''} · {name}", None,
                        labels={"role": "hub-side" if side else "hub", "repo": repo},
                        omp_args=[*OMP_QUIET, "--session-dir", str(sdir), "-e", str(ext), "--append-system-prompt", str(prompt)],
-                       fresh_args=["--continue"] if again else [],
+                       fresh_args=["--session", str(transcript)] if transcript and not side else [],
                        env={"VERIFY_HUB": repo, "VERIFY_HUB_NAME": name, **({"VERIFY_HUB_SIDE": "1"} if side else {})},
                        model=model)
 

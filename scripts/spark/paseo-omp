@@ -6,7 +6,7 @@
 #   VERIFY_OMP_ARGS        omp arguments for every start, one per line
 #                          (--session-dir, the hub's -e and --append-system-prompt)
 #   VERIFY_OMP_FRESH_ARGS  only for the first start, when Paseo names no session
-#                          itself (--continue for an orchestrator)
+#                          itself (--session FILE for a returning orchestrator)
 # Any other agent runs plain omp.
 if [[ -z "${VERIFY_OMP_ARGS:-}${VERIFY_OMP_FRESH_ARGS:-}" ]]; then
   title_ext="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/paseo-omp-title.ts"

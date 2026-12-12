@@ -2265,6 +2265,7 @@ export class AgentManager {
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
+      importMissingHistory: session.hasInitialHistory,
       labels: options.labels,
       metadata: options.metadata,
       initialTitle: options.initialTitle,

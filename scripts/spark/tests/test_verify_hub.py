@@ -1685,6 +1685,26 @@ class Helpers(unittest.TestCase):
                 v.paseo_hub("demo", self.root, False)
                 self.assertEqual(launch.call_args.kwargs["model"], "saved/model")
 
+    def test_paseo_opens_the_card_transcript_and_keeps_side_chats_separate(self):
+        v = self.v
+        v.HUB_SESSIONS = self.root / "hubs"
+        v.HUB_SIDE_SESSIONS = self.root / "sides"
+        self.files(v.HUB_SESSIONS, {
+            "demo/first.jsonl": '{"type":"model_change","model":"main/model"}\n',
+            "demo/second.jsonl": '{"type":"model_change","model":"old/model"}\n',
+            "demo/first/child.jsonl": '{"type":"model_change","model":"child/model"}\n',
+        })
+        main = v.HUB_SESSIONS / "demo/first.jsonl"
+        os.utime(main, (100, 100))
+        os.utime(main.with_name("second.jsonl"), (50, 50))
+        with mock.patch.object(v, "paseo_start") as launch, mock.patch.object(v, "game_name", return_value="Demo"):
+            v.paseo_hub("demo", self.root, False)
+            self.assertEqual(launch.call_args.kwargs["fresh_args"], ["--session", str(main)])
+            self.assertEqual(launch.call_args.kwargs["model"], "main/model")
+            v.paseo_hub("demo", self.root, True)
+            self.assertEqual(launch.call_args.kwargs["fresh_args"], [])
+            self.assertEqual(launch.call_args.kwargs["model"], "main/model")
+
     def test_brief_targets_are_existing_repo_files_and_qualified_symbols(self):
         self.files(self.root, {"src/Shared/Rope.luau": "", "tools/check.ts": "", "tests/test_rope.py": "", "a.json": ""})
         text = ("Fix `src/Shared/Rope.luau:12-40` and tools/check.ts, see ./tests/test_rope.py and src/Shared/Rope.luau "

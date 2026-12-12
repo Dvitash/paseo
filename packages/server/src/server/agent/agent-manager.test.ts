@@ -36,6 +36,8 @@ import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
+import { OmpAgentClient } from "./providers/omp/agent.js";
+import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
@@ -15798,6 +15800,54 @@ test("concurrent native restores run once before resuming the same agent", async
     if (agentId) await manager.closeAgent(agentId);
     await storage.flush();
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("opens a continued OMP conversation with its previous turns before the first prompt", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "omp-continued-"));
+  const sessionFile = join(cwd, "session.jsonl");
+  const runtime = new FakeOmp();
+  const manager = new AgentManager({
+    clients: { omp: new OmpAgentClient({ runtime, logger }) },
+    timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    logger,
+  });
+  const ids: string[] = [];
+  try {
+    const entries = [
+      { type: "session", id: "root", cwd },
+      {
+        type: "message",
+        id: "question",
+        parentId: "root",
+        message: { role: "user", content: "What changed?" },
+      },
+      {
+        type: "message",
+        id: "reply",
+        parentId: "question",
+        message: { role: "assistant", content: [{ type: "text", text: "Fixed globally." }] },
+      },
+    ];
+    writeFileSync(sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    for (const messageCount of [2, 0]) {
+      runtime.queueSessionSetup((session) => {
+        session.state = { ...session.state, sessionFile, messageCount };
+      });
+      const agent = await manager.createAgent(
+        { provider: "omp", cwd, model: "openai-codex/gpt-5.4" },
+        undefined,
+        {},
+      );
+      ids.push(agent.id);
+      const texts = (await manager.getTimelineRows(agent.id)).flatMap(({ item }) =>
+        item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
+      );
+      expect(texts).toEqual(messageCount ? ["What changed?", "Fixed globally."] : []);
+    }
+  } finally {
+    for (const id of ids) await manager.closeAgent(id);
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 
