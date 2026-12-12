@@ -55,6 +55,9 @@ actions!(
         OpenProjects,
         NextEntry,
         PreviousEntry,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
         Quit
     ]
 );
@@ -77,6 +80,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-p", OpenProjects, None),
         KeyBinding::new("alt-up", PreviousEntry, None),
         KeyBinding::new("alt-down", NextEntry, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-add", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-subtract", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ResetZoom, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }
@@ -109,6 +118,12 @@ struct Tab {
     page: Page,
 }
 
+struct Hub {
+    repo: String,
+    agent: Option<String>,
+    error: Option<String>,
+}
+
 pub struct Workspace {
     sender: Sender,
     focus: FocusHandle,
@@ -123,6 +138,8 @@ pub struct Workspace {
     plugins: Entity<Plugins>,
     pub(crate) viewer: Option<Entity<crate::preview::Viewer>>,
     board_visible: bool,
+    hub: Option<Hub>,
+    board_chat: Option<String>,
     watching: Vec<String>,
     stats: Value,
     strip_usage: Value,
@@ -178,6 +195,16 @@ impl Workspace {
             },
         )
         .detach();
+        cx.subscribe_in(&plugins, window, |this, _, action, window, cx| {
+            if !this.board_visible {
+                return;
+            }
+            match action {
+                PluginAction::OpenAgent(id) => this.show_board_chat(id, window, cx),
+                PluginAction::NewChat(cwd) => this.new_board_chat(cwd, window, cx),
+            }
+        })
+        .detach();
         let search = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             InputEvent::Change => {
@@ -232,6 +259,8 @@ impl Workspace {
             error: None,
             confirm_archive: None,
             board_visible: false,
+            hub: None,
+            board_chat: None,
             watching: Vec::new(),
             stats: Value::Null,
             strip_usage: Value::Null,
@@ -309,7 +338,7 @@ impl Workspace {
                 }
             }
             "subagent.detail" => {
-                if self.nav.active() == Some(id)
+                if self.active_chat_id() == Some(id)
                     && let Some(tracks::Panel::Detail(child, text)) = &mut self.track_panel
                     && child.as_str() == string(&event, "subagentId")
                 {
@@ -330,7 +359,13 @@ impl Workspace {
                 let Some(agent) = self.agents.get(id).cloned() else {
                     return;
                 };
-                self.create(string(&agent, "cwd").into(), false, false, window, cx);
+                if self.board_chat.as_deref() == Some(id) || self.docked_agent() == Some(id) {
+                    self.new_board_chat(string(&agent, "cwd"), window, cx);
+                } else if self.nav.active() == Some(id) {
+                    self.create(string(&agent, "cwd").into(), false, false, window, cx);
+                } else {
+                    return;
+                }
                 if let Some(view) = self.active_conversation() {
                     view.composer.update(cx, |v, cx| {
                         v.event(&agent, window, cx);
@@ -347,7 +382,15 @@ impl Workspace {
                 return;
             }
             "layout" if self.tabs.is_empty() => self.restore(&event, window, cx),
-            "archived" => self.close(id, window, cx),
+            "archived" => {
+                if let Some(hub) = &mut self.hub
+                    && hub.agent.as_deref() == Some(id)
+                {
+                    hub.agent = None;
+                    hub.error = Some("Orchestrator archived.".into());
+                }
+                self.close(id, window, cx);
+            }
             "models" => {
                 for tab in self.tabs.values() {
                     if let Page::Conversation(view) = &tab.page {
@@ -386,7 +429,11 @@ impl Workspace {
                 } else {
                     view.composer
                         .update(cx, |v, cx| v.event(&event, window, cx));
-                    self.open(agent, true, window, cx);
+                    if self.docked_agent() == Some(id) && self.board_chat.is_none() {
+                        self.show_board_chat(agent, window, cx);
+                    } else if self.nav.active() == Some(id) {
+                        self.open(agent, true, window, cx);
+                    }
                 }
             }
             "error" | "history" | "rows" | "permissions" | "plugin.look" | "attachment.file"
@@ -414,7 +461,14 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                self.error = Some(string(&event, "message").to_owned());
+                if event["command"] == "open" && self.docked_agent() == Some(id) {
+                    let hub = self.hub.as_mut().unwrap();
+                    hub.agent = None;
+                    hub.error = Some(string(&event, "message").to_owned());
+                    self.sync_visible();
+                } else {
+                    self.error = Some(string(&event, "message").to_owned());
+                }
             }
             "adhoc" => {
                 self.adhoc_spawning = event["spawning"] == true;
@@ -519,7 +573,7 @@ impl Workspace {
         }
     }
 
-    fn open(&mut self, id: &str, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn ensure_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs.contains_key(id) {
             let tab = if id == BOARD {
                 Tab {
@@ -536,6 +590,10 @@ impl Workspace {
             };
             self.tabs.insert(id.into(), tab);
         }
+    }
+
+    fn open(&mut self, id: &str, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_tab(id, window, cx);
         if split {
             self.nav.split(id);
         } else {
@@ -546,6 +604,7 @@ impl Workspace {
 
     fn restore(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = &event["display"];
+        set_zoom(prefs["zoom"].as_i64().unwrap_or(100), cx);
         self.show_badges = prefs["badges"] != false;
         self.prefer_projects = prefs["projects"] != false;
         self.show_status = prefs["status"] != false;
@@ -596,8 +655,23 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
+    fn change_zoom(&self, percent: i64, cx: &mut Context<Self>) {
+        let previous = zoom();
+        set_zoom(percent, cx);
+        if previous != zoom() {
+            self.remember();
+        }
+    }
+
     fn remember(&self) {
-        self.sender.send(json!({"type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active(), "display":{"projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,"hidden":self.sidebar_hidden,"explorer":self.explorer_open}}));
+        self.sender.send(json!({
+            "type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active(),
+            "watching":self.watching, "boardChat":self.board_chat,
+            "display":{
+                "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
+                "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom()
+            }
+        }));
     }
 
     // Keep the rendered history for instant switches, but don't send hidden chats' tokens
@@ -619,19 +693,17 @@ impl Workspace {
         for id in &next {
             if !self.watching.contains(id) {
                 self.sender.send(json!({"type":"open","id":id}));
+                if self.docked_agent() == Some(id) || self.board_chat.as_ref() == Some(id) {
+                    self.mark_read(id);
+                }
             }
         }
         self.watching = next;
         self.remember();
-        let board = self.nav.visible.iter().any(|id| id == BOARD);
-        if board != self.board_visible {
-            self.board_visible = board;
-            self.sender
-                .send(json!({"type":"plugin.visible", "visible":board}));
-        }
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_board_chat();
         self.track_panel = None;
         self.clear_panel(window, cx);
         self.confirm_archive = None;
@@ -643,13 +715,7 @@ impl Workspace {
             if !tab.cwd.is_empty() {
                 self.cwd.clone_from(&tab.cwd);
             }
-            if self
-                .agents
-                .get(id)
-                .is_some_and(|a| a["attention"] == true && a["status"] != "waiting")
-            {
-                self.sender.send(json!({"type":"read","id":id}));
-            }
+            self.mark_read(id);
             match &tab.page {
                 Page::Conversation(view) if view.chat.is_none() => {
                     view.composer.update(cx, |v, cx| v.focus(window, cx))
@@ -741,13 +807,21 @@ impl Workspace {
     }
 
     fn close(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.remove(id) {
-            if let Page::Terminal(_) = tab.page {
-                self.pty_tabs.retain(|_, tab| tab != id);
-                self.sender.send(json!({"type":"terminal.close","id":id}));
-            }
+        if self.board_chat.as_deref() == Some(id) {
+            self.close_board_chat(window, cx);
+        }
+        if self.hub.as_ref().and_then(|hub| hub.agent.as_deref()) != Some(id)
+            && let Some(tab) = self.tabs.remove(id)
+            && let Page::Terminal(_) = tab.page
+        {
+            self.pty_tabs.retain(|_, tab| tab != id);
+            self.sender.send(json!({"type":"terminal.close","id":id}));
+        }
+        if self.nav.tabs.iter().any(|key| key == id) {
             self.nav.close(id);
             self.focus_active(window, cx);
+        } else if self.watching.iter().any(|key| key == id) {
+            self.sync_visible();
         }
     }
 

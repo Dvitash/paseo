@@ -14,7 +14,7 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::style::{ACCENT, BG, BORDER, BUBBLE, FG, HOVER, PANEL, SELECTED, SOFT, icon};
+use crate::style::{ACCENT, BG, BORDER, BUBBLE, FG, HOVER, PANEL, SELECTED, SOFT, icon, px};
 use crate::{video::Video, workspace::Workspace};
 
 const TEXT_LIMIT: usize = 128 * 1024;

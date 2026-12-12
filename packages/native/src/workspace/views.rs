@@ -338,39 +338,14 @@ impl Workspace {
             );
         match &tab.page {
             Page::Terminal(term) => body.child(term.clone()),
-            Page::Projects => body.child(self.plugins.clone()),
+            Page::Projects => body.child(self.board_view(cx)),
+            Page::Conversation(_) if self.board_chat.as_ref() == Some(id) => body,
             Page::Conversation(view)
                 if self.new_workspace.as_ref() == Some(id) && self.nav.visible.len() == 1 =>
             {
                 body.child(self.new_workspace_form(view, cx))
             }
-            Page::Conversation(view) => {
-                let timeline = div().w_full().flex_1().min_h_0();
-                let body = if let Some(chat) = &view.chat {
-                    body.child(timeline.child(chat.clone()))
-                        .children(self.queue_track(id, &view.tracks.queue, cx))
-                        .children(self.composer_tracks(id, &view.tracks, cx))
-                } else {
-                    body.child(timeline).child(
-                        h_flex()
-                            .w_full()
-                            .px(px(16.))
-                            .pb(px(10.))
-                            .justify_center()
-                            .child(
-                                h_flex().w_full().max_w(px(820.)).child(
-                                    pill("import-session", "import", "Import session")
-                                        .text_size(px(12.))
-                                        .bg(rgb(PANEL))
-                                        .on_click(cx.listener(|s, _, w, c| {
-                                            s.sidebar_action("import", w, c)
-                                        })),
-                                ),
-                            ),
-                    )
-                };
-                body.child(div().w_full().flex_none().child(view.composer.clone()))
-            }
+            Page::Conversation(view) => body.child(self.chat_body(id, view, cx)),
         }
     }
 
@@ -529,6 +504,14 @@ impl Render for Workspace {
             .text_color(rgb(FG))
             .text_size(px(14.))
             .line_height(px(20.))
+            .capture_action(cx.listener(|s, _: &gpui_component::input::Escape, w, c| {
+                s.escape_board_chat(w, c);
+            }))
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
+                if event.keystroke.key == "escape" {
+                    s.escape_board_chat(w, c);
+                }
+            }))
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.key == "escape"
                     && (s.sidebar_panel.is_some()
@@ -543,10 +526,16 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|s, _: &NewWorkspace, w, c| s.sidebar_action("new-workspace", w, c)),
             )
+            .on_action(cx.listener(|s, _: &ZoomIn, _, c| s.change_zoom(zoom() + 10, c)))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, c| s.change_zoom(zoom() - 10, c)))
+            .on_action(cx.listener(|s, _: &ResetZoom, _, c| s.change_zoom(100, c)))
             .on_action(cx.listener(|s, _: &Settings, w, c| s.sidebar_action("settings", w, c)))
             .on_action(cx.listener(|s, _: &History, w, c| s.sidebar_action("history", w, c)))
             .on_action(cx.listener(|s, _: &ToggleExplorer, _, c| s.toggle_explorer(c)))
             .on_action(cx.listener(|s, _: &FocusComposer, w, c| {
+                if s.viewer.is_some() {
+                    return;
+                }
                 s.dismiss(w, c);
                 if let Some(view) = s.active_conversation() {
                     view.composer.update(c, |v, c| v.focus(w, c));
@@ -559,7 +548,9 @@ impl Render for Workspace {
                 cx.listener(|s, _: &NewTerminal, w, c| s.create(s.cwd.clone(), true, false, w, c)),
             )
             .on_action(cx.listener(|s, _: &CloseTab, w, c| {
-                if let Some(id) = s.nav.active().map(str::to_owned) {
+                if s.board_chat.is_some() {
+                    s.close_board_chat(w, c)
+                } else if let Some(id) = s.nav.active().map(str::to_owned) {
                     s.close(&id, w, c)
                 }
             }))

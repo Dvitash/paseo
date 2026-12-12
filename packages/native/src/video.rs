@@ -13,7 +13,7 @@ use gpui_component::{h_flex, tooltip::Tooltip, v_flex};
 use image::{Frame, RgbaImage};
 use libloading::Library;
 
-use crate::style::{ACCENT, BUBBLE, FG, PANEL, SELECTED, SOFT, icon};
+use crate::style::{ACCENT, BUBBLE, FG, PANEL, SELECTED, SOFT, icon, px};
 
 pub const CONTROLS_HEIGHT: f32 = 54.;
 

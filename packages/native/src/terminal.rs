@@ -4,12 +4,12 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Font, FontFeatures, Hsla,
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollWheelEvent, TextRun, UnderlineStyle, Window, canvas, div, fill, font, point,
-    prelude::*, px, rgb, size,
+    prelude::*, rgb, size,
 };
 use serde_json::{Value, json};
 use vt100::{Color, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen};
 
-use crate::style::{self, ACCENT, BG, FG};
+use crate::style::{self, ACCENT, BG, FG, px};
 const CELL: f32 = 8.5;
 const LINE: f32 = 19.;
 const HISTORY: usize = 8000;

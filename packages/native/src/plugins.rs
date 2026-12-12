@@ -12,7 +12,7 @@ use std::{collections::HashMap, sync::Arc};
 
 const BOARD: &str = "verify-board";
 const STATS: &str = "machine-stats";
-use crate::style::{self, ACCENT as GREEN, SOFT as MUTED};
+use crate::style::{self, ACCENT as GREEN, SOFT as MUTED, px};
 const BLUE: u32 = 0x8ab4e8;
 const RED: u32 = 0xff9299;
 const AMBER: u32 = 0xf2c178;
@@ -506,7 +506,7 @@ impl Plugins {
         view
     }
 
-    fn worker(&self, worker: &Value, hub: bool, cx: &Context<Self>) -> Div {
+    fn worker(&self, worker: &Value, cx: &Context<Self>) -> Div {
         let name = text(&worker["title"]).to_owned();
         let mut head = row()
             .child(Icon::new(IconName::Bot))
@@ -520,17 +520,12 @@ impl Plugins {
         if let Some(agent) = worker["agent"].as_str() {
             let agent = agent.to_owned();
             head = head.child(
-                button(cx, "Open agent", move |_, _, cx| {
+                button(cx, "Chat", move |_, _, cx| {
                     cx.emit(PluginAction::OpenAgent(agent.clone()))
                 })
                 .text_color(rgb(BLUE)),
             );
-        } else if hub {
-            head = head.child(button(cx, "Start orchestrator", |s, _, _| {
-                s.act(json!({"op":"hub-start"}))
-            }));
-        }
-        if let Some(pane) = worker["pane"].as_str() {
+        } else if let Some(pane) = worker["pane"].as_str() {
             let pane = pane.to_owned();
             head = head.child(button(cx, "Message", move |s, w, cx| {
                 s.prompt(
@@ -541,17 +536,6 @@ impl Plugins {
                     cx,
                 )
             }));
-            if hub {
-                head = head.child(button(cx, "Restart", |s, w, cx| {
-                    s.prompt(
-                        "Restart this orchestrator?".into(),
-                        json!({"op":"hub-restart"}),
-                        None,
-                        w,
-                        cx,
-                    )
-                }));
-            }
         }
         if let Some(id) = worker["id"].as_str() {
             let id = id.to_owned();
@@ -612,14 +596,6 @@ impl Plugins {
             head = head.child(button(cx, "New chat", move |_, _, cx| {
                 cx.emit(PluginAction::NewChat(cwd.clone()))
             }));
-        }
-        let mut workers = card().child(self.worker(&b["hub"], true, cx));
-        for (i, worker) in list(&b["sides"])
-            .iter()
-            .chain(list(&b["spawns"]))
-            .enumerate()
-        {
-            workers = workers.child(self.worker(worker, false, cx).id(("worker", i)));
         }
         let overview = div()
             .flex()
@@ -698,9 +674,22 @@ impl Plugins {
                 },
             ));
         }
+        let has_hub = !text(&b["hub"]["pane"]).is_empty();
+        if has_hub {
+            shortcuts = shortcuts.child(button(cx, "Restart orchestrator", |s, w, cx| {
+                s.prompt(
+                    "Restart this orchestrator?".into(),
+                    json!({"op":"hub-restart"}),
+                    None,
+                    w,
+                    cx,
+                )
+            }));
+        }
         if !list(&b["actions"]).is_empty()
             || !list(&b["copies"]).is_empty()
             || !unreleased.is_null()
+            || has_hub
         {
             view = view.child(shortcuts);
         }
@@ -869,7 +858,7 @@ impl Plugins {
         if let Some(agent) = sl["agent"].as_str() {
             let agent = agent.to_owned();
             buttons = buttons.child(
-                button(cx, "Open agent", move |_, _, cx| {
+                button(cx, "Chat", move |_, _, cx| {
                     cx.emit(PluginAction::OpenAgent(agent.clone()))
                 })
                 .text_color(rgb(BLUE)),
@@ -894,7 +883,8 @@ impl Plugins {
                 }
             }));
         }
-        if !yes(&sl["ready"])
+        if !sl["agent"].is_string()
+            && !yes(&sl["ready"])
             && !yes(&sl["merged"])
             && let Some(pane) = sl["pane"].as_str()
         {

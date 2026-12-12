@@ -5,7 +5,7 @@ use crate::style::{
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
     InteractiveText, ListAlignment, ListOffset, ListState, SharedString, Stateful,
-    StrikethroughStyle, StyledText, Task, Window, div, list, prelude::*, px, relative, rgb,
+    StrikethroughStyle, StyledText, Task, Window, div, list, prelude::*, relative, rgb,
 };
 use gpui_component::{clipboard::Clipboard, scroll::Scrollbar, tooltip::Tooltip};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -28,7 +28,7 @@ mod tools;
 const BLUE: u32 = ACCENT;
 const GREEN: u32 = ACCENT;
 const AMBER: u32 = 0xeabe7f;
-use crate::style::mono;
+use crate::style::{mono, px, zoom};
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or_default()
@@ -395,6 +395,7 @@ pub struct Chat {
     id: String,
     sender: Sender,
     timeline: Timeline,
+    measured_zoom: i64,
     loaded: bool,
     has_more: bool,
     fetching: bool,
@@ -415,6 +416,7 @@ impl Chat {
             id,
             sender,
             timeline: Timeline::new(),
+            measured_zoom: zoom(),
             loaded: false,
             has_more: false,
             fetching: false,
@@ -1216,6 +1218,14 @@ impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.timeline.list;
         let following = self.timeline.at_end();
+        // A full-width chat can change type size without changing list width.
+        if self.measured_zoom != zoom() {
+            let mut anchor = state.logical_scroll_top();
+            anchor.offset_in_item *= zoom() as f32 / self.measured_zoom as f32;
+            state.reset(state.item_count());
+            state.scroll_to(anchor);
+            self.measured_zoom = zoom();
+        }
         let outline = self.outline(cx);
         // Top alignment keeps short chats at the top. While following, lay
         // out backwards from the end on every frame, including viewport-only

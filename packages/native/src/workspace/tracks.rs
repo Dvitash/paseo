@@ -94,7 +94,7 @@ impl Workspace {
             return None;
         }
         let panel = self.track_panel.as_ref().filter(|panel| {
-            self.nav.active() == Some(id)
+            self.active_chat_id() == Some(id)
                 && match panel {
                     Panel::Background => count > 0,
                     _ => total > 0,
@@ -307,7 +307,11 @@ impl Workspace {
             .child(icon("chevron-right", 13.))
             .on_click(cx.listener(move |s, _, w, c| {
                 if native {
-                    s.open(&id, false, w, c);
+                    if s.board_chat.is_some() || s.docked_agent() == Some(&parent) {
+                        s.show_board_chat(&id, w, c);
+                    } else {
+                        s.open(&id, false, w, c);
+                    }
                 } else {
                     s.track_panel = Some(Panel::Detail(id.clone(), None));
                     s.sender

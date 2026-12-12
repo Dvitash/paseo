@@ -1,6 +1,6 @@
 use crate::{
     bridge::Sender,
-    style::{ACCENT, BG, DIM, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon},
+    style::{ACCENT, BG, DIM, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon, px},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};

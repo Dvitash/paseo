@@ -118,6 +118,7 @@ const projects = new Map();
 let cwd;
 let directoryTimer;
 let directorySource;
+let agentsReady = false;
 let trackFeed;
 
 function publishDirectory() {
@@ -143,7 +144,7 @@ function publishDirectory() {
   }
   const list = [...agents.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   for (const agent of list) {
-    if (!byPath.has(agent.cwd))
+    if (!agent.verify && !byPath.has(agent.cwd))
       byPath.set(agent.cwd, {
         cwd: agent.cwd,
         name: basename(agent.cwd) || agent.cwd,
@@ -228,6 +229,9 @@ async function watchDirectory(signal, kind) {
   const isAgents = kind === "agent_update";
   const query = {
     ...(isAgents ? { scope: "active" } : {}),
+    // Verify's hubs and slices live in background workspaces, not in the
+    // Workspaces sidebar. Their agent snapshots still drive open chats.
+    ...(isAgents && core.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
     sort: [{ key: isAgents ? "updated_at" : "activity_at", direction: "desc" }],
     page: { limit: 200 },
   };
@@ -264,6 +268,7 @@ async function watchDirectory(signal, kind) {
         setAgent(agent);
         track(agent.id, agents.get(agent.id), true);
       }
+      agentsReady = true;
       restoreLayout();
     } else {
       workspaces.clear();
@@ -274,6 +279,7 @@ async function watchDirectory(signal, kind) {
   } finally {
     if (!signal.aborted) {
       for (const delta of queued) update(delta);
+      if (isAgents && agentsReady) trackFeed?.hydrate();
       scheduleDirectory();
     }
     queued = null;
@@ -415,6 +421,22 @@ async function watchTracks(signal) {
     });
   }
 
+  // Host support doesn't imply an inventory for every agent. Wait for this
+  // connection's directory, and only list work the agent actually advertises.
+  function hydrate(id, state) {
+    if (!features.agentBackgroundWork || !agentsReady || state.hasBackground) return;
+    if (!agents.get(id)?.backgroundWork?.count) return background(id, []);
+    const current = () => !signal.aborted && parents.get(id) === state && !state.hasBackground;
+    core
+      .listAgentBackgroundWork(id)
+      .then((items) => {
+        if (current()) background(id, items);
+      })
+      .catch((cause) => {
+        if (current()) error(cause, { id, type: "background" });
+      });
+  }
+
   function open(id) {
     const state = { children: new Map(), pending: new Set(), hasBackground: false };
     parents.set(id, state);
@@ -438,16 +460,7 @@ async function watchTracks(signal) {
           error(cause, { id, type: "subagents" });
         });
     }
-    if (features.agentBackgroundWork) {
-      core
-        .listAgentBackgroundWork(id)
-        .then((items) => {
-          if (current() && !state.hasBackground) background(id, items);
-        })
-        .catch((cause) => {
-          if (current() && !state.hasBackground) error(cause, { id, type: "background" });
-        });
-    }
+    hydrate(id, state);
   }
 
   subscription?.subscribe({
@@ -501,12 +514,20 @@ async function watchTracks(signal) {
     },
     { once: true },
   );
-  trackFeed = { open, close, queue: (id) => parents.get(id)?.queue };
+  trackFeed = {
+    open,
+    close,
+    hydrate() {
+      for (const [id, state] of parents) hydrate(id, state);
+    },
+    queue: (id) => parents.get(id)?.queue,
+  };
   for (const id of chats.keys()) open(id);
 }
 
 function refreshDirectory() {
   directorySource?.abort();
+  agentsReady = false;
   trackFeed = null;
   directorySource = new AbortController();
   const { signal } = directorySource;
@@ -610,7 +631,13 @@ async function handle(command) {
   }
   if (type === "layout") {
     layout = command;
-    if (voiceId && !command.visible.includes(voiceId)) voice.close();
+    if (
+      voiceId &&
+      command.boardChat !== voiceId &&
+      !command.watching?.includes(voiceId) &&
+      !command.visible.includes(voiceId)
+    )
+      voice.close();
     return saveLayout();
   }
   if (type.startsWith("voice.")) {

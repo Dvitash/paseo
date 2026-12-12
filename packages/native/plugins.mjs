@@ -251,6 +251,8 @@ export function install(_client, emit, core) {
     usageRequest,
     discoveryTimer;
   const feeds = new Map();
+  const hubRequests = new Map();
+  let hub = { repo: null, agent: null };
   const allowed = (id) => catalog.some((p) => p.id === id && p.allowed && p.status === "running");
   let agents = [];
   let lastStrip;
@@ -273,6 +275,74 @@ export function install(_client, emit, core) {
         if (!retry.retry(attempt, error)) throw error;
         await sleep(retry.retryDelay(attempt), undefined, { signal });
       }
+    }
+  }
+
+  function dock(agent, error) {
+    if (hub.agent === agent && hub.error === error) return;
+    hub.agent = agent;
+    hub.error = error;
+    emit({ type: "plugin.hub", repo: hub.repo, agent, error });
+  }
+
+  // `hub-start` is verify hub --dock: locked, and returns the existing agent
+  // if one is running. Unlike restart, it is safe to retry across plugin reloads.
+  async function startHub(op = "hub-start") {
+    const { repo } = hub;
+    if (!visible || !repo || !allowed(BOARD) || hub.missing) return;
+    if (hubRequests.has(repo)) throw new Error("Orchestrator is already starting");
+    const request = { target: hub, op };
+    const { signal } = connection;
+    hubRequests.set(repo, request);
+    const current = () =>
+      !signal.aborted && allowed(BOARD) && hub === request.target && !hub.missing;
+    dock(null);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const result = await core.invokePluginRpc(BOARD, "board.act", { repo, action: { op } });
+          if (!isAgent(result.pane)) throw new Error("No Paseo orchestrator returned by verify");
+          if (current() && !hub.agent) dock(result.pane);
+          return;
+        } catch (error) {
+          if (op !== "hub-start" || !retry.retry(attempt, error)) throw error;
+          await sleep(retry.retryDelay(attempt), undefined, { signal });
+          if (!current() || hub.agent) return;
+          if (!visible) {
+            hub.pane = undefined; // Retry on the next visible snapshot, not while hidden.
+            return;
+          }
+        }
+      }
+    } catch (error) {
+      if (current() && !hub.agent) dock(null, errorText(error));
+      if (op === "hub-restart") throw error;
+    } finally {
+      if (hubRequests.get(repo) === request) hubRequests.delete(repo);
+    }
+  }
+
+  function observeHub(board) {
+    hub.missing = !!board.missing;
+    if (hub.missing) {
+      hub.pane = undefined;
+      return dock(null, "Project not found");
+    }
+    const request = hubRequests.get(hub.repo);
+    if (request) request.target = hub; // Navigated away and back during the same request.
+    const { pane, agent: live } = board.hub;
+    const previous = hub.pane;
+    hub.pane = pane ?? null;
+    if (request?.op === "hub-restart") return;
+    // The cached watch snapshot may predate the RPC. Once the feed has
+    // acknowledged the docked ID, a transition to no pane means it stopped.
+    if (live) {
+      if (live !== previous || (!hub.agent && !request)) dock(live);
+    } else if (pane) {
+      dock(null, "Orchestrator is in a terminal. Restart it to use Paseo.");
+    } else if (!request && previous !== null) {
+      // A different ID means the restart response is ahead of this snapshot.
+      if (!previous || !hub.agent || previous === hub.agent) void startHub();
     }
   }
 
@@ -349,9 +419,16 @@ export function install(_client, emit, core) {
         lastStrip = key;
         emit(strip);
       }
-      if (visible && page === "board") return boardEvent(event, repo);
+      if (visible && page === "board") {
+        const board = boardEvent(event, repo);
+        if (repo) observeHub(board);
+        return board;
+      }
     });
-    if (!allowed(BOARD)) lastStrip = undefined;
+    if (!allowed(BOARD)) {
+      lastStrip = undefined;
+      hub.pane = undefined;
+    }
     watch(BOARD, "desktop.watch", {}, allowed(BOARD), preferences.apply);
     watch(STATS, "stats.watch", { detail }, allowed(STATS), (event) => statsEvent(event, detail));
     if (allowed(STATS) && !usageRequest) void usage();
@@ -399,6 +476,7 @@ export function install(_client, emit, core) {
     clearTimeout(discoveryTimer);
     connection?.abort();
     connection = null;
+    hubRequests.clear();
     catalog = [];
     publish();
   }
@@ -421,7 +499,18 @@ export function install(_client, emit, core) {
     }
     if (c.type === "plugin.page") {
       page = c.page;
-      focus = c.repo ?? null;
+      focus = page === "board" ? (c.repo ?? null) : null;
+      if (focus !== hub.repo) {
+        hub = { repo: focus };
+        dock(null);
+      }
+      sync();
+      return;
+    }
+    if (c.type === "plugin.retryHub") {
+      if (!visible || c.repo !== hub.repo || hubRequests.has(c.repo)) return;
+      if (!hub.missing) return startHub();
+      stopFeed("board.watch");
       sync();
       return;
     }
@@ -494,13 +583,20 @@ export function install(_client, emit, core) {
       ) {
         output = await query(id, method, input, signal);
       } else if (["board.act", "stats.refresh", "notes.write"].includes(method)) {
-        output = await core.invokePluginRpc(id, method, input);
-        if (method === "board.act") {
-          const op = input.action.op;
-          output = {
-            agent: ["spawn", "hub-start", "hub-restart"].includes(op) ? agent(output.pane) : null,
-            message: ["unreleased", "peek"].includes(op) ? "" : oneLine(output.message, 300),
-          };
+        const op = method === "board.act" && input.action.op;
+        if (op === "hub-start" || op === "hub-restart") {
+          if (!visible || input.repo !== hub.repo || hub.missing)
+            throw new Error("Open this project to start its orchestrator");
+          await startHub(op);
+          output = { message: "" };
+        } else {
+          output = await core.invokePluginRpc(id, method, input);
+          if (op) {
+            output = {
+              agent: op === "spawn" ? agent(output.pane) : null,
+              message: ["unreleased", "peek"].includes(op) ? "" : oneLine(output.message, 300),
+            };
+          }
         }
       } else throw new Error("Unknown native RPC");
       if (!signal.aborted && allowed(id)) emit({ ...result, output });

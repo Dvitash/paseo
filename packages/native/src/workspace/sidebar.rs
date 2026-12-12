@@ -149,12 +149,19 @@ impl Workspace {
             for mut agent in entries {
                 let id = string(&agent, "id").to_owned();
                 let cwd = string(&agent, "cwd");
-                if !self.project_keys.contains_key(cwd) {
+                // Board chats need agent metadata without a second entry in the workspace list.
+                let on_board = agent["verify"] == true;
+                if !on_board && !self.project_keys.contains_key(cwd) {
                     self.project_keys.insert(cwd.into(), cwd.into());
                     self.folders.push((cwd.into(), folder(cwd).into()));
                 }
                 if let Some(tab) = self.tabs.get_mut(&id) {
-                    tab.cwd = cwd.into();
+                    if tab.cwd != cwd {
+                        cwd.clone_into(&mut tab.cwd);
+                        if let Page::Conversation(view) = &tab.page {
+                            view.composer.update(cx, |v, cx| v.set_cwd(cwd, cx));
+                        }
+                    }
                     if self.nav.active() == Some(&id) {
                         self.cwd.clone_from(&tab.cwd);
                     }
@@ -169,13 +176,15 @@ impl Workspace {
                     view.composer
                         .update(cx, |v, cx| v.event(&agent, window, cx));
                 }
-                if let Some(parent) = agent["parentId"].as_str() {
-                    self.children
-                        .entry(parent.into())
-                        .or_default()
-                        .push(self.order.len());
+                if !on_board {
+                    if let Some(parent) = agent["parentId"].as_str() {
+                        self.children
+                            .entry(parent.into())
+                            .or_default()
+                            .push(self.order.len());
+                    }
+                    self.order.push(id.clone());
                 }
-                self.order.push(id.clone());
                 agents.insert(id, agent);
             }
         }

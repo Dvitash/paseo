@@ -17,7 +17,7 @@ fn menu_row(action: &'static str, glyph: &'static str, title: &'static str) -> S
 
 impl Workspace {
     pub(super) fn active_conversation(&self) -> Option<&Conversation> {
-        match &self.tabs.get(self.nav.active()?)?.page {
+        match &self.tabs.get(self.active_chat_id()?)?.page {
             Page::Conversation(view) => Some(view),
             _ => None,
         }
@@ -34,7 +34,11 @@ impl Workspace {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.track_panel = None;
+        let covered = matches!(self.sidebar_panel, Some("history" | "schedules"));
         self.clear_panel(window, cx);
+        if covered {
+            self.sync_visible();
+        }
         self.confirm_archive = None;
         self.path_for_terminal = None;
         self.focus.focus(window);
@@ -130,6 +134,10 @@ impl Workspace {
             _ => {}
         }
         self.sidebar_panel = Some(action);
+        if matches!(action, "schedules" | "history") {
+            self.clear_board_chat();
+            self.sync_visible();
+        }
         if matches!(action, "search" | "history") {
             self.filter(cx);
         }
@@ -197,6 +205,8 @@ impl Workspace {
                     "Ctrl+K    Search",
                     "Ctrl+L    Focus composer",
                     "Ctrl+Enter    Queue message",
+                    "Ctrl++ / Ctrl+−    Zoom in / out",
+                    "Ctrl+0    Reset zoom",
                     "Ctrl+Shift+A    New chat",
                     "Ctrl+Shift+T    Terminal",
                     "Ctrl+\\    Toggle split",

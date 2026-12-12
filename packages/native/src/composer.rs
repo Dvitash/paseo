@@ -8,7 +8,7 @@ use gpui::{
     EntityInputHandler, ExternalPaths, Focusable, ImageFormat, KeyDownEvent, MouseButton,
     PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, Stateful, TextRun,
     Transformation, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
-    ease_out_quint, point, prelude::*, px, radians, rgb, uniform_list,
+    ease_out_quint, point, prelude::*, radians, rgb, uniform_list,
 };
 use gpui_component::{
     input::{self, Input, InputEvent, InputState},
@@ -24,7 +24,7 @@ use crate::bridge::Sender;
 use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
     ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SOFT, icon,
-    provider_icon,
+    provider_icon, px,
 };
 
 const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /skills";
@@ -412,8 +412,12 @@ impl Composer {
         target.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    pub(crate) fn picker_open(&self) -> bool {
+        self.picker.is_some()
+    }
+
     pub fn set_cwd(&mut self, cwd: &str, cx: &mut Context<Self>) {
-        if !self.draft || self.cwd == cwd {
+        if self.cwd == cwd {
             return;
         }
         cwd.clone_into(&mut self.cwd);
@@ -1038,13 +1042,13 @@ impl Composer {
             Menu::Model | Menu::Resume => 560_f32,
             Menu::Effort | Menu::Mode => 260.,
         }
-        .min(f32::from(window.viewport_size().width) - 16.);
+        .min(window.viewport_size().width / px(1.) - 16.);
         let height = if models {
             342.
         } else {
             ROW_HEIGHT * n.clamp(1, 8) as f32
         }
-        .min((f32::from(window.viewport_size().height) - 140.).max(ROW_HEIGHT));
+        .min((window.viewport_size().height / px(1.) - 140.).max(ROW_HEIGHT));
         let message = if picker.loading {
             "Loading sessions…"
         } else if picker.menu == Menu::Resume && picker.choices.is_empty() {
@@ -1933,7 +1937,7 @@ impl Render for Composer {
             .pb(px(16.))
             .child(body.child(editing).child(bar))
             .on_children_prepainted(move |children, window, _| {
-                let width = f32::from(children[0].size.width);
+                let width = children[0].size.width / px(1.);
                 if width != previous_width {
                     let composer = composer.clone();
                     window.on_next_frame(move |_, cx| {

@@ -407,7 +407,8 @@ impl Plugins {
         } else if compact {
             1
         } else {
-            ((width + 12) / 248).clamp(1, 4) as u16
+            // Fit five on a desktop and keep wide screens from stretching the covers.
+            ((width + 12) / 224).clamp(1, 5).max((width + 12) / 278) as u16
         };
         let height = (((width as f32 + 12.) / columns as f32 - 14.) * 9. / 16.)
             .round()
@@ -417,7 +418,7 @@ impl Plugins {
             .gap_3()
             .on_children_prepainted(move |children, window, _| {
                 let Some(grid) = children.first() else { return };
-                let next = f32::from(grid.size.width).round() as u32;
+                let next = (grid.size.width / px(1.)).round() as u32;
                 if next != width {
                     let board = board.clone();
                     window.on_next_frame(move |_, cx| {

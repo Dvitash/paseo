@@ -1,6 +1,32 @@
-use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, rgba, svg};
+use gpui::{App, AssetSource, Pixels, Result, SharedString, Styled, Svg, rgb, rgba, svg};
 use gpui_component::Theme;
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::Cell};
+
+// GPUI handles monitor DPI. These are design pixels on the UI thread;
+// measured bounds and pointer coordinates are already in window pixels.
+thread_local! {
+    static ZOOM: Cell<i64> = const { Cell::new(100) };
+}
+
+pub(crate) fn zoom() -> i64 {
+    ZOOM.get()
+}
+
+pub(crate) fn px(value: f32) -> Pixels {
+    gpui::px(value * (zoom() as f32 / 100.))
+}
+
+pub(crate) fn set_zoom(percent: i64, cx: &mut App) {
+    let percent = percent.clamp(70, 160);
+    if ZOOM.replace(percent) == percent {
+        return;
+    }
+    // Root uses the theme's font size for rem-based spacing and controls.
+    let theme = Theme::global_mut(cx);
+    theme.font_size = px(16.);
+    theme.mono_font_size = px(13.);
+    cx.refresh_windows();
+}
 
 // Default dark tint in packages/app/src/styles/theme.ts.
 pub const BG: u32 = 0x181b1a;
