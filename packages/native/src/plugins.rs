@@ -34,6 +34,14 @@ struct Request {
     input: Value,
 }
 
+struct Lightbox {
+    path: String,
+    label: SharedString,
+    image: Option<Arc<Image>>,
+    focus: FocusHandle,
+    previous: Option<FocusHandle>,
+}
+
 pub struct Plugins {
     sender: Sender,
     catalog: Value,
@@ -51,7 +59,7 @@ pub struct Plugins {
     expanded: Option<String>,
     form: Option<Form>,
     inspect: Option<(&'static str, Value, Value)>,
-    image: Option<Arc<Image>>,
+    lightbox: Option<Lightbox>,
     token: u64,
     pending: Option<Request>,
 }
@@ -201,7 +209,7 @@ impl Plugins {
             expanded: None,
             form: None,
             inspect: None,
-            image: None,
+            lightbox: None,
             token: 0,
             pending: None,
         }
@@ -263,7 +271,17 @@ impl Plugins {
                 let Some(req) = self.pending.take() else {
                     return;
                 };
-                if let Some(error) = e["error"].as_str() {
+                if req.method == "media.image" {
+                    if let Some(view) = &mut self.lightbox {
+                        view.image = projects::decode_image(&e["output"]);
+                        if view.image.is_none() {
+                            self.errors.insert(
+                                "request".into(),
+                                e["error"].as_str().unwrap_or("Invalid image data").into(),
+                            );
+                        }
+                    }
+                } else if let Some(error) = e["error"].as_str() {
                     self.errors.insert("request".into(), error.into());
                 } else {
                     let out = &e["output"];
@@ -283,14 +301,6 @@ impl Plugins {
                                 cx.emit(PluginAction::OpenAgent(id.into()));
                             }
                         }
-                        "media.image" => {
-                            if let Some(image) = projects::decode_image(out) {
-                                self.image = Some(image);
-                            } else {
-                                self.errors
-                                    .insert("request".into(), "Invalid image data".into());
-                            }
-                        }
                         _ => self.inspect = Some((req.method, req.input, out.clone())),
                     }
                 }
@@ -306,9 +316,7 @@ impl Plugins {
         self.inspect = None;
         self.message.clear();
         self.errors.remove("request");
-        if let Some(image) = self.image.take() {
-            image.remove_asset(cx);
-        }
+        self.drop_lightbox(cx);
     }
 
     pub fn show(
@@ -981,10 +989,9 @@ impl Plugins {
                     .bg(rgb(style::SELECTED))
                     .hover(|d| d.bg(rgb(style::BUBBLE)))
                     .child(preview)
-                    .child(hint(name).truncate().px_1())
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.rpc("media.image", json!({"path":path,"size":"full"}));
-                        cx.notify();
+                    .child(hint(name.clone()).truncate().px_1())
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        s.open_image(&name, &path, window, cx);
                     }))
             } else {
                 Self::image_button(cx, &name, path)
@@ -1041,10 +1048,154 @@ impl Plugins {
 
     fn image_button(cx: &Context<Self>, label: &str, path: &str) -> Stateful<Div> {
         let path = path.to_owned();
-        button(cx, label.to_owned(), move |s, _, _| {
-            s.rpc("media.image", json!({"path":path, "size":"full"}))
+        let label = label.to_owned();
+        button(cx, label.clone(), move |s, window, cx| {
+            s.open_image(&label, &path, window, cx)
         })
         .child(Icon::new(IconName::Eye))
+    }
+
+    fn open_image(&mut self, label: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.lightbox.is_some() {
+            return;
+        }
+        let previous = window.focused(cx);
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        self.lightbox = Some(Lightbox {
+            path: path.into(),
+            label: label.to_owned().into(),
+            image: None,
+            focus,
+            previous,
+        });
+        self.rpc("media.image", json!({"path":path, "size":"full"}));
+        cx.notify();
+    }
+
+    fn drop_lightbox(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.lightbox.take() {
+            if let Some(image) = view.image {
+                image.remove_asset(cx);
+            }
+            // A late reply must not reopen a dismissed preview.
+            self.pending = None;
+            self.errors.remove("request");
+        }
+    }
+
+    fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(previous) = self.lightbox.as_ref().and_then(|v| v.previous.as_ref()) {
+            previous.focus(window);
+        }
+        self.drop_lightbox(cx);
+        cx.notify();
+    }
+
+    fn image_overlay(
+        &self,
+        view: &Lightbox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let bounds = window.viewport_size();
+        let loaded = view
+            .image
+            .clone()
+            .and_then(|image| image.use_render_image(window, cx));
+        let ratio = loaded
+            .as_ref()
+            .map(|image| {
+                let size = image.size(0);
+                size.width.0 as f32 / size.height.0 as f32
+            })
+            .unwrap_or(16. / 9.);
+        let height = (bounds.height * 0.78).min(bounds.width * 0.84 / ratio);
+        let width = (height * ratio).max(px(240.));
+        let mut canvas = div()
+            .w_full()
+            .h(height)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(style::SIDE));
+        if let Some(error) = self.errors.get("request") {
+            canvas = canvas.child(hint(error.clone()).text_color(rgb(RED)).p_3());
+        } else if let Some(image) = loaded {
+            canvas = canvas.child(img(image).size_full().object_fit(ObjectFit::Contain));
+        } else if let Some(thumb) = self.projects.thumbnail(&view.path) {
+            canvas = canvas.child(thumb.object_fit(ObjectFit::Contain));
+        } else {
+            canvas = canvas.child(hint("Loading image…"));
+        }
+        let panel = col()
+            .w(width)
+            .gap_0()
+            .rounded_lg()
+            .overflow_hidden()
+            .shadow_lg()
+            .occlude()
+            .border_1()
+            .border_color(rgb(style::BORDER))
+            .bg(rgb(style::PANEL))
+            .child(
+                row()
+                    .flex_nowrap()
+                    .h(px(40.))
+                    .pl_3()
+                    .pr_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(13.))
+                            .child(view.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("close-image")
+                            .size(px(32.))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(style::BUBBLE)))
+                            .child(Icon::new(IconName::Close))
+                            .on_click(cx.listener(|s, _, w, c| s.close_image(w, c))),
+                    ),
+            )
+            .child(canvas);
+        deferred(
+            anchored().position(point(px(0.), px(0.))).child(
+                div()
+                    .w(bounds.width)
+                    .h(bounds.height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .track_focus(&view.focus)
+                    .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+                        if e.keystroke.key == "escape" {
+                            c.stop_propagation();
+                            s.close_image(w, c);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .id("image-backdrop")
+                            .bg(rgba(0x000000a8))
+                            .occlude()
+                            .on_click(cx.listener(|s, _, w, c| {
+                                c.stop_propagation();
+                                s.close_image(w, c);
+                            })),
+                    )
+                    .child(panel),
+            ),
+        )
     }
 
     fn machine(&self, cx: &Context<Self>) -> Div {
@@ -1352,7 +1503,7 @@ impl Plugins {
 }
 
 impl Render for Plugins {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let source = if self.page == "machine" { STATS } else { BOARD };
         let mut root = col()
             .size_full()
@@ -1383,14 +1534,16 @@ impl Render for Plugins {
         }
         for (key, message) in &self.errors {
             if key == source
-                || key == "request"
+                || (key == "request" && self.lightbox.is_none())
                 || key == "catalog"
                 || (key == "usage" && self.page == "machine")
             {
                 root = root.child(hint(message.clone()).text_color(rgb(RED)).px_3().py_1());
             }
         }
-        if let Some(req) = &self.pending {
+        if let Some(req) = &self.pending
+            && self.lightbox.is_none()
+        {
             root = root.child(
                 hint(format!("{}…", req.method))
                     .px_3()
@@ -1407,22 +1560,6 @@ impl Render for Plugins {
         }
         let (key, body) = if self.page == "access" || !self.enabled(source) {
             ("access", self.access(cx))
-        } else if let Some(image) = &self.image {
-            (
-                "image",
-                col()
-                    .child(button(cx, "Back", |s, _, cx| {
-                        if let Some(image) = s.image.take() {
-                            image.remove_asset(cx);
-                        }
-                    }))
-                    .child(
-                        img(image.clone())
-                            .object_fit(ObjectFit::Contain)
-                            .w_full()
-                            .h(px(590.)),
-                    ),
-            )
         } else if let Some(form) = &self.form {
             ("form", self.form(form, cx))
         } else if let Some((method, input, out)) = &self.inspect {
@@ -1452,5 +1589,8 @@ impl Render for Plugins {
                 .p_3()
                 .child(body),
         )
+        .when_some(self.lightbox.as_ref(), |root, view| {
+            root.child(self.image_overlay(view, window, cx))
+        })
     }
 }
