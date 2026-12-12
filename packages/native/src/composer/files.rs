@@ -154,6 +154,7 @@ impl FileInput {
                 self.slots.len() - 1
             };
             markers.push(char::from_u32(FIRST + ix as u32).unwrap());
+            markers.push(' ');
         }
         if !markers.is_empty() {
             self.input
@@ -200,19 +201,51 @@ impl FileInput {
         .detach();
     }
 
+    fn backspace(&mut self, _: &input::Backspace, w: &mut Window, cx: &mut Context<Self>) {
+        if self.slots.is_empty() {
+            return;
+        }
+        let removed = self.input.update(cx, |input, cx| {
+            let Some(selection) = input.selected_text_range(true, w, cx) else {
+                return false;
+            };
+            let end = selection.range.end;
+            if !selection.range.is_empty() || end < 3 || input.marked_text_range(w, cx).is_some() {
+                return false;
+            }
+            // A slot is two UTF-16 units, followed by its automatic space.
+            let range = end - 3..end;
+            let Some(pair) = input.text_for_range(range.clone(), &mut None, w, cx) else {
+                return false;
+            };
+            let mut chars = pair.chars();
+            if let (Some(marker), Some(' '), None) = (chars.next(), chars.next(), chars.next())
+                && ((marker as u32).wrapping_sub(FIRST) as usize) < self.slots.len()
+            {
+                input.replace_text_in_range(Some(range), "", w, cx);
+                return true;
+            }
+            false
+        });
+        if removed {
+            cx.stop_propagation();
+        }
+    }
+
     fn remove(&self, slot: usize, w: &mut Window, cx: &mut Context<Self>) {
         let marker = char::from_u32(FIRST + slot as u32).unwrap();
         self.input.update(cx, |i, c| {
             let text = i.value();
             let mut offset = 0;
-            let positions: Vec<_> = text
-                .chars()
-                .filter_map(|ch| {
-                    let start = offset;
-                    offset += ch.len_utf16();
-                    (ch == marker).then_some(start..offset)
-                })
-                .collect();
+            let mut positions = Vec::new();
+            let mut chars = text.chars().peekable();
+            while let Some(ch) = chars.next() {
+                let start = offset;
+                offset += ch.len_utf16();
+                if ch == marker {
+                    positions.push(start..offset + usize::from(chars.peek() == Some(&' ')));
+                }
+            }
             for range in positions.into_iter().rev() {
                 i.replace_text_in_range(Some(range), "", w, c);
             }
@@ -311,6 +344,7 @@ impl FileInput {
             .line_height(px(22.))
             .when(!disabled, |d| {
                 d.capture_action(cx.listener(Self::paste))
+                    .capture_action(cx.listener(Self::backspace))
                     .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
                         if e.keystroke.key == "insert" && e.keystroke.modifiers.shift {
                             s.paste(&input::Paste, w, c);

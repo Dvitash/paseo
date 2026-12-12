@@ -134,8 +134,39 @@ function popUpload(lines) {
   return file;
 }
 
+// Only replace references backed by an attachment. Literal examples in
+// ordinary messages must survive, and providers still receive the original.
+function displayReferences(text, files) {
+  if (!files.length || !text.includes("<")) return text;
+  const images = files.filter(
+    (file) => file.role === "image" || file.mimeType?.startsWith("image/"),
+  );
+  return text.replace(/<image (\d+)>|<file (\d+): ([^>]+)>/g, (raw, image, file, name) => {
+    if (image) return images[Number(image) - 1] ? `🖼️ ${image}` : raw;
+    return files.some((entry) => entry.fileName === name) ? `📎 ${name}` : raw;
+  });
+}
+
+function splitUploads(text) {
+  if (text.includes("/uploads/upload_") || text.includes("\\uploads\\upload_")) {
+    const lines = text.trimEnd().split(/\r?\n/);
+    const parsed = [];
+    for (let file = popUpload(lines); file; file = popUpload(lines)) {
+      parsed.push(file);
+      while (lines.at(-1) === "") lines.pop();
+    }
+    if (parsed.length) return { text: lines.join("\n"), documents: parsed.toReversed() };
+  }
+  return { text, documents: [] };
+}
+
+export function queuePreview(item) {
+  const { text, documents } = splitUploads(item.text);
+  return displayReferences(text, [...(item.attachments ?? []), ...documents]);
+}
+
 export function userMessage(item) {
-  let text = item.text;
+  const { text, documents } = splitUploads(item.text);
   const files = [];
   const add = ({ id, fileName, mimeType, size, path }) => {
     const file = Object.freeze({ id, fileName, mimeType, size, path });
@@ -145,19 +176,8 @@ export function userMessage(item) {
     if (!files.some((entry) => entry.path === path)) files.push(file);
   };
   for (const image of item.images ?? []) if (validUpload(image)) add(image);
-  if (text.includes("/uploads/upload_") || text.includes("\\uploads\\upload_")) {
-    const lines = text.trimEnd().split(/\r?\n/);
-    const parsed = [];
-    for (let file = popUpload(lines); file; file = popUpload(lines)) {
-      parsed.push(file);
-      while (lines.at(-1) === "") lines.pop();
-    }
-    if (parsed.length) {
-      text = lines.join("\n");
-      for (const file of parsed.reverse()) add(file);
-    }
-  }
-  return { kind: "user", text, files };
+  for (const document of documents) add(document);
+  return { kind: "user", text: displayReferences(text, files), files };
 }
 
 async function download(core, file, path, signal) {

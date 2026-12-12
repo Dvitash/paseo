@@ -17,7 +17,7 @@ import {
 } from "../app/src/attachments/upload-limit.ts";
 import { AgentTimeline, subagentActivity } from "./agent-timeline.mjs";
 import { watchCompletions } from "./alerts.mjs";
-import { installHistoryFiles, withHistoryFiles } from "./history-files.mjs";
+import { installHistoryFiles, queuePreview, withHistoryFiles } from "./history-files.mjs";
 import { featuresFromControls } from "../protocol/src/option-controls.ts";
 import { installVoice } from "./voice.mjs";
 import { handleExplorer } from "./explorer.mjs";
@@ -364,7 +364,7 @@ async function watchTracks(signal) {
         held: data.meta.held,
         items: data.items.map((item) => {
           const { sender } = item;
-          const text = sender.kind === "change_request_update" ? sender.url : item.text;
+          const text = sender.kind === "change_request_update" ? sender.url : queuePreview(item);
           return {
             id: item.id,
             state: busy.get(item.id) ?? item.state,
