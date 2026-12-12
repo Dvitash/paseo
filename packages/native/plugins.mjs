@@ -395,9 +395,15 @@ export function install(_client, emit, core) {
     const signal = connection?.signal;
     if (c.type === "plugin.look") {
       const { id, callId, command } = c;
-      const result = { type: "plugin.look", id, callId };
+      const result = { type: "plugin.look", id, callId, running: c.running === true };
+      if (c.running) result.command = command;
       try {
         if (!signal) throw new Error("Not connected");
+        if (c.running) {
+          const shell = await query(LOOK, "look.shell-view", { command }, signal);
+          if (allowed(LOOK)) emit({ ...result, shell });
+          return;
+        }
         const args = { agentId: id, callId };
         const get = (method, more) => query(LOOK, method, { ...args, ...more }, signal);
         // Paseo can mark the call done just before OMP flushes the JSONL row.

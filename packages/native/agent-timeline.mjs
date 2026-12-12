@@ -2,6 +2,7 @@ import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol
 import { formatDuration, formatMessageTimestamp } from "../app/src/utils/time.ts";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { TimelineProjection } from "../server/src/server/agent/timeline-projection.ts";
+import { userMessage } from "./history-files.mjs";
 
 const PAGE_SIZE = 80;
 const FLUSH_MS = 32;
@@ -26,6 +27,8 @@ function toolRow(item) {
     kind: "tool",
     tool: item.name,
     toolType: d.type,
+    intent: item.metadata?.intent,
+    exitCode: d.exitCode,
     file: d.filePath,
     displayName,
     callId: item.callId,
@@ -66,8 +69,38 @@ function toolRow(item) {
     case "unknown":
       row.detail = display(d.input?.code ?? d.input?.command ?? d.input);
       row.language = d.input?.language;
-      row.text = display(d.output);
+      if (item.name !== "edit") row.text = display(d.output);
       break;
+  }
+  if (item.name === "edit") {
+    const args = item.metadata?.editArgs ?? d.input;
+    const results = d.output?.details?.perFileResults;
+    const patch = args?.input ?? args?.diff;
+    row.detail =
+      typeof patch === "string"
+        ? patch
+        : Array.isArray(args?.edits)
+          ? args.edits
+              .map((e) =>
+                editDiff({
+                  oldString: e.oldText ?? e.old_text,
+                  newString: e.newText ?? e.new_text,
+                }),
+              )
+              .join("\n")
+          : undefined;
+    row.file ??= args?.path ?? results?.[0]?.path ?? row.detail?.match(/^@@:open (.+)/)?.[1];
+    if (Array.isArray(results) && results.length)
+      row.text = results
+        .map((r) => (results.length === 1 ? r.diff : `--- ${r.path}\n${r.diff}`))
+        .join("\n");
+    else if (d.type === "unknown")
+      row.text =
+        d.output?.details?.diff ??
+        (Array.isArray(d.output?.content)
+          ? d.output.content.map((c) => c.text).join("\n")
+          : display(d.output));
+    if (row.text && item.status !== "failed") row.kind = "diff";
   }
   if (errorText && errorText !== row.text) {
     row.text = [row.text, errorText].filter(Boolean).join("\n");
@@ -77,27 +110,42 @@ function toolRow(item) {
 
 function content(item) {
   switch (item.type) {
-    case "user_message": {
-      const files = item.images?.map((image) => image.fileName).join(", ");
-      return {
-        kind: "user",
-        text: files ? [item.text, files].filter(Boolean).join("\n") : item.text,
-      };
-    }
+    case "user_message":
+      return userMessage(item);
     case "assistant_message":
       return { kind: "assistant", text: item.text };
     case "reasoning":
       return { kind: "thought", text: item.text };
     case "tool_call":
       return toolRow(item);
-    case "notification":
+    case "notification": {
+      const job = /^Background job (\S+)(?: \((.*)\))? (?:has )?(\w+)\.?$/s.exec(item.message);
+      if (job) {
+        const [, name, command, state] = job;
+        const status = /^(?:error|failed)$/.test(state)
+          ? "failed"
+          : /^(?:cancelled|canceled|stopped)$/.test(state)
+            ? "canceled"
+            : state;
+        return {
+          kind: "tool",
+          tool: "background",
+          toolType: "shell",
+          displayName: "Background job",
+          title: name,
+          intent: name,
+          language: "bash",
+          detail: command,
+          status,
+          text: "",
+        };
+      }
+      return { kind: "system", status: item.level, text: item.message };
+    }
     case "error":
       return { kind: "system", status: item.level ?? "error", text: item.message };
     case "todo":
-      return {
-        kind: "system",
-        text: item.items.map((task) => `[${task.completed ? "x" : " "}] ${task.text}`).join("\n"),
-      };
+      return { kind: "todo", tasks: item.items };
     case "compaction":
       return {
         kind: "system",

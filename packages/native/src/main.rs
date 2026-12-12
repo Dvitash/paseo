@@ -3,6 +3,7 @@ mod chat;
 mod composer;
 mod explorer;
 mod plugins;
+mod preview;
 mod schedules;
 mod style;
 mod terminal;

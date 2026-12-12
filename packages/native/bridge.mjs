@@ -16,6 +16,7 @@ import {
   IMAGE_UPLOAD_MAX_BYTES,
 } from "../app/src/attachments/upload-limit.ts";
 import { AgentTimeline } from "./agent-timeline.mjs";
+import { installHistoryFiles, withHistoryFiles } from "./history-files.mjs";
 import { featuresFromControls } from "../protocol/src/option-controls.ts";
 import { installVoice } from "./voice.mjs";
 import { handleExplorer } from "./explorer.mjs";
@@ -36,6 +37,7 @@ const core = new DaemonClient({
 });
 const client = createPaseoApi(core);
 let closing = false;
+const historyFiles = installHistoryFiles(core, emit);
 
 function emit(event) {
   if (!closing) process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -434,6 +436,7 @@ async function handle(command) {
   if (type.startsWith("plugin.") || type.startsWith("adhoc.")) return plugins.handle(command);
   if (type.startsWith("explorer.")) return handleExplorer(core, command, emit);
   if (type.startsWith("schedules.")) return handleSchedules(core, command, emit);
+  if (type === "attachment.fetch") return historyFiles.handle(command);
   switch (type) {
     case "refresh":
       if (!core.isConnected) return core.ensureConnected();
@@ -510,7 +513,10 @@ async function handle(command) {
       return importSession(command);
     case "create": {
       const files = await upload(command.files);
-      const attachments = command.context ? [command.context, ...(files ?? [])] : files;
+      const { text, attachments } = withHistoryFiles(
+        command.text,
+        command.context ? [command.context, ...(files ?? [])] : files,
+      );
       const agent = await core.createAgent({
         config: {
           provider,
@@ -519,33 +525,35 @@ async function handle(command) {
           thinkingOptionId: thinking || undefined,
           modeId: command.mode || undefined,
         },
-        initialPrompt: command.text,
+        initialPrompt: text,
         clientMessageId: randomUUID(),
         attachments,
       });
       created(id, agent);
       return;
     }
-    case "send":
+    case "send": {
       await configurations.get(id);
+      const { text, attachments } = withHistoryFiles(command.text, await upload(command.files));
       if (provider && provider !== agents.get(id)?.provider) {
         const result = await core.switchAgentProvider(id, {
           provider,
           model,
           modeId: command.mode,
           thinkingOptionId: thinking,
-          text: command.text,
-          attachments: await upload(command.files),
+          text,
+          attachments,
         });
         if (result.agent) {
           setAgent(result.agent);
           publishDirectory();
         }
       } else {
-        await core.sendAgentMessage(id, command.text, { attachments: await upload(command.files) });
+        await core.sendAgentMessage(id, text, { attachments });
       }
       emit({ type: "sent", id });
       return;
+    }
     default:
       throw new Error(`Unrecognized bridge command: ${type}`);
   }
@@ -589,7 +597,13 @@ async function shutdown() {
   directorySource?.abort();
   clearTimeout(directoryTimer);
   for (const chat of chats.values()) chat.close();
-  await Promise.allSettled([terminal.close(), plugins.close(), client.dispose(), core.close()]);
+  await Promise.allSettled([
+    historyFiles.close(),
+    terminal.close(),
+    plugins.close(),
+    client.dispose(),
+    core.close(),
+  ]);
 }
 input.once("close", shutdown);
 process.once("SIGTERM", shutdown);

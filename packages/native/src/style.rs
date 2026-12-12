@@ -18,6 +18,20 @@ pub const PANEL: u32 = 0x1e2120;
 pub const BUBBLE: u32 = 0x434645;
 pub const RED: u32 = 0xc64f43;
 
+pub fn mono() -> &'static str {
+    static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| {
+        std::process::Command::new("fc-match")
+            .args(["-f", "%{family[0]}", "monospace"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .filter(|family| !family.is_empty())
+            .unwrap_or_else(|| "monospace".into())
+    })
+}
+
 pub fn apply(theme: &mut Theme) {
     // Linux Chromium uses the desktop's interface font for system-ui. Fontconfig
     // alone can resolve it to the browser's Arial fallback instead.

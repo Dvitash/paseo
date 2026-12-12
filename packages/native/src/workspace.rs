@@ -123,6 +123,7 @@ pub struct Workspace {
     stats: Value,
     strip_usage: Value,
     board_allowed: bool,
+    look_allowed: bool,
     prefer_projects: bool,
     project_strip: Value,
     project_scroll: ScrollHandle,
@@ -229,6 +230,7 @@ impl Workspace {
             stats: Value::Null,
             strip_usage: Value::Null,
             board_allowed: false,
+            look_allowed: false,
             prefer_projects: true,
             project_strip: Value::Null,
             project_scroll: ScrollHandle::new(),
@@ -351,7 +353,8 @@ impl Workspace {
                     self.open(agent, true, window, cx);
                 }
             }
-            "error" | "history" | "rows" | "permissions" | "plugin.look" | "sessions" | "sent" => {
+            "error" | "history" | "rows" | "permissions" | "plugin.look" | "attachment.file"
+            | "sessions" | "sent" => {
                 if let Some(Tab {
                     page: Page::Conversation(view),
                     ..
@@ -406,12 +409,23 @@ impl Workspace {
                     "plugin.stats" => self.stats = event,
                     "plugin.usage" => self.strip_usage = event["providers"].take(),
                     "plugin.catalog" => {
-                        self.board_allowed =
+                        let allowed = |id: &str| {
                             event["plugins"].as_array().into_iter().flatten().any(|p| {
-                                p["id"] == "verify-board"
-                                    && p["status"] == "running"
-                                    && p["allowed"] == true
-                            });
+                                p["id"] == id && p["status"] == "running" && p["allowed"] == true
+                            })
+                        };
+                        self.board_allowed = allowed("verify-board");
+                        let look = allowed("omp-look");
+                        if self.look_allowed != look {
+                            self.look_allowed = look;
+                            for tab in self.tabs.values() {
+                                if let Page::Conversation(view) = &tab.page
+                                    && let Some(chat) = &view.chat
+                                {
+                                    chat.update(cx, |v, c| v.set_look(look, c));
+                                }
+                            }
+                        }
                         if !self.board_allowed {
                             self.project_strip = Value::Null;
                             self.adhoc = Value::Null;
@@ -451,7 +465,13 @@ impl Workspace {
                 v.event(agent, window, cx);
             }
         });
-        let chat = (!draft).then(|| cx.new(|cx| Chat::new(id.into(), self.sender.clone(), cx)));
+        let chat = (!draft).then(|| {
+            cx.new(|cx| {
+                let mut chat = Chat::new(id.into(), self.sender.clone(), cx);
+                chat.set_look(self.look_allowed, cx);
+                chat
+            })
+        });
         Tab {
             cwd: cwd.into(),
             page: Page::Conversation(Conversation { composer, chat }),

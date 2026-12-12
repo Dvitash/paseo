@@ -785,14 +785,8 @@ impl Plugins {
             let feedback_id = id.to_owned();
             buttons = buttons
                 .child(
-                    button(cx, label.clone(), move |s, w, cx| {
-                        s.prompt(
-                            format!("{label} · {approve_id}?"),
-                            json!({"op":"approve", "id":approve_id}),
-                            None,
-                            w,
-                            cx,
-                        );
+                    button(cx, label, move |s, _, _| {
+                        s.act(json!({"op":"approve", "id":approve_id}));
                     })
                     .text_color(rgb(GREEN)),
                 )
@@ -1096,7 +1090,6 @@ impl Plugins {
         let submit = match text(&a["op"]) {
             "notes.write" => "Save notes",
             "spawn" => "Start slice",
-            "approve" => "Approve",
             "action-run" => "Run",
             "feedback" | "chat" | "pick-answer" => "Send",
             _ => "Confirm",

@@ -1,17 +1,18 @@
-use std::io::Write;
+use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, App, ClipboardEntry, ContentMask, Context, Corner, Div, Entity,
-    EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, KeyDownEvent, MouseButton,
-    PathPromptOptions, ScrollStrategy, SharedString, Stateful, TextRun, Transformation,
-    UniformListScrollHandle, Window, anchored, canvas, deferred, div, ease_out_quint, point,
-    prelude::*, px, radians, rgb, uniform_list,
+    EntityInputHandler, ExternalPaths, Focusable, ImageFormat, KeyDownEvent, MouseButton,
+    PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, Stateful, TextRun,
+    Transformation, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
+    ease_out_quint, point, prelude::*, px, radians, rgb, uniform_list,
 };
 use gpui_component::{
     input::{self, Input, InputEvent, InputState},
+    scroll::ScrollableElement,
     tooltip::Tooltip,
 };
 use serde::Deserialize;
@@ -20,6 +21,7 @@ use tempfile::TempPath;
 use url::Url;
 
 use crate::bridge::Sender;
+use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
     ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SOFT, icon,
     provider_icon,
@@ -144,8 +146,8 @@ impl Attachment {
     }
 
     // Keep the private file alive until the bridge acknowledges the upload.
-    fn image(image: Image) -> std::io::Result<Self> {
-        let extension = match image.format {
+    fn image(format: ImageFormat, bytes: impl Read) -> io::Result<Self> {
+        let extension = match format {
             ImageFormat::Png => ".png",
             ImageFormat::Jpeg => ".jpg",
             ImageFormat::Webp => ".webp",
@@ -158,7 +160,12 @@ impl Attachment {
             .prefix("paste-")
             .suffix(extension)
             .tempfile()?;
-        file.write_all(&image.bytes)?;
+        let size = io::copy(&mut bytes.take(IMAGE_LIMIT + 1), &mut file)?;
+        if size == 0 || size > IMAGE_LIMIT {
+            return Err(io::Error::other(
+                "Clipboard image is empty or exceeds 50 MB",
+            ));
+        }
         Ok(Self::Pasted(file.into_temp_path()))
     }
 }
@@ -180,32 +187,122 @@ fn file_uris(text: &str) -> Option<Vec<PathBuf>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-// GPUI reads text and image clipboard offers, but some Linux file managers
-// advertise only text/uri-list. Request just that type, off the UI thread.
-#[cfg(target_os = "linux")]
-fn clipboard_file_list() -> Option<Vec<PathBuf>> {
-    use std::process::Command;
+enum Paste {
+    Files(Vec<PathBuf>),
+    Image(Attachment),
+    Text(String),
+}
 
-    let output = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        Command::new("wl-paste")
-            .args(["--no-newline", "--type", "text/uri-list"])
-            .output()
-    } else {
-        Command::new("xclip")
-            .args([
+impl Paste {
+    fn text(text: String) -> Self {
+        match file_uris(&text) {
+            Some(paths) => Self::Files(paths),
+            None => Self::Text(text),
+        }
+    }
+}
+
+// GPUI's Wayland reader prefers the text representation over the image, and
+// neither Linux backend reads URI lists. Ask for the most specific offer first.
+// Keep the compositor responsive even when Paseo itself owns the clipboard.
+#[cfg(target_os = "linux")]
+fn linux_clipboard() -> io::Result<Option<Paste>> {
+    use std::process::{Command, Stdio};
+
+    let command = |wayland: bool, mime: Option<&str>| {
+        let mut cmd = Command::new("timeout");
+        cmd.arg("8s").stderr(Stdio::null());
+        if wayland {
+            cmd.arg("wl-paste");
+            if let Some(mime) = mime {
+                cmd.args(["--no-newline", "--type", mime]);
+            } else {
+                cmd.arg("--list-types");
+            }
+        } else {
+            cmd.args([
+                "xclip",
                 "-selection",
                 "clipboard",
                 "-out",
                 "-target",
-                "text/uri-list",
-            ])
-            .output()
+                mime.unwrap_or("TARGETS"),
+            ]);
+        }
+        cmd
+    };
+    let Some((wayland, types)) = [(true, "WAYLAND_DISPLAY"), (false, "DISPLAY")]
+        .into_iter()
+        .find_map(|(wayland, display)| {
+            std::env::var_os(display)?;
+            let output = command(wayland, None).output().ok()?;
+            output.status.success().then_some((wayland, output.stdout))
+        })
+    else {
+        return Ok(None);
+    };
+    let types = String::from_utf8_lossy(&types);
+    for mime in [
+        "text/uri-list",
+        "x-special/gnome-copied-files",
+        "x-special/mate-copied-files",
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+        "image/tiff",
+        "image/tif",
+        "image/svg+xml",
+        "text/plain;charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+        "text/plain;charset=UTF-8",
+    ] {
+        if !types.lines().any(|line| line.trim() == mime) {
+            continue;
+        }
+        let mut command = command(wayland, Some(mime));
+        if let Some(format) = ImageFormat::from_mime_type(mime) {
+            let mut child = command.stdout(Stdio::piped()).spawn()?;
+            let image = Attachment::image(format, child.stdout.take().unwrap());
+            let status = child.wait()?;
+            let image = image?;
+            if !status.success() {
+                return Err(io::Error::other("Could not read clipboard image"));
+            }
+            return Ok(Some(Paste::Image(image)));
+        }
+        let output = command.output()?;
+        if !output.status.success() {
+            continue;
+        }
+        let Ok(mut text) = String::from_utf8(output.stdout) else {
+            continue;
+        };
+        if text.contains("\r\n") {
+            text = text.replace("\r\n", "\n");
+        }
+        if mime.starts_with("x-special/") {
+            let list = text
+                .strip_prefix("copy\n")
+                .or_else(|| text.strip_prefix("cut\n"))
+                .unwrap_or(&text);
+            if let Some(paths) = file_uris(list) {
+                return Ok(Some(Paste::Files(paths)));
+            }
+        } else if mime == "text/uri-list" {
+            // Browsers also offer the URL of a copied image. Skip remote URIs
+            // and continue to its actual image bytes or plain text.
+            if let Some(paths) = file_uris(&text) {
+                return Ok(Some(Paste::Files(paths)));
+            }
+        } else {
+            return Ok(Some(Paste::text(text)));
+        }
     }
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    file_uris(std::str::from_utf8(&output.stdout).ok()?)
+    Ok(None)
 }
 
 fn provider_name(id: &str) -> &str {
@@ -241,7 +338,8 @@ pub struct Composer {
     agent: Agent,
     providers: Vec<Provider>,
     picker: Option<Picker>,
-    files: Vec<Attachment>,
+    files: Vec<(Attachment, Entity<Preview>)>,
+    attachment_scroll: ScrollHandle,
     context: Option<Value>,
     width: f32,
     staging: usize,
@@ -293,6 +391,7 @@ impl Composer {
             providers: Vec::new(),
             picker: None,
             files: Vec::new(),
+            attachment_scroll: ScrollHandle::default(),
             context: None,
             width: MAX_WIDTH,
             staging: 0,
@@ -647,8 +746,9 @@ impl Composer {
         for path in paths {
             if path.to_str().is_none() {
                 self.notice = Some("Cannot attach a file with a non-UTF-8 path".into());
-            } else if !self.files.iter().any(|file| file.path() == path) {
-                self.files.push(Attachment::File(path));
+            } else if !self.files.iter().any(|(file, _)| file.path() == path) {
+                let preview = Preview::draft(&path, cx);
+                self.files.push((Attachment::File(path), preview));
             }
         }
         cx.notify();
@@ -687,66 +787,67 @@ impl Composer {
         if self.pending.is_some() {
             return;
         }
-        let Some(item) = cx.read_from_clipboard() else {
+        self.staging += 1;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
             #[cfg(target_os = "linux")]
-            {
-                self.staging += 1;
-                cx.notify();
-                let work = cx
-                    .background_executor()
-                    .spawn(async { clipboard_file_list() });
-                cx.spawn(async move |this, cx| {
-                    let paths = work.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.staging -= 1;
-                        if let Some(paths) = paths {
-                            this.attach(paths, cx);
-                        } else {
-                            this.notice = Some(
-                                "No supported clipboard data. Try dropping files here.".into(),
-                            );
-                            cx.notify();
+            let paste = cx
+                .background_executor()
+                .spawn(async { linux_clipboard() })
+                .await;
+            #[cfg(not(target_os = "linux"))]
+            let paste: io::Result<Option<Paste>> = Ok(None);
+            let result = match paste {
+                Ok(None) => {
+                    let entries = cx.update(|_, cx| cx.read_from_clipboard()).ok().flatten();
+                    let mut text = None;
+                    let mut image = None;
+                    for entry in entries.into_iter().flat_map(|item| item.into_entries()) {
+                        match entry {
+                            ClipboardEntry::Image(data) => {
+                                image = Some(data);
+                                break;
+                            }
+                            ClipboardEntry::String(s) => text = Some(s.into_text()),
                         }
-                    });
-                })
-                .detach();
-            }
-            return;
-        };
-        for entry in item.into_entries() {
-            match entry {
-                ClipboardEntry::String(s) => {
-                    if let Some(paths) = file_uris(s.text()) {
-                        self.attach(paths, cx);
+                    }
+                    if let Some(image) = image {
+                        cx.background_executor()
+                            .spawn(async move {
+                                Attachment::image(image.format, image.bytes.as_slice())
+                                    .map(Paste::Image)
+                                    .map(Some)
+                            })
+                            .await
                     } else {
-                        self.input
-                            .update(cx, |input, cx| input.replace(s.into_text(), window, cx));
+                        Ok(text.map(Paste::text))
                     }
                 }
-                ClipboardEntry::Image(image) => {
-                    self.staging += 1;
-                    cx.notify();
-                    let work = cx
-                        .background_executor()
-                        .spawn(async move { Attachment::image(image) });
-                    cx.spawn(async move |this, cx| {
-                        let result = work.await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.staging -= 1;
-                            match result {
-                                Ok(file) => this.files.push(file),
-                                Err(error) => {
-                                    this.notice =
-                                        Some(format!("Could not attach image: {error}").into())
-                                }
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .detach();
+                result => result,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.staging -= 1;
+                this.notice = None;
+                match result {
+                    Ok(Some(Paste::Files(paths))) => this.attach(paths, cx),
+                    Ok(Some(Paste::Image(file))) => {
+                        let preview = Preview::draft(file.path(), cx);
+                        this.files.push((file, preview));
+                    }
+                    Ok(Some(Paste::Text(text))) => {
+                        this.input
+                            .update(cx, |input, cx| input.replace(text, window, cx));
+                    }
+                    Ok(None) => {
+                        this.notice =
+                            Some("No supported clipboard data. Try dropping files here.".into())
+                    }
+                    Err(error) => this.notice = Some(format!("Could not paste: {error}").into()),
                 }
-            }
-        }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ready(&self, cx: &App) -> bool {
@@ -782,7 +883,7 @@ impl Composer {
             }
         } else {
             let kind = if self.draft { "create" } else { "send" };
-            let files: Vec<_> = self.files.iter().map(Attachment::path).collect();
+            let files: Vec<_> = self.files.iter().map(|(file, _)| file.path()).collect();
             let mut request =
                 json!({"type":kind, "id":self.id, "text":text.as_str(), "files":files});
             if self.draft || self.staged.is_some() {
@@ -1184,13 +1285,36 @@ impl Composer {
     fn context_meter(&self) -> Stateful<Div> {
         let used = self.agent.context_used;
         let total = self.agent.context_max;
-        let (hint, fraction) = match (used, total) {
-            (Some(n), Some(max)) if max > 0 => (
-                format!("Context window: {n} of {max} tokens"),
-                (n as f32 / max as f32).min(1.),
-            ),
-            _ => ("Context window: No context data".to_owned(), 0.),
+        let (hint, percent) = match (used, total) {
+            (Some(n), Some(max)) if max > 0 => {
+                let percent = (100. * n as f64 / max as f64).round() as usize;
+                (
+                    format!("Context window: {percent}% used · {n} of {max} tokens"),
+                    percent.min(100),
+                )
+            }
+            _ => ("Context window: No context data".to_owned(), 0),
         };
+        // Render both strokes in one coordinate system, including at fractional display scales.
+        use std::sync::{Arc, OnceLock};
+        static RINGS: [OnceLock<Arc<gpui::Image>>; 101] = [const { OnceLock::new() }; 101];
+        let ring = RINGS[percent].get_or_init(|| {
+            // GPUI uploads SVG pixmaps directly to its BGRA atlas, unlike raster images.
+            let bgra = |rgb: u32| rgb.swap_bytes() >> 8;
+            let track = bgra(BUBBLE);
+            let color = bgra(match percent {
+                91.. => 0xd8847b,
+                70.. => 0xeabe7f,
+                _ => SOFT,
+            });
+            let length = std::f32::consts::TAU * 7. * percent as f32 / 100.;
+            let mut svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16" fill="none" stroke-width="2"><circle cx="8" cy="8" r="7" stroke="#{track:06x}"/>"##);
+            if percent>0 {
+                svg.push_str(&format!(r##"<circle cx="8" cy="8" r="7" stroke="#{color:06x}" stroke-dasharray="{length} 45" stroke-linecap="round" transform="rotate(-90 8 8)"/>"##));
+            }
+            svg.push_str("</svg>");
+            Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg,svg.into_bytes()))
+        });
         div()
             .id("context-window")
             .size(px(28.))
@@ -1199,42 +1323,7 @@ impl Composer {
             .items_center()
             .justify_center()
             .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
-            .child(
-                div()
-                    .size(px(16.))
-                    .border_2()
-                    .border_color(rgb(BUBBLE))
-                    .rounded_full()
-                    .relative()
-                    .when(fraction > 0., |d| {
-                        d.child(
-                            canvas(
-                                |_, _, _| (),
-                                move |bounds, _, w, _| {
-                                    let mut path = gpui::PathBuilder::stroke(px(2.));
-                                    let center = bounds.center();
-                                    path.move_to(center - point(px(0.), px(7.)));
-                                    for n in 1..=32 {
-                                        let phase =
-                                            std::f32::consts::TAU * fraction * (n as f32) / 32.;
-                                        path.line_to(
-                                            center
-                                                + point(
-                                                    px(7. * phase.sin()),
-                                                    px(-7. * phase.cos()),
-                                                ),
-                                        );
-                                    }
-                                    if let Ok(path) = path.build() {
-                                        w.paint_path(path, rgb(ACCENT));
-                                    }
-                                },
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
-                    }),
-            )
+            .child(gpui::img(ring.clone()).size(px(16.)))
     }
 
     fn menu_button(&self, menu: Menu, label: &str, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1304,61 +1393,90 @@ impl Composer {
 
     fn attachments(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut chips = div()
-            .id("attachments")
+            .id("attachment-row")
             .flex()
+            .items_center()
             .gap(px(8.))
+            .track_scroll(&self.attachment_scroll)
             .overflow_x_scroll()
             .w_full();
-        let uploads = self.files.iter().enumerate().map(|(ix, file)| {
-            let name = file
-                .path()
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            (Some(ix), name, file.path().display().to_string())
-        });
-        let context = self.context.as_ref().map(|file| {
-            let name = file["title"].as_str().unwrap_or("Conversation context");
-            (None, name.to_owned(), name.to_owned())
-        });
-        for (ix, name, path) in context.into_iter().chain(uploads) {
+        if let Some(context) = &self.context {
+            let title = context["title"].as_str().unwrap_or("Conversation context");
             chips = chips.child(
                 div()
-                    .id(("attachment", ix.map_or(0, |i| i + 1)))
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .rounded(px(8.))
                     .bg(rgb(SELECTED))
-                    .px(px(8.))
-                    .py(px(4.))
+                    .px(px(12.))
+                    .h(px(64.))
                     .max_w(px(210.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .child(icon("file", 14.).text_color(rgb(SOFT)))
-                    .child(div().min_w_0().truncate().child(name))
-                    .child(icon("x", 12.))
-                    .hover(|el| el.bg(rgb(BORDER)))
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(format!("Remove {path}")).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.pending.is_none() {
-                            if let Some(ix) = ix {
-                                this.files.remove(ix);
-                            } else {
-                                this.context = None;
-                            }
-                            this.notice = None;
-                            this.focus(window, cx);
-                            cx.notify();
-                        }
-                    })),
+                    .child(icon("message-square", 18.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .child(title.to_owned()),
+                    )
+                    .when(self.pending.is_none(), |el| {
+                        el.child(self.remove_button(None, cx))
+                    }),
             );
         }
-        chips.when(self.staging > 0, |el| el.child("Preparing files…"))
+        for (ix, (_, preview)) in self.files.iter().enumerate() {
+            chips = chips.child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .pt(px(6.))
+                    .pl(px(6.))
+                    .child(preview.clone())
+                    .when(self.pending.is_none(), |el| {
+                        el.child(self.remove_button(Some(ix), cx).absolute().top_0().left_0())
+                    }),
+            );
+        }
+        div()
+            .id("attachments")
+            .relative()
+            .w_full()
+            .pb(px(5.))
+            .child(chips.when(self.staging > 0, |el| el.child("Preparing files…")))
+            .horizontal_scrollbar(&self.attachment_scroll)
+    }
+
+    fn remove_button(&self, ix: Option<usize>, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id(("remove-attachment", ix.map_or(0, |i| i + 1)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .rounded_full()
+            .bg(rgb(SELECTED))
+            .border_1()
+            .border_color(rgb(BUBBLE))
+            .cursor_pointer()
+            .hover(|el| el.bg(rgb(BUBBLE)))
+            .child(icon("x", 12.).text_color(rgb(FG)))
+            .tooltip(|window, cx| Tooltip::new("Remove attachment").build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if this.pending.is_none() {
+                    if let Some(ix) = ix {
+                        this.files.remove(ix);
+                    } else {
+                        this.context = None;
+                    }
+                    this.notice = None;
+                    this.focus(window, cx);
+                    cx.notify();
+                }
+            }))
     }
 }
 

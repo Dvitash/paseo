@@ -19,10 +19,14 @@ use std::{
 };
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
+mod patch;
+mod shell;
+mod tools;
+
 const BLUE: u32 = ACCENT;
 const GREEN: u32 = ACCENT;
 const AMBER: u32 = 0xeabe7f;
-const MONO: &str = "monospace";
+use crate::style::mono;
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or_default()
@@ -43,6 +47,9 @@ struct Message {
     language: SharedString,
     call_id: SharedString,
     tool_type: SharedString,
+    intent: SharedString,
+    exit_code: Option<i64>,
+    tasks: Vec<(SharedString, bool)>,
     file: SharedString,
     display_name: SharedString,
     seq: u64,
@@ -53,6 +60,7 @@ struct Message {
     time: SharedString,
     duration: SharedString,
     metrics: Vec<SharedString>,
+    files: Vec<Value>,
 }
 
 impl Message {
@@ -71,6 +79,17 @@ impl Message {
             language: get("language"),
             call_id: get("callId"),
             tool_type: get("toolType"),
+            intent: get("intent"),
+            exit_code: raw["exitCode"].as_i64(),
+            tasks: array(raw, "tasks")
+                .iter()
+                .map(|task| {
+                    (
+                        SharedString::new(field(task, "text")),
+                        task["completed"] == true,
+                    )
+                })
+                .collect(),
             display_name: get("displayName"),
             file: get("file"),
             seq: raw["seq"].as_u64().unwrap_or_default(),
@@ -80,6 +99,7 @@ impl Message {
             trigger: raw["trigger"] == true || raw["kind"] == "user",
             time: get("time"),
             duration: get("duration"),
+            files: array(raw, "files").to_vec(),
             metrics: array(raw, "metrics")
                 .iter()
                 .map(|metric| {
@@ -102,7 +122,7 @@ struct Row {
     msg: Message,
     expanded: Option<bool>,
     show_work: bool,
-    show_all: bool,
+    tools: tools::State,
     look: Option<Value>,
     document: Option<Document>,
 }
@@ -114,7 +134,7 @@ impl Row {
             msg,
             expanded: None,
             show_work: false,
-            show_all: false,
+            tools: tools::State::default(),
             look: None,
             document: None,
         }
@@ -124,9 +144,14 @@ impl Row {
         if self.msg == msg {
             return false;
         }
-        if msg.call_id != self.msg.call_id || msg.kind != self.msg.kind {
+        if msg.call_id != self.msg.call_id
+            || (msg.kind != self.msg.kind && !(msg.is_tool() && self.msg.is_tool()))
+        {
             *self = Self::new(self.index, msg);
         } else {
+            if msg.running() != self.msg.running() || msg.detail != self.msg.detail {
+                self.look = None;
+            }
             self.msg = msg;
             self.document = None;
         }
@@ -135,11 +160,7 @@ impl Row {
 
     fn open(&self) -> bool {
         self.expanded
-            .unwrap_or_else(|| match self.msg.kind.as_str() {
-                "tool" => self.msg.running(),
-                "thought" => false,
-                _ => true,
-            })
+            .unwrap_or(self.msg.kind != "thought" && self.msg.tool != "background")
     }
 }
 
@@ -336,6 +357,12 @@ impl Timeline {
     }
 }
 
+enum FileView {
+    Loading,
+    Ready(gpui::Entity<crate::preview::Preview>),
+    Failed(String),
+}
+
 pub struct Chat {
     id: String,
     sender: Sender,
@@ -349,6 +376,8 @@ pub struct Chat {
     elapsed: SharedString,
     copied: Option<SharedString>,
     copy_timer: Option<Task<()>>,
+    files: HashMap<String, FileView>,
+    look_allowed: bool,
 }
 
 impl Chat {
@@ -366,7 +395,20 @@ impl Chat {
             elapsed: SharedString::default(),
             copied: None,
             copy_timer: None,
+            files: HashMap::new(),
+            look_allowed: false,
         }
+    }
+
+    pub fn set_look(&mut self, allowed: bool, cx: &mut Context<Self>) {
+        self.look_allowed = allowed;
+        for row in self.timeline.rows.values_mut() {
+            if row.look.take().is_some() {
+                row.document = None;
+                self.timeline.list.splice(row.index..row.index + 1, 1);
+            }
+        }
+        cx.notify();
     }
 
     pub fn event(&mut self, event: &Value, cx: &mut Context<Self>) {
@@ -395,7 +437,25 @@ impl Chat {
                     self.timeline.invalidate(end);
                 }
             }
+            "attachment.file" => {
+                let key = field(event, "key");
+                let Some(file) = self.files.get_mut(key) else {
+                    return;
+                };
+                *file = if let Some(error) = event["error"].as_str() {
+                    FileView::Failed(error.into())
+                } else {
+                    FileView::Ready(crate::preview::Preview::new(
+                        field(event, "path").into(),
+                        None,
+                        cx,
+                    ))
+                };
+            }
             "plugin.look" => {
+                if !self.look_allowed {
+                    return;
+                }
                 let call_id = field(event, "callId");
                 let Some(row) = self
                     .timeline
@@ -405,6 +465,11 @@ impl Chat {
                 else {
                     return;
                 };
+                if row.msg.running() != (event["running"] == true)
+                    || (row.msg.running() && field(event, "command") != row.msg.detail.as_str())
+                {
+                    return;
+                }
                 row.look = Some(event.clone());
                 row.document = None;
                 let index = row.index;
@@ -561,7 +626,7 @@ impl Chat {
                         .bg(rgb(SELECTED))
                         .rounded(px(4.))
                         .p(px(12.))
-                        .font_family(MONO)
+                        .font_family(mono())
                         .text_color(rgb(INK))
                         .text_size(px(12.))
                         .line_height(px(18.5))
@@ -740,6 +805,49 @@ impl Chat {
                 }
             }
             if row.msg.kind == "user" {
+                if !row.msg.files.is_empty() {
+                    let mut strip = div()
+                        .flex()
+                        .w_full()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(8.))
+                        .py(px(8.));
+                    for (ix, file) in row.msg.files.iter().enumerate() {
+                        let id = field(file, "id");
+                        let name = field(file, "fileName").to_owned();
+                        if !self.files.contains_key(id)
+                            && file["size"]
+                                .as_u64()
+                                .is_some_and(|n| n > 0 && n <= 8 * 1024 * 1024)
+                        {
+                            self.files.insert(id.into(), FileView::Loading);
+                            self.sender.send(json!({"type":"attachment.fetch","id":self.id,"key":id,"file":file}));
+                        }
+                        if let Some(FileView::Ready(view)) = self.files.get(id) {
+                            strip = strip.child(view.clone());
+                            continue;
+                        }
+                        let label = match self.files.get(id) {
+                            Some(FileView::Failed(err)) => format!("Retry · {err}"),
+                            Some(FileView::Loading) => "Loading…".into(),
+                            _ => "Preview file".into(),
+                        };
+                        let reference = file.clone();
+                        strip=strip.child(div().id(("attachment",ix)).h(px(64.)).w(px(206.)).flex().flex_col().justify_center().px_3().bg(rgb(PANEL)).rounded_lg()
+                            .child(div().truncate().text_size(px(13.)).child(name))
+                            .child(div().truncate().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+                            .cursor_pointer().hover(|s|s.bg(rgb(HOVER)))
+                            .on_click(cx.listener(move|s,_,_,c|{
+                                let id=field(&reference,"id");
+                                if matches!(s.files.get(id),Some(FileView::Loading)){return;}
+                                s.files.insert(id.into(),FileView::Loading);
+                                s.sender.send(json!({"type":"attachment.fetch","id":s.id,"key":id,"file":reference}));
+                                c.notify();
+                            })));
+                    }
+                    column = column.child(strip);
+                }
                 column = column.child(
                     div()
                         .w_full()
@@ -747,18 +855,20 @@ impl Chat {
                         .flex_col()
                         .items_end()
                         .pb(px(14.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .max_w_full()
-                                .bg(rgb(BUBBLE))
-                                .rounded(px(16.))
-                                .rounded_tr(px(2.))
-                                .p(px(16.))
-                                .text_size(px(15.))
-                                .line_height(px(21.))
-                                .child(row.msg.text.clone()),
-                        )
+                        .when(!row.msg.text.is_empty(), |s| {
+                            s.child(
+                                div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .bg(rgb(BUBBLE))
+                                    .rounded(px(16.))
+                                    .rounded_tr(px(2.))
+                                    .p(px(16.))
+                                    .text_size(px(15.))
+                                    .line_height(px(21.))
+                                    .child(row.msg.text.clone()),
+                            )
+                        })
                         .child(
                             div()
                                 .mt(px(8.))
@@ -811,26 +921,22 @@ impl Chat {
 
     fn message(&mut self, key: &SharedString, cx: &mut Context<Self>) -> Div {
         let row = self.timeline.rows.get_mut(key).unwrap();
-        let open = row.open()
-            && (row.expanded.is_some() || !row.msg.running() || self.requests.is_empty());
+        if row.msg.is_tool() {
+            return tools::render(
+                row,
+                key,
+                &self.id,
+                &self.sender,
+                self.look_allowed,
+                !self.requests.is_empty(),
+                cx,
+            );
+        }
+        let open = row.open();
         let msg = &row.msg;
-        let card = matches!(msg.kind.as_str(), "tool" | "thought" | "diff");
+        let card = msg.kind == "thought";
         if open && row.document.is_none() {
-            if msg.kind == "tool"
-                && !msg.running()
-                && !msg.call_id.is_empty()
-                && row.look.is_none()
-                && matches!(msg.tool.as_str(), "bash" | "eval")
-            {
-                let mut command = json!({"type":"plugin.look", "id":self.id, "callId":msg.call_id});
-                if msg.tool == "bash" {
-                    command["command"] = json!(msg.detail);
-                }
-                self.sender.send(command);
-                row.look = Some(Value::Null);
-            }
             let mut doc = match msg.kind.as_str() {
-                "tool" | "diff" => tool_document(row),
                 "system" => Document::plain(msg.text.clone()),
                 _ => markdown(&msg.text),
             };
@@ -856,10 +962,9 @@ impl Chat {
                     .text_size(px(14.))
             });
         if card {
-            body = body.child(card_header(key.clone(), row, open, cx));
+            body = body.child(thought_header(key.clone(), open, cx));
         }
         if open && let Some(document) = &row.document {
-            let body_key = key.clone();
             body = body.child(
                 div()
                     .w_full()
@@ -876,32 +981,7 @@ impl Chat {
                             .line_height(px(21.))
                     })
                     .when(msg.kind == "thought", |el| el.text_color(rgb(MUTED)))
-                    .children(document.blocks.iter().enumerate().map(|(i, b)| b.render(i)))
-                    .when(document.trimmed || row.show_all, |el| {
-                        el.child(
-                            div()
-                                .id("more")
-                                .px_2()
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(rgb(BLUE))
-                                .hover(|s| s.text_color(rgb(INK)))
-                                .child(if row.show_all {
-                                    "Show preview"
-                                } else {
-                                    "Show entire call"
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(row) = this.timeline.rows.get_mut(&body_key) {
-                                        row.show_all = !row.show_all;
-                                        row.document = None;
-                                        let index = row.index;
-                                        this.timeline.invalidate(index);
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }),
+                    .children(document.blocks.iter().enumerate().map(|(i, b)| b.render(i))),
             );
         }
         body
@@ -1160,60 +1240,7 @@ fn duration(ms: f64) -> String {
     }
 }
 
-fn card_header(
-    key: SharedString,
-    row: &Row,
-    open: bool,
-    cx: &mut Context<Chat>,
-) -> impl IntoElement {
-    let msg = &row.msg;
-    let (glyph, name) = match (msg.kind.as_str(), msg.tool.as_str()) {
-        ("thought", _) => (icon("brain", 14.), "Thinking"),
-        ("diff", _) => (icon("file-pen", 14.), "Edit"),
-        (_, "bash" | "shell") => (icon("terminal", 14.), "Shell"),
-        (_, "eval") => (icon("code", 14.), "Eval"),
-        (_, "read") => (icon("book-open", 14.), "Read"),
-        (_, "edit") => (icon("file-pen", 14.), "Edit"),
-        (_, "write") => (icon("file", 14.), "Write"),
-        (_, "grep" | "find" | "glob") => (icon("search", 14.), msg.tool.as_str()),
-        _ => (
-            icon("wrench", 14.),
-            if !msg.display_name.is_empty() {
-                msg.display_name.as_str()
-            } else if !msg.tool.is_empty() {
-                msg.tool.as_str()
-            } else {
-                "Tool"
-            },
-        ),
-    };
-    let summary = if msg.title.eq_ignore_ascii_case(name) {
-        ""
-    } else {
-        msg.title.as_str()
-    };
-    let summary = summary.lines().next().unwrap_or_default().trim();
-    let file =
-        matches!(msg.tool_type.as_str(), "read" | "write" | "edit") && !summary.contains("://");
-    let (subject, parent) = if file && let Some((location, file)) = summary.rsplit_once(['/', '\\'])
-    {
-        (file, location)
-    } else {
-        (summary, "")
-    };
-    let details = &row.look.as_ref().unwrap_or(&Value::Null)["toolCall"]["details"];
-    let exit = details["exitCode"].as_i64();
-    let (status, color) = if msg.running() {
-        ("", MUTED)
-    } else if details["timedOut"] == true {
-        ("Timed out", AMBER)
-    } else if matches!(msg.status.as_str(), "failed" | "error") || exit.is_some_and(|x| x != 0) {
-        ("Failed", RED)
-    } else if matches!(msg.status.as_str(), "cancelled" | "canceled") {
-        ("Canceled", AMBER)
-    } else {
-        ("", MUTED)
-    };
+fn thought_header(key: SharedString, open: bool, cx: &mut Context<Chat>) -> impl IntoElement {
     div()
         .id("toggle")
         .flex()
@@ -1227,54 +1254,14 @@ fn card_header(
         .line_height(px(20.))
         .text_color(rgb(MUTED))
         .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(INK)))
-        .child(glyph)
-        .child(
-            div()
-                .max_w_full()
-                .truncate()
-                .text_color(rgb(if open { INK } else { 0xc3c6c5 }))
-                .child(SharedString::new(name)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(rgb(if file { INK } else { MUTED }))
-                        .child(SharedString::new(subject)),
-                )
-                .when(!parent.is_empty(), |el| {
-                    el.child(div().truncate().child(SharedString::new(parent)))
-                }),
-        )
-        .when_some(details["wallTimeMs"].as_f64(), |el, ms| {
-            el.child(duration(ms))
-        })
-        .when(!status.is_empty(), |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .text_color(rgb(color))
-                    .child(exit.map_or_else(
-                        || SharedString::new_static(status),
-                        |code| format!("Exit {code}").into(),
-                    )),
-            )
-        })
+        .child(icon("brain", 14.))
+        .child("Thinking")
+        .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
         .on_click(cx.listener(move |chat, _, _, cx| {
             if let Some(row) = chat.timeline.rows.get_mut(&key) {
                 row.expanded = Some(!open);
                 if !row.open() {
                     row.document = None;
-                    if row.look.as_ref().is_some_and(|r| r["error"].is_string()) {
-                        row.look = None;
-                    }
                 }
                 let index = row.index;
                 chat.timeline.invalidate(index);
@@ -1416,7 +1403,7 @@ impl Block {
                     div()
                         .p_2()
                         .w_full()
-                        .font_family(MONO)
+                        .font_family(mono())
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(rgb(INK))
@@ -1453,7 +1440,7 @@ impl Block {
 #[derive(Default)]
 struct Document {
     blocks: Vec<Block>,
-    trimmed: bool,
+    cards: Vec<tools::Card>,
     highlight_task: Option<Task<()>>,
 }
 
@@ -1517,19 +1504,11 @@ impl Document {
         }));
     }
 
-    fn code(
-        &mut self,
-        label: SharedString,
-        language: &str,
-        source: SharedString,
-        lines: Option<usize>,
-    ) {
+    fn code(&mut self, label: SharedString, language: &str, source: SharedString) {
         if source.is_empty() {
             return;
         }
-        let full = source.trim_end_matches(['\n', '\r']);
-        let shown = lines.map_or(full, |n| tail(full, n));
-        self.trimmed |= shown.len() != full.len();
+        let shown = source.trim_end_matches(['\n', '\r']);
         let text = if shown.len() == source.len() {
             source.clone()
         } else {
@@ -1694,7 +1673,7 @@ fn markdown(text: &str) -> Document {
                 } else {
                     language
                 };
-                doc.code(SharedString::new(label), language, code.into(), None);
+                doc.code(SharedString::new(label), language, code.into());
             }
             Event::Start(
                 tag @ (Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. }),
@@ -1795,234 +1774,6 @@ fn clean_output(text: &SharedString) -> SharedString {
         }
     }
     out.into()
-}
-
-fn tool_document(row: &Row) -> Document {
-    let mut doc = Document::default();
-    let msg = &row.msg;
-    let look = row.look.as_ref().unwrap_or(&Value::Null);
-    let preview = !row.show_all;
-    if msg.kind == "diff" {
-        doc.code(
-            "Patch".into(),
-            "diff",
-            msg.text.clone(),
-            preview.then_some(24),
-        );
-        return doc;
-    }
-    let cells = array(&look["toolCall"]["details"], "cells");
-    if msg.tool == "eval" && !cells.is_empty() {
-        for (i, cell) in cells.iter().enumerate() {
-            let language = field(cell, "language");
-            let mut label = match language {
-                "js" => "JavaScript",
-                "py" | "python" => "Python",
-                _ => language,
-            }
-            .to_owned();
-            if cells.len() > 1 {
-                label.push_str(&format!("  [{}/{}]", i + 1, cells.len()));
-            }
-            for tag in [field(cell, "title"), field(cell, "status")] {
-                if !tag.is_empty() {
-                    label.push_str("  ·  ");
-                    label.push_str(tag);
-                }
-            }
-            if let Some(ms) = cell["durationMs"].as_f64() {
-                label.push_str("  ·  ");
-                label.push_str(&duration(ms));
-            }
-            doc.code(
-                label.into(),
-                language,
-                SharedString::new(field(cell, "code")),
-                preview.then_some(20),
-            );
-            eval_output(&mut doc, cell, preview);
-        }
-        return doc;
-    }
-    let path = msg.title.split(':').next().unwrap_or("");
-    let ext = path.rsplit_once('.').map_or("", |(_, suffix)| suffix);
-    let shell = array(&look["shell"]["presentation"], "rows");
-    if !shell.is_empty() {
-        let from = if preview {
-            shell.len().saturating_sub(20)
-        } else {
-            0
-        };
-        doc.trimmed |= from > 0;
-        doc.blocks.push(Block::Code {
-            label: if look["shell"]["traced"] == true {
-                "Shell trace"
-            } else {
-                "Shell"
-            }
-            .into(),
-            body: shell_trace(&shell[from..]),
-            language: "".into(),
-            source: msg.detail.clone(),
-        });
-    } else if !msg.detail.is_empty() {
-        let (label, language) = match msg.tool.as_str() {
-            "bash" | "shell" => ("Command", "bash"),
-            "write" => ("Content", ext),
-            _ => ("Input", msg.language.as_str()),
-        };
-        doc.code(
-            label.into(),
-            language,
-            msg.detail.clone(),
-            preview.then_some(20),
-        );
-    }
-    if !msg.text.is_empty() && msg.text != msg.detail {
-        let language = if msg.tool == "read" { ext } else { "" };
-        doc.code(
-            "Output".into(),
-            language,
-            clean_output(&msg.text),
-            preview.then_some(10),
-        );
-    }
-    if doc.blocks.is_empty() {
-        let note = if msg.running() {
-            "Waiting for output…"
-        } else {
-            "No output"
-        };
-        doc = Document::plain(note.into());
-    }
-    if let Some(error) = look["error"].as_str() {
-        doc.blocks.push(Block::Prose {
-            body: RichText {
-                text: format!("omp-look: {error}").into(),
-                ..Default::default()
-            },
-            heading: 0,
-            indent: 0,
-            quote: false,
-        });
-    }
-    doc
-}
-
-fn shell_trace(rows: &[Value]) -> RichText {
-    let mut out = Inline::default();
-    for (i, row) in rows.iter().enumerate() {
-        if i > 0 {
-            out.text.push('\n');
-        }
-        let failed = row["state"] == "fail";
-        if failed {
-            out.push("× ", foreground(RED));
-        } else {
-            out.push("› ", foreground(MUTED));
-        }
-        let depth = row["depth"].as_u64().unwrap_or(0).min(24);
-        for _ in 0..depth {
-            out.text.push_str("  ");
-        }
-        for effect in array(row, "effects") {
-            if let Some(effect) = effect.as_str() {
-                out.push(effect, foreground(AMBER));
-            }
-        }
-        for seg in array(row, "segments") {
-            let color = if seg["state"] == "fail" {
-                RED
-            } else if seg["state"] == "skipped" || row["state"] == "skipped" {
-                MUTED
-            } else {
-                field(seg, "style")
-                    .split_whitespace()
-                    .find_map(|style| match style {
-                        "comment" => Some(MUTED),
-                        "kw" => Some(0xc7a7ff),
-                        "num" => Some(0xf3b786),
-                        "var" | "secret" => Some(0x91cef7),
-                        "str" | "path" => Some(GREEN),
-                        "cmd" | "fn" => Some(AMBER),
-                        "chip" | "badge" => Some(BLUE),
-                        _ => None,
-                    })
-                    .unwrap_or(INK)
-            };
-            out.push(field(seg, "text"), foreground(color));
-        }
-        if let Some(meta) = row["meta"].as_str() {
-            out.text.push_str("  ");
-            out.push(meta, foreground(if failed { RED } else { MUTED }));
-        }
-        for watch in array(row, "annotations") {
-            out.text.push_str("   ");
-            out.push(field(watch, "name"), foreground(BLUE));
-            out.text.push_str(" = ");
-            out.push(field(watch, "value"), foreground(GREEN));
-            if watch["shortened"] == true {
-                out.text.push('…');
-            }
-        }
-    }
-    out.take()
-}
-
-fn eval_output(doc: &mut Document, cell: &Value, preview: bool) {
-    let raw = clean_output(&SharedString::new(field(cell, "output")));
-    let output = raw.trim_end_matches(['\n', '\r']);
-    let mut remaining = if preview { tail(output, 10) } else { output };
-    doc.trimmed |= remaining.len() != output.len();
-    let plain = |doc: &mut Document, text: &str| {
-        doc.code(
-            "Output".into(),
-            "",
-            SharedString::new(text.trim_matches('\n')),
-            None,
-        );
-    };
-    for entry in array(cell, "views") {
-        let needle = field(entry, "text");
-        if needle.is_empty() {
-            continue;
-        }
-        let Some((prefix, suffix)) = remaining.split_once(needle) else {
-            continue;
-        };
-        let view = &entry["view"];
-        let kind = field(view, "kind");
-        if !matches!(kind, "table" | "json" | "markdown") {
-            continue;
-        }
-        plain(doc, prefix);
-        match kind {
-            "table" => {
-                let text = |s: &str| RichText {
-                    text: SharedString::new(s),
-                    ..Default::default()
-                };
-                let mut table = vec![
-                    array(view, "columns")
-                        .iter()
-                        .map(|v| text(field(v, "head")))
-                        .collect(),
-                ];
-                for row in array(view, "rows").iter().filter_map(Value::as_array) {
-                    table.push(row.iter().map(|v| text(v.as_str().unwrap_or(""))).collect());
-                }
-                doc.blocks.push(Block::Table(table));
-            }
-            "json" => {
-                let value = serde_json::to_string_pretty(&view["value"])
-                    .unwrap_or_else(|_| needle.to_owned());
-                doc.code("JSON".into(), "json", value.into(), preview.then_some(24));
-            }
-            _ => doc.blocks.extend(markdown(field(view, "text")).blocks),
-        }
-        remaining = suffix;
-    }
-    plain(doc, remaining);
 }
 
 #[cfg(test)]
