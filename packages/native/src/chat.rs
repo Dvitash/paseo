@@ -798,7 +798,9 @@ impl Chat {
 
     fn item(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let last = index == self.timeline.order.len();
-        let mut column = div().w_full().max_w(px(804.)).min_w_0().flex().flex_col();
+        // Let flex shrink the column in narrow panes. With a percentage width
+        // and max-width, GPUI can measure long rows at one character per line.
+        let mut column = div().w(px(804.)).min_w_0().flex().flex_col();
         if index == 0 {
             column = column.child(self.history_button(cx));
         } else {
