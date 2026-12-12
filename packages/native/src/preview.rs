@@ -14,8 +14,8 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::style::{ACCENT, BG, BORDER, BUBBLE, FG, HOVER, PANEL, SELECTED, SOFT, icon, px};
-use crate::{video::Video, workspace::Workspace};
+use crate::style::{ACCENT, BORDER, BUBBLE, FG, HOVER, PANEL, SELECTED, SOFT, icon, px};
+use crate::{pip, story::Story, video::Video, workspace::Workspace};
 
 const TEXT_LIMIT: usize = 128 * 1024;
 pub const IMAGE_LIMIT: u64 = 50 * 1024 * 1024;
@@ -32,6 +32,9 @@ enum Content {
     Loading,
     Poster(Arc<Image>),
     Video(Entity<Video>),
+    Story(Entity<Story>),
+    LoadingAudio(AnyWindowHandle),
+    Audio(Entity<Video>),
     Image(Arc<RenderImage>),
     Text(SharedString),
     Notice(SharedString),
@@ -405,6 +408,53 @@ impl Viewer {
         .detach();
     }
 
+    pub fn story(name: SharedString, url: String, window: &mut Window, cx: &mut App) {
+        let story = Story::new(url, cx);
+        let preview =
+            cx.new(|cx| Preview::new_content(name, "Story".into(), Content::Story(story), cx));
+        Self::open(preview, window, cx);
+    }
+
+    pub fn audio(name: SharedString, window: &mut Window, cx: &mut App) -> WeakEntity<Self> {
+        let preview = cx.new(|cx| {
+            Preview::new_content(
+                name,
+                "Loading audio…".into(),
+                Content::LoadingAudio(window.window_handle()),
+                cx,
+            )
+        });
+        Self::open(preview, window, cx)
+    }
+
+    pub fn receive_audio(
+        &self,
+        mime: &str,
+        data: &str,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview.update(cx, |p, cx| {
+            let Content::LoadingAudio(handle) = p.content else {
+                return;
+            };
+            if error.is_none() && matches!(mime, "audio/wav" | "audio/mpeg") {
+                p.subtitle = "Audio".into();
+                p.content = Content::Audio(Video::audio(
+                    data.to_owned(),
+                    mime == "audio/wav",
+                    handle,
+                    cx,
+                ));
+            } else {
+                p.subtitle = "Preview unavailable".into();
+                p.content =
+                    Content::Notice(error.unwrap_or("Invalid audio data").to_owned().into());
+            }
+            cx.notify();
+        });
+    }
+
     pub fn video(name: SharedString, url: String, window: &mut Window, cx: &mut App) {
         let player = Video::new(url, window, cx);
         let preview =
@@ -436,33 +486,25 @@ fn button(glyph: &'static str, hint: &'static str) -> Stateful<Div> {
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = self.preview.read(cx);
-        let mut header = h_flex()
-            .w_full()
-            .flex_none()
-            .gap(px(8.))
-            .h(px(48.))
-            .px_3()
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(14.))
-                            .child(preview.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(SOFT))
-                            .child(preview.subtitle.clone()),
-                    ),
-            );
+        let is_story = matches!(preview.content, Content::Story(_));
+        let mut header = h_flex().flex_1().min_w_0().gap(px(8.)).child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .child(preview.name.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(SOFT))
+                        .child(preview.subtitle.clone()),
+                ),
+        );
         if let Some(path) = preview.source.clone() {
             header = header.child(
                 button("external-link", "Open in system viewer")
@@ -483,9 +525,20 @@ impl Render for Viewer {
             _ => (16. / 9., 330., 0.),
         };
         let frame_height = (viewport.height * 0.78 - px(extra)).min(viewport.width * 0.84 / ratio);
-        let width = (frame_height * ratio).max(px(min_width));
+        let (width, height) = match &preview.content {
+            Content::Story(_) => (
+                viewport.width * 0.94,
+                pip::body_height(viewport.height * 0.92),
+            ),
+            Content::Audio(_) | Content::LoadingAudio(_) => (px(520.), px(112.)),
+            _ => (
+                (frame_height * ratio).max(px(min_width)),
+                frame_height + px(extra),
+            ),
+        };
         let body = match &preview.content {
-            Content::Video(video) => video.clone().into_any_element(),
+            Content::Story(story) => story.clone().into_any_element(),
+            Content::Video(video) | Content::Audio(video) => video.clone().into_any_element(),
             Content::Poster(image) => img(image.clone())
                 .size_full()
                 .object_fit(ObjectFit::Contain)
@@ -558,58 +611,30 @@ impl Render for Viewer {
                     .into_any_element()
             }
         };
-        let panel = v_flex()
-            .w(width)
-            .bg(rgb(BG))
-            .text_color(rgb(FG))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded_lg()
-            .shadow_lg()
-            .overflow_hidden()
-            .occlude()
-            .child(
-                header.child(
-                    button("x", "Close preview · Esc")
-                        .on_click(cx.listener(|s, _, w, c| s.close(w, c))),
-                ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(frame_height + px(extra))
-                    .overflow_hidden()
-                    .child(body),
-            );
-        deferred(
-            anchored().position(point(px(0.), px(0.))).child(
-                div()
-                    .w(viewport.width)
-                    .h(viewport.height)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .track_focus(&self.focus)
-                    .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
-                        if event.keystroke.key == "escape" {
-                            c.stop_propagation();
-                            s.close(w, c);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .id("media-backdrop")
-                            .bg(rgba(0x000000a8))
-                            .occlude()
-                            .on_click(cx.listener(|s, _, w, c| {
-                                c.stop_propagation();
-                                s.close(w, c);
-                            })),
-                    )
-                    .child(panel),
-            ),
+        pip::frame(
+            "viewer",
+            window,
+            width,
+            Some(height),
+            header,
+            body,
+            cx,
+            Some(|s, w, c| s.close(w, c)),
         )
+        .track_focus(&self.focus)
+        .when(is_story, |d| {
+            d.on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+                if let Content::Story(story) = &s.preview.read(cx).content {
+                    story.read(cx).key_down(event);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_up(cx.listener(|s, event: &KeyUpEvent, _, cx| {
+                if let Content::Story(story) = &s.preview.read(cx).content {
+                    story.read(cx).key_up(event);
+                    cx.stop_propagation();
+                }
+            }))
+        })
     }
 }

@@ -173,7 +173,6 @@ function boardEvent({ boards, now }, focus) {
       pane: slicePane(s),
       agent: agent(slicePane(s)),
       branch: s.branch,
-      diff: s.diff,
       stacked: s.stacked_on,
       merged: s.merged,
       ready: s.status === "ready",
@@ -193,6 +192,7 @@ function boardEvent({ boards, now }, focus) {
       shots: s.shots,
       sheet: s.sheet,
       videos: s.videos,
+      audio: s.audio,
       previews: s.previews,
       pick: s.pick,
       pr: s.landing?.url,
@@ -615,9 +615,7 @@ export function install(_client, emit, core, upload) {
     try {
       if (!allowed(id) || !signal) throw new Error(`${id} unavailable. Check Projects → Access.`);
       let output;
-      if (
-        ["notes.read", "slice.history", "diff.meta", "diff.patch", "media.image"].includes(method)
-      ) {
+      if (["notes.read", "media.image", "media.audio"].includes(method)) {
         output = await query(id, method, input, signal);
       } else if (["board.act", "stats.refresh", "notes.write"].includes(method)) {
         const op = method === "board.act" && input.action.op;

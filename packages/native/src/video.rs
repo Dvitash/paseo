@@ -8,6 +8,7 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
 use gpui_component::{h_flex, tooltip::Tooltip, v_flex};
 use image::{Frame, RgbaImage};
@@ -36,8 +37,14 @@ enum Command {
     Mute,
 }
 
+enum Source {
+    Mp4(String),
+    Audio { data: String, wav: bool },
+}
+
 pub struct Video {
     playback: Playback,
+    audio: bool,
     painted: Option<Arc<RenderImage>>,
     error: Option<SharedString>,
     commands: Sender<Command>,
@@ -47,14 +54,22 @@ pub struct Video {
 
 impl Video {
     pub fn new(url: String, window: &Window, cx: &mut App) -> Entity<Self> {
-        let handle = window.window_handle();
+        Self::start(Source::Mp4(url), window.window_handle(), cx)
+    }
+
+    pub fn audio(data: String, wav: bool, handle: AnyWindowHandle, cx: &mut App) -> Entity<Self> {
+        Self::start(Source::Audio { data, wav }, handle, cx)
+    }
+
+    fn start(source: Source, handle: AnyWindowHandle, cx: &mut App) -> Entity<Self> {
+        let audio = matches!(source, Source::Audio { .. });
         cx.new(move |cx| {
             let (commands, input) = async_channel::bounded(16);
             // Keep only the newest complete snapshot if painting falls behind playback.
             let (output, updates) = async_channel::bounded(1);
             let wake = commands.clone();
             let worker = thread::Builder::new().name("video".into()).spawn(move || {
-                if let Err(error) = play(url, wake, input, &output) {
+                if let Err(error) = play(source, wake, input, &output) {
                     let _ = output.force_send(Err(error));
                 }
             });
@@ -93,6 +108,7 @@ impl Video {
             .detach();
             Self {
                 playback: Playback::default(),
+                audio,
                 painted: None,
                 error: worker
                     .err()
@@ -279,7 +295,11 @@ impl Render for Video {
         if let Some(error) = &self.error {
             return panel.child(screen.p(px(16.)).child(error.clone()));
         }
-        let screen = if let Some(frame) = &self.playback.frame {
+        let screen = if self.audio {
+            screen
+                .bg(rgb(PANEL))
+                .child(icon("audio-lines", 28.).text_color(rgb(ACCENT)))
+        } else if let Some(frame) = &self.playback.frame {
             screen
                 .cursor_pointer()
                 .child(
@@ -398,7 +418,7 @@ impl Player {
         Ok(())
     }
 
-    fn new() -> VideoResult<Self> {
+    fn new(format: &CStr) -> VideoResult<Self> {
         static API: LazyLock<VideoResult<Api>> = LazyLock::new(|| {
             unsafe { Api::load() }
                 .map_err(|e| format!("Cannot load video player (libmpv.so.2): {e}"))
@@ -413,14 +433,14 @@ impl Player {
             core,
             render: ptr::null_mut(),
         };
-        // Force the MP4 demuxer rather than probing playlists, and disallow
+        // Force the expected demuxer rather than probing playlists, and disallow
         // external references even inside the file. HTTPS needs TLS over TCP.
         for (name, value) in [
             (c"config", c"no"),
             (c"autoload-files", c"no"),
             (c"access-references", c"no"),
             (c"demuxer", c"lavf"),
-            (c"demuxer-lavf-format", c"mov"),
+            (c"demuxer-lavf-format", format),
             (c"stream-lavf-o", c"protocol_whitelist=[https,tls,tcp]"),
             (c"tls-verify", c"yes"),
             (c"network-timeout", c"10"),
@@ -497,7 +517,7 @@ impl Player {
                     // END_FILE: normal EOF stays loaded via keep-open.
                     let end = unsafe { &*event.data.cast::<EndFile>() };
                     self.check(end.error)?;
-                    return Err("Cannot play this MP4 video".into());
+                    return Err("Cannot play this clip".into());
                 }
                 22 => {
                     // PROPERTY_CHANGE
@@ -557,17 +577,38 @@ unsafe extern "C" fn wake_worker(data: Handle) {
 }
 
 fn play(
-    url: String,
+    source: Source,
     wake: Sender<Command>,
     input: Receiver<Command>,
     output: &Sender<VideoResult<Playback>>,
 ) -> VideoResult<()> {
-    let url = url::Url::parse(&url)
-        .ok()
-        .filter(|u| u.scheme() == "https" && u.username().is_empty() && u.password().is_none())
-        .ok_or("Video playback requires an HTTPS media URL")?;
-    let url = CString::new(url.as_str()).map_err(|_| "Invalid video URL")?;
-    let player = Player::new()?;
+    let (url, format, audio) = match source {
+        Source::Mp4(url) => {
+            let url = url::Url::parse(&url)
+                .ok()
+                .filter(|u| {
+                    u.scheme() == "https" && u.username().is_empty() && u.password().is_none()
+                })
+                .ok_or("Video playback requires an HTTPS media URL")?;
+            (
+                CString::new(url.as_str()).map_err(|_| "Invalid video URL")?,
+                c"mov",
+                None,
+            )
+        }
+        Source::Audio { data, wav } => {
+            use std::io::Write;
+            // Keep the file alive through playback and seeking. Never open a path
+            // provided by the remote board on this machine.
+            let bytes = STANDARD.decode(data).map_err(|_| "Invalid audio data")?;
+            let mut clip = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+            clip.write_all(&bytes).map_err(|e| e.to_string())?;
+            let path = CString::new(clip.path().as_os_str().as_encoded_bytes())
+                .map_err(|_| "Invalid clip path")?;
+            (path, if wav { c"wav" } else { c"mp3" }, Some(clip))
+        }
+    };
+    let player = Player::new(format)?;
     if input.is_closed() {
         return Ok(());
     }
@@ -604,7 +645,7 @@ fn play(
         {
             state.frame = Some(player.frame(state.width, state.height)?);
         }
-        if state.ended && state.frame.is_none() {
+        if state.ended && audio.is_none() && state.frame.is_none() {
             return Err("No playable video track in this MP4".into());
         }
         if state != previous && output.force_send(Ok(state.clone())).is_err() {

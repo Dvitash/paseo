@@ -98,37 +98,22 @@ impl Render for NewSlice {
         };
         let field = self.files.update(cx, |f, c| f.field(self.sending, c));
         let board = &owner.read(cx).board;
-        let mut panel = col()
-            .gap_3()
-            .p_4()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(style::icon("git-branch", 16.).text_color(rgb(GREEN)))
-                    .child(title("New slice").text_size(px(17.)))
-                    .child(hint(text(&board["name"]).to_owned()).truncate().flex_1())
-                    .when(!self.sending, |r| {
-                        r.child(
-                            div()
-                                .id("dismiss-slice")
-                                .p_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|d| d.bg(rgb(style::BUBBLE)))
-                                .child(style::icon("x", 16.))
-                                .on_click(cx.listener(|s, _, _, c| s.dismiss(c))),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .bg(rgb(style::BG))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(style::BUBBLE))
-                    .p_3()
-                    .child(field),
-            );
+        let header = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(style::icon("git-branch", 16.).text_color(rgb(GREEN)))
+            .child(title("New slice").text_size(px(17.)))
+            .child(hint(text(&board["name"]).to_owned()).truncate().flex_1());
+        let mut panel = col().flex_none().gap_3().p_4().bg(rgb(style::PANEL)).child(
+            div()
+                .bg(rgb(style::BG))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(style::BUBBLE))
+                .p_3()
+                .child(field),
+        );
         for (key, label, selected) in [
             ("models", "Model", &self.model),
             ("thinking", "Thinking", &self.thinking),
@@ -195,50 +180,29 @@ impl Render for NewSlice {
                         }),
                 ),
         );
-        let viewport = window.viewport_size();
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(rgba(0x00000090))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, c| s.dismiss(c))),
-            )
-            .child(
-                div()
-                    .id("slice-prompt")
-                    .occlude()
-                    .w(px(650.).min(viewport.width - px(32.)))
-                    .max_h(viewport.height - px(40.))
-                    .overflow_y_scroll()
-                    .bg(rgb(style::PANEL))
-                    .border_1()
-                    .border_color(rgb(style::BUBBLE))
-                    .rounded(px(14.))
-                    .shadow_lg()
-                    .text_size(px(14.))
-                    .capture_action(cx.listener(|s, _: &input::Escape, _, c| s.dismiss(c)))
-                    .capture_action(cx.listener(|s, _: &input::Enter, w, c| {
-                        if s.editor
-                            .update(c, |i, c| i.marked_text_range(w, c).is_none())
-                        {
-                            c.stop_propagation();
-                            s.submit(c);
-                        }
-                    }))
-                    .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
-                        if e.keystroke.key == "enter" && e.keystroke.modifiers.shift && !s.sending {
-                            c.stop_propagation();
-                            s.editor.update(c, |i, c| i.replace("\n", w, c));
-                        }
-                    }))
-                    .child(panel),
-            )
+        crate::pip::frame(
+            "slice-prompt",
+            window,
+            px(650.),
+            None,
+            header,
+            panel,
+            cx,
+            (!self.sending).then_some(|s, _, c| s.dismiss(c)),
+        )
+        .capture_action(cx.listener(|s, _: &input::Enter, w, c| {
+            if s.editor
+                .update(c, |i, c| i.marked_text_range(w, c).is_none())
+            {
+                c.stop_propagation();
+                s.submit(c);
+            }
+        }))
+        .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+            if e.keystroke.key == "enter" && e.keystroke.modifiers.shift && !s.sending {
+                c.stop_propagation();
+                s.editor.update(c, |i, c| i.replace("\n", w, c));
+            }
+        }))
     }
 }

@@ -2,11 +2,13 @@ mod bridge;
 mod chat;
 mod composer;
 mod explorer;
+mod pip;
 mod plugins;
 mod preview;
 #[cfg(target_os = "linux")]
 mod renderer;
 mod schedules;
+mod story;
 mod style;
 mod terminal;
 mod video;

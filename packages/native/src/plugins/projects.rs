@@ -45,10 +45,7 @@ impl Overview {
         }
     }
 
-    fn image_paths<'a>(
-        board: &'a Value,
-        gallery: Option<&'a str>,
-    ) -> impl Iterator<Item = &'a str> {
+    fn image_paths(board: &Value, merged: bool) -> impl Iterator<Item = &str> {
         list(&board["projects"])
             .iter()
             .flat_map(|p| [&p["banner"], &p["icon"]])
@@ -56,19 +53,12 @@ impl Overview {
             .chain(
                 list(&board["groups"])
                     .iter()
-                    .filter(|g| g["id"] != "merged")
+                    .filter(move |g| merged || g["id"] != "merged")
                     .flat_map(|g| list(&g["slices"]))
-                    .flat_map(move |s| {
-                        let shots = list(&s["shots"]);
-                        let limit = if gallery == s["id"].as_str() {
-                            shots.len()
-                        } else {
-                            3
-                        };
-                        shots
+                    .flat_map(|s| {
+                        list(&s["shots"])
                             .iter()
-                            .take(limit)
-                            .map(|shot| &shot["path"])
+                            .map(shot_thumbnail)
                             .chain(list(&s["videos"]).iter().map(|v| &v["poster"]))
                     }),
             )
@@ -79,7 +69,7 @@ impl Overview {
     pub(super) fn load_images(
         &mut self,
         board: &Value,
-        gallery: Option<&str>,
+        merged: bool,
         cache: &BoardCache,
         sender: &Sender,
         cx: &mut App,
@@ -87,7 +77,7 @@ impl Overview {
         let prune = self.thumbnails.len() > self.prune_at;
         let mut current = HashSet::new();
         self.waiting.clear();
-        for path in Self::image_paths(board, gallery) {
+        for path in Self::image_paths(board, merged) {
             if self.thumbnails.contains_key(path) {
                 if prune {
                     current.insert(path);
@@ -100,10 +90,10 @@ impl Overview {
         // by the library or a warm board, without rewalking every board per push.
         if prune {
             if board["projects"].is_null() {
-                current.extend(Self::image_paths(&cache.library, None));
+                current.extend(Self::image_paths(&cache.library, false));
             }
             for (saved, view) in &cache.recent {
-                current.extend(Self::image_paths(saved, view.gallery.as_deref()));
+                current.extend(Self::image_paths(saved, view.merged));
             }
             self.thumbnails.retain(|path, image| {
                 if current.contains(path.as_str()) {
@@ -136,6 +126,10 @@ impl Overview {
                 .insert(path.to_owned(), decode_image(&e["output"]));
             self.fetch(sender);
         }
+    }
+
+    pub(super) fn failed(&self, path: &str) -> bool {
+        matches!(self.thumbnails.get(path), Some(None))
     }
 
     pub(super) fn thumbnail_asset(&self, path: &str) -> Option<Arc<Image>> {
@@ -572,7 +566,7 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoardCache, BoardView};
+    use super::{BoardCache, BoardView, Overview};
     use serde_json::json;
 
     #[test]
@@ -580,19 +574,33 @@ mod tests {
         let mut cache = BoardCache::default();
         let mut board = json!({"focus":"a", "name":"Current A"});
         let mut view = BoardView {
-            expanded: Some("review".into()),
+            merged: true,
             ..BoardView::default()
         };
         cache.preview(&json!({"focus":"b", "name":"Preview B"}));
         cache.switch(Some("b"), &mut board, &mut view);
         assert_eq!(board["name"], "Preview B");
-        assert!(view.expanded.is_none());
+        assert!(!view.merged);
 
         cache.preview(&json!({"focus":"a", "name":"Stale A"}));
         cache.switch(Some("unseen"), &mut board, &mut view);
         assert!(board.is_null());
         cache.switch(Some("a"), &mut board, &mut view);
         assert_eq!(board["name"], "Current A");
-        assert_eq!(view.expanded.as_deref(), Some("review"));
+        assert!(view.merged);
+    }
+
+    #[test]
+    fn cards_load_every_visible_shot_and_use_versioned_thumbnails() {
+        let board = json!({"groups":[
+            {"id":"ready","slices":[{"shots":[
+                {"path":"one","thumb":"one-v2.jpg"},{"path":"two","thumb":null},
+                {"path":"three","thumb":""},{"path":"four"}
+            ],"videos":[{"poster":"clip.jpg"}]}]},
+            {"id":"merged","slices":[{"shots":[{"path":"hidden"}]}]}
+        ]});
+        let paths = Overview::image_paths(&board, false).collect::<Vec<_>>();
+        assert_eq!(paths, ["one-v2.jpg", "two", "three", "four", "clip.jpg"]);
+        assert!(Overview::image_paths(&board, true).any(|path| path == "hidden"));
     }
 }

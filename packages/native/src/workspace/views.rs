@@ -341,13 +341,8 @@ impl Workspace {
 
     fn chat_header(&self, id: Option<&str>, title: String) -> Div {
         h_flex()
-            .w_full()
-            .h(px(40.))
-            .flex_none()
+            .min_w_0()
             .gap(px(8.))
-            .px(px(12.))
-            .border_b_1()
-            .border_color(rgb(LINE))
             .when_some(id.and_then(|key| self.agents.get(key)), |s, agent| {
                 s.child(sidebar::Status::of(agent).mark())
             })
@@ -367,6 +362,12 @@ impl Workspace {
         };
         let header = self
             .chat_header(hub.agent.as_deref(), "Orchestrator".into())
+            .w_full()
+            .h(px(40.))
+            .flex_none()
+            .px(px(12.))
+            .border_b_1()
+            .border_color(rgb(LINE))
             .child(
                 div()
                     .max_w(relative(0.5))
@@ -431,78 +432,68 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn chat_overlay(&self, id: &str, cx: &Context<Self>) -> Div {
+    fn chat_overlay(&self, id: &str, window: &Window, cx: &Context<Self>) -> Div {
         let tab = &self.tabs[id];
         let Page::Conversation(view) = &tab.page else {
             unreachable!()
         };
-        let header = self
-            .chat_header(Some(id), self.title(id))
-            .when(!tab.cwd.is_empty(), |s| {
-                s.child(
-                    div()
-                        .max_w(relative(0.4))
-                        .truncate()
-                        .text_color(rgb(SOFT))
-                        .child(folder(&tab.cwd).to_owned()),
-                )
-            })
-            .child(
-                tool("close-board-chat", "x", "Close chat · Esc")
-                    .on_click(cx.listener(|s, _, w, c| s.close_board_chat(w, c))),
-            );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .id("board-chat-backdrop")
-                    .bg(rgba(0x000000a8))
-                    .occlude()
-                    .on_click(cx.listener(|s, _, w, c| {
-                        c.stop_propagation();
-                        s.close_board_chat(w, c);
-                    })),
-            )
-            .child(
-                v_flex()
-                    .id("board-chat")
-                    .w(relative(0.92))
-                    .max_w(px(920.))
-                    .h(relative(0.9))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .shadow_lg()
-                    .bg(rgb(BG))
-                    .overflow_hidden()
-                    .occlude()
-                    .child(header)
-                    .child(self.chat_body(id, view, cx)),
-            )
+        let header =
+            self.chat_header(Some(id), self.title(id))
+                .flex_1()
+                .when(!tab.cwd.is_empty(), |s| {
+                    s.child(
+                        div()
+                            .max_w(relative(0.4))
+                            .truncate()
+                            .text_color(rgb(SOFT))
+                            .child(folder(&tab.cwd).to_owned()),
+                    )
+                });
+        let viewport = window.viewport_size();
+        crate::pip::frame(
+            "board-chat",
+            window,
+            (viewport.width * 0.92).min(px(920.)),
+            Some(crate::pip::body_height(viewport.height * 0.9)),
+            header,
+            self.chat_body(id, view, cx),
+            cx,
+            Some(Self::close_board_chat),
+        )
+    }
+
+    // Handle the topmost PiP even when focus is on the workspace itself.
+    fn dismiss_pip(&mut self, escape: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(viewer) = self.viewer.clone() {
+            // Viewer::close updates Workspace and restores the previous focus.
+            window.defer(cx, move |w, c| viewer.update(c, |v, c| v.close(w, c)));
+        } else if let Some(prompt) = self.slice_prompt.as_ref().filter(|_| self.board_visible) {
+            prompt.update(cx, |p, c| p.dismiss(c));
+        } else if self.board_chat.is_some() {
+            if escape
+                && (self.sidebar_panel.is_some()
+                    || self.track_panel.is_some()
+                    || self
+                        .active_conversation()
+                        .is_some_and(|v| v.composer.read(cx).picker_open()))
+            {
+                return false;
+            }
+            self.close_board_chat(window, cx);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn escape_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.meters_open {
             self.meters_open = false;
-            cx.stop_propagation();
             cx.notify();
-        } else if self.board_chat.is_some()
-            && self.viewer.is_none()
-            && self.sidebar_panel.is_none()
-            && self.track_panel.is_none()
-            && !self
-                .active_conversation()
-                .is_some_and(|v| v.composer.read(cx).picker_open())
-        {
-            self.close_board_chat(window, cx);
-            cx.stop_propagation();
+        } else if !self.dismiss_pip(true, window, cx) {
+            return;
         }
+        cx.stop_propagation();
     }
 
     fn pane(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
@@ -685,6 +676,7 @@ impl Render for Workspace {
             && (!left
                 || self.viewer.is_some()
                 || self.board_chat.is_some()
+                || (self.board_visible && self.slice_prompt.is_some())
                 || !matches!(self.sidebar_panel, None | Some("history" | "schedules"))
                 || !self.has_meters())
         {
@@ -796,9 +788,10 @@ impl Render for Workspace {
             )
             .capture_action(cx.listener(|s, _: &CloseTab, w, c| {
                 c.stop_propagation();
-                if s.board_chat.is_some() {
-                    s.close_board_chat(w, c);
-                } else if let Some(id) = s.nav.active().map(str::to_owned) {
+                if s.dismiss_pip(false, w, c) {
+                    return;
+                }
+                if let Some(id) = s.nav.active().map(str::to_owned) {
                     // Standalone chats stay in the sidebar until archived.
                     // The board owns the lifetime of orchestrators and slices.
                     if s.agents
@@ -823,7 +816,7 @@ impl Render for Workspace {
             .on_action(|_: &Quit, _, cx| cx.quit())
             .child(area)
             .when_some(self.board_chat.as_deref(), |s, id| {
-                s.child(self.chat_overlay(id, cx))
+                s.child(self.chat_overlay(id, window, cx))
             })
             .when_some(
                 self.sidebar_panel
@@ -833,6 +826,8 @@ impl Render for Workspace {
             .when(self.board_visible, |s| {
                 s.children(self.slice_prompt.clone())
             })
-            .children(self.viewer.clone())
+            .when_some(self.viewer.clone(), |s, viewer| {
+                s.child(deferred(viewer).with_priority(2))
+            })
     }
 }
