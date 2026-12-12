@@ -1184,21 +1184,18 @@ impl Plugins {
     fn slice(&self, sl: &Value, cx: &Context<Self>) -> Div {
         let id = text(&sl["id"]);
         let state = text(&sl["status"]);
-        let mut top = row()
+        let top = row()
             .child(badge(state))
             .child(title(text(&sl["title"]).to_owned()).text_size(px(16.)))
             .child(div().flex_1())
             .child(hint(text(&sl["updated"]).to_owned()));
-        if !text(&sl["where"]).is_empty() {
-            top = top.child(badge(text(&sl["where"])));
-        }
-        let branch = text(&sl["branch"]);
+        let branch = sl["branch"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
         let mut info = row()
             .child(style::icon("git-branch", 14.))
-            .child(hint(id.to_owned()));
-        if !branch.is_empty() && branch != id {
-            info = info.child(hint(branch.to_owned()));
-        }
+            .child(hint(branch.to_owned()).truncate().min_w_0());
         if let Some(label) = self.model_labels.get(text(&sl["agent"])) {
             info = info.child(hint(label.clone()).ml_auto());
         }
@@ -1208,64 +1205,44 @@ impl Plugins {
             .border_l_2()
             .border_color(rgba((tone(state) << 8) | 0x58))
             .child(col().gap_1().child(top).child(info));
-        for key in ["ask", "activity", "reason"] {
-            let line = text(&sl[key]);
-            if !line.is_empty() && (key != "activity" || line != text(&sl["ask"])) {
-                item = item.child(
-                    div()
-                        .line_height(px(20.))
-                        .text_color(rgb(match key {
-                            "ask" => AMBER,
-                            "reason" => RED,
-                            _ => style::FG,
-                        }))
-                        .child(line.to_owned()),
-                );
-            }
+        let ready = yes(&sl["ready"]) && !yes(&sl["merged"]);
+        let ask = text(&sl["ask"]);
+        let reason = text(&sl["reason"]);
+        let (summary, color) = if !ask.is_empty() {
+            (ask, AMBER)
+        } else if !reason.is_empty() {
+            (reason, RED)
+        } else if ready {
+            (text(&sl["changes"]), style::FG)
+        } else {
+            (text(&sl["activity"]), style::FG)
+        };
+        if !summary.is_empty() && summary != text(&sl["title"]) {
+            let summary: SharedString = summary.to_owned().into();
+            item = item.child(
+                div()
+                    .id("review-summary")
+                    .line_height(px(19.))
+                    .line_clamp(2)
+                    .text_color(rgb(color))
+                    .child(summary.clone())
+                    .tooltip(move |w, cx| Tooltip::new(summary.clone()).build(w, cx)),
+            );
         }
         if let Some(bar) = progress(&sl["todo"]) {
             item = item.child(bar);
         }
-        let show_summary = yes(&sl["ready"]) && !yes(&sl["merged"]);
         item = self.card_media(item, sl, cx);
-        for (field, label) in [
-            ("changes", "Changes"),
-            ("tests", "How to test"),
-            ("checks", "Checks"),
-            ("note", "Note"),
-            ("feedback", "Feedback"),
-            ("stacked", "Depends on"),
-        ] {
-            let value = &sl[field];
-            let mut lines = list(value)
-                .iter()
-                .filter_map(Value::as_str)
-                .chain(value.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .peekable();
-            if lines.peek().is_none() {
-                continue;
-            }
-            let mut content = col()
-                .gap_1()
-                .when(self.project_width >= 560, |d| d.flex_1());
-            for line in lines {
-                content = content.child(div().line_height(px(19.)).child(line.to_owned()));
-            }
-            let section = if self.project_width >= 560 {
-                div().flex().gap_3()
-            } else {
-                col().gap_1()
-            };
+        let test = text(&sl["test"]);
+        if ready && !test.is_empty() && test != summary {
             item = item.child(
-                section
-                    .child(
-                        hint(label)
-                            .w(px(92.))
-                            .flex_none()
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(content),
+                div().flex().gap_2().child(hint("Test").flex_none()).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(2)
+                        .child(test.to_owned()),
+                ),
             );
         }
         let mut buttons = row().pt_3().border_t_1().border_color(rgb(style::BORDER));
@@ -1323,7 +1300,7 @@ impl Plugins {
                 s.act(json!({"op":"peek", "id":id}))
             }));
         }
-        if show_summary {
+        if ready {
             let stack = list(&sl["stacked"]).len();
             let label = if stack > 0 {
                 format!("Approve + land {}", stack + 1)
@@ -1346,6 +1323,16 @@ impl Plugins {
                 .child(
                     button(cx, label, move |s, _, _| {
                         s.act(json!({"op":"approve","id":approve_id}))
+                    })
+                    .when(stack > 0, |button| {
+                        let dependencies = list(&sl["stacked"])
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        button.tooltip(move |w, cx| {
+                            Tooltip::new(format!("Also lands {dependencies}")).build(w, cx)
+                        })
                     })
                     .px_3()
                     .font_weight(FontWeight::SEMIBOLD)

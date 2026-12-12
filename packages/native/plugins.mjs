@@ -40,12 +40,13 @@ const ids = [BOARD, STATS, LOOK];
 const grants = join(
   process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
   "paseo-native",
-  "allowed",
+  "allowed"
 );
 const retry = reloadRetry(0);
 const errorText = (e) => (e instanceof Error ? e.message : String(e));
 const pct = (value) => (value == null ? "–" : `${Math.round(value * 100)}%`);
-const mb = (bytes) => (bytes == null ? "–" : `${(bytes / 1048576).toFixed(1)} MB/s`);
+const mb = (bytes) =>
+  bytes == null ? "–" : `${(bytes / 1048576).toFixed(1)} MB/s`;
 const agent = (pane) => (isAgent(pane) ? pane : null);
 
 const stateRank = { stalled: 0, needs: 1, working: 2, idle: 3 };
@@ -67,7 +68,8 @@ function projectStrip(boards, focus) {
     });
   }
   projects.sort(
-    (a, b) => stateRank[a.status] - stateRank[b.status] || a.name.localeCompare(b.name),
+    (a, b) =>
+      stateRank[a.status] - stateRank[b.status] || a.name.localeCompare(b.name)
   );
   return { type: "plugin.sidebar", projects, needs, focus };
 }
@@ -90,7 +92,8 @@ function projectTitle(name) {
   return name
     .split(/[-_\s]+/)
     .map((word, i) => {
-      if (/^(?:\d+[a-z]+|[a-z]+\d+|qu|ai)$/i.test(word)) return word.toUpperCase();
+      if (/^(?:\d+[a-z]+|[a-z]+\d+|qu|ai)$/i.test(word))
+        return word.toUpperCase();
       if (i && /^(?:a|an|of|the|and|to|in)$/i.test(word)) return word;
       return word.charAt(0).toUpperCase() + word.slice(1);
     })
@@ -98,14 +101,31 @@ function projectTitle(name) {
 }
 
 function activity(live, question) {
-  return plainText(question || live?.todo?.current || live?.intent || live?.said, 320);
+  return plainText(
+    question || live?.todo?.current || live?.intent || live?.said,
+    320
+  );
+}
+
+function firstPoint(value) {
+  const entry = Array.isArray(value)
+    ? value.find((line) => line.trim())
+    : value;
+  return plainText(entry?.trim().split("\n", 1)[0], 160);
 }
 
 function busyAgents(board) {
   const active = new Set();
-  for (const worker of [board.hub, ...board.hub.sides, ...board.spawns, ...board.slices]) {
+  for (const worker of [
+    board.hub,
+    ...board.hub.sides,
+    ...board.spawns,
+    ...board.slices,
+  ]) {
     if (worker.live?.busy)
-      active.add(worker.live.pane || worker.pane || worker.owner_pane || worker);
+      active.add(
+        worker.live.pane || worker.pane || worker.owner_pane || worker
+      );
   }
   return active.size;
 }
@@ -123,7 +143,10 @@ function boardEvent({ boards, now }, focus) {
       lastActive: ago(b.idle_s),
     }));
     projects.sort(
-      (a, b) => b.attention - a.attention || b.open - a.open || a.name.localeCompare(b.name),
+      (a, b) =>
+        b.attention - a.attention ||
+        b.open - a.open ||
+        a.name.localeCompare(b.name)
     );
     return { type: "plugin.board", focus, projects };
   }
@@ -158,8 +181,14 @@ function boardEvent({ boards, now }, focus) {
     agent: agent(item.pane || item.live?.pane),
     busy: !!item.live?.busy,
     activity: activity(item.live, item.live?.ask?.text),
-    elapsed: item.live?.busy && item.live.turn_s != null ? short(item.live.turn_s) : null,
-    todo: item.live?.todo && { done: item.live.todo.done, total: item.live.todo.total },
+    elapsed:
+      item.live?.busy && item.live.turn_s != null
+        ? short(item.live.turn_s)
+        : null,
+    todo: item.live?.todo && {
+      done: item.live.todo.done,
+      total: item.live.todo.total,
+    },
   });
   const groups = sections(b).map((group) => ({
     id: group.id,
@@ -178,17 +207,22 @@ function boardEvent({ boards, now }, focus) {
       ready: s.status === "ready",
       working: s.status === "working",
       trace: sliceTrace(s),
-      ask: s.ask?.body || s.ask?.text || s.live?.ask?.body || s.live?.ask?.text,
-      activity: activity(s.live),
+      ask: oneLine(
+        s.ask?.text || s.ask?.body || s.live?.ask?.text || s.live?.ask?.body
+      ),
+      activity: s.status === "working" ? activity(s.live) : undefined,
       updated: ago(s.updated_ago),
-      todo: s.live?.todo,
-      where: s.where,
-      changes: s.changes,
-      checks: s.checks,
-      tests: typeof s.test === "string" ? [s.test] : s.test,
-      note: s.note,
-      feedback: s.feedback,
-      reason: s.landing?.reason || s.closed?.reason,
+      todo:
+        s.status === "working" && s.live?.todo
+          ? { done: s.live.todo.done, total: s.live.todo.total }
+          : undefined,
+      changes: s.status === "ready" ? firstPoint(s.changes) : undefined,
+      test: s.status === "ready" ? firstPoint(s.test) : undefined,
+      reason: oneLine(
+        s.landing?.reason ||
+          s.closed?.reason ||
+          (["blocked", "failed"].includes(s.status) ? s.note : undefined)
+      ),
       shots: s.shots,
       sheet: s.sheet,
       videos: s.videos,
@@ -208,9 +242,15 @@ function boardEvent({ boards, now }, focus) {
     groups,
     hub: worker({ ...b.hub, pane: hubPane(b) }, "Orchestrator"),
     sides: b.hub.sides.map((side, i) =>
-      worker(side, `Side agent ${i + 1}`, `side:${side.pane || side.live?.pane || i}`),
+      worker(
+        side,
+        `Side agent ${i + 1}`,
+        `side:${side.pane || side.live?.pane || i}`
+      )
     ),
-    spawns: b.spawns.map((sp) => worker(sp, sp.title || sp.id, `spawn:${sp.id}`)),
+    spawns: b.spawns.map((sp) =>
+      worker(sp, sp.title || sp.id, `spawn:${sp.id}`)
+    ),
     actions: b.actions.filter((a) => !HIDDEN_ACTIONS[a.id]),
     copies: b.copies,
     unreleased: b.unreleased,
@@ -234,7 +274,9 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
     [
       "Memory",
       pct(s.memUsed),
-      `${((s.mem.total - s.mem.available) / 1048576).toFixed(1)} / ${(s.mem.total / 1048576).toFixed(1)} GiB`,
+      `${((s.mem.total - s.mem.available) / 1048576).toFixed(1)} / ${(
+        s.mem.total / 1048576
+      ).toFixed(1)} GiB`,
       s.memUsed,
     ],
     [
@@ -255,7 +297,7 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
     const { iface, rx, tx, speed } = s.net;
     metrics.push(
       ["Download", mb(rx), iface, speed && rx / speed],
-      ["Upload", mb(tx), iface, speed && tx / speed],
+      ["Upload", mb(tx), iface, speed && tx / speed]
     );
   }
   const event = { type: "plugin.stats", sample, error, host: s.host, metrics };
@@ -281,14 +323,16 @@ export function install(_client, emit, core, upload) {
   const feeds = new Map();
   const hubRequests = new Map();
   let hub = { repo: null, agent: null };
-  const allowed = (id) => catalog.some((p) => p.id === id && p.allowed && p.status === "running");
+  const allowed = (id) =>
+    catalog.some((p) => p.id === id && p.allowed && p.status === "running");
   let agents = [];
   let lastStrip;
   let warmed = new Set();
   const adhoc = installAdhoc(core, emit, query);
   const preferences = desktopSettings(core, emit);
   const needDetail = () => visible && page === "machine" && allowed(STATS);
-  const report = (source, message) => emit({ type: "plugin.error", source, message });
+  const report = (source, message) =>
+    emit({ type: "plugin.error", source, message });
 
   // Retry queries across plugin reloads, not writes: after a lost response we
   // cannot tell if verify already started a job or approved a slice.
@@ -319,18 +363,26 @@ export function install(_client, emit, core, upload) {
   async function startHub(op = "hub-start") {
     const { repo } = hub;
     if (!visible || !repo || !allowed(BOARD) || hub.missing) return;
-    if (hubRequests.has(repo)) throw new Error("Orchestrator is already starting");
+    if (hubRequests.has(repo))
+      throw new Error("Orchestrator is already starting");
     const request = { target: hub, op };
     const { signal } = connection;
     hubRequests.set(repo, request);
     const current = () =>
-      !signal.aborted && allowed(BOARD) && hub === request.target && !hub.missing;
+      !signal.aborted &&
+      allowed(BOARD) &&
+      hub === request.target &&
+      !hub.missing;
     dock(null);
     try {
       for (let attempt = 0; ; attempt++) {
         try {
-          const result = await core.invokePluginRpc(BOARD, "board.act", { repo, action: { op } });
-          if (!isAgent(result.pane)) throw new Error("No Paseo orchestrator returned by verify");
+          const result = await core.invokePluginRpc(BOARD, "board.act", {
+            repo,
+            action: { op },
+          });
+          if (!isAgent(result.pane))
+            throw new Error("No Paseo orchestrator returned by verify");
           if (current() && !hub.agent) dock(result.pane);
           return;
         } catch (error) {
@@ -385,7 +437,10 @@ export function install(_client, emit, core, upload) {
   }
 
   function watch(id, method, input, enabled, project) {
-    const key = JSON.stringify([input, method === "board.watch" && visible && page === "board"]);
+    const key = JSON.stringify([
+      input,
+      method === "board.watch" && visible && page === "board",
+    ]);
     if (enabled && feeds.get(method)?.key === key) return;
     stopFeed(method);
     if (!enabled) return;
@@ -394,7 +449,8 @@ export function install(_client, emit, core, upload) {
     const closed = (error) => {
       if (feeds.get(method) !== feed || feed.timer) return;
       const message = `${errorText(error || "Plugin stopped")} · Reconnecting…`;
-      if (method === "desktop.watch") emit({ type: "plugin.preference-error", message });
+      if (method === "desktop.watch")
+        emit({ type: "plugin.preference-error", message });
       else report(id, message);
       feed.timer = setTimeout(() => {
         stopFeed(method);
@@ -402,13 +458,16 @@ export function install(_client, emit, core, upload) {
       }, 3000);
     };
     try {
-      const sub = core.observePluginRpc(id, method, input, { signal: feed.controller.signal });
+      const sub = core.observePluginRpc(id, method, input, {
+        signal: feed.controller.signal,
+      });
       feed.subscription = sub;
       sub.subscribe({
         snapshot() {},
         update(message) {
           if (feeds.get(method) !== feed) return;
-          if (message.type === "plugin.rpc.closed") return closed(message.payload.error);
+          if (message.type === "plugin.rpc.closed")
+            return closed(message.payload.error);
           if (message.type !== "plugin.rpc.event") return;
           try {
             const event = project(message.payload.event);
@@ -428,7 +487,12 @@ export function install(_client, emit, core, upload) {
   async function usage() {
     const request = (usageRequest = new AbortController());
     try {
-      const { providers } = await query(STATS, "usage.strip", {}, request.signal);
+      const { providers } = await query(
+        STATS,
+        "usage.strip",
+        {},
+        request.signal
+      );
       emit({ type: "plugin.usage", providers });
     } catch (error) {
       if (!request.signal.aborted) report("usage", errorText(error));
@@ -470,7 +534,9 @@ export function install(_client, emit, core, upload) {
       hub.pane = undefined;
     }
     watch(BOARD, "desktop.watch", {}, allowed(BOARD), preferences.apply);
-    watch(STATS, "stats.watch", { detail }, allowed(STATS), (event) => statsEvent(event, detail));
+    watch(STATS, "stats.watch", { detail }, allowed(STATS), (event) =>
+      statsEvent(event, detail)
+    );
     if (allowed(STATS) && !usageRequest) void usage();
     if (!allowed(STATS)) {
       emit({ type: "plugin.stats" });
@@ -502,7 +568,14 @@ export function install(_client, emit, core, upload) {
         const key = createHash("sha256")
           .update(JSON.stringify([server, id, path, remote, npm?.integrity]))
           .digest("hex");
-        return { id, path, status, error, key, allowed: existsSync(join(grants, key)) };
+        return {
+          id,
+          path,
+          status,
+          error,
+          key,
+          allowed: existsSync(join(grants, key)),
+        };
       });
       publish();
     } catch (error) {
@@ -529,7 +602,8 @@ export function install(_client, emit, core, upload) {
 
   async function handle(c) {
     if (c.type.startsWith("adhoc.")) {
-      if (!allowed(BOARD)) throw new Error("Allow Projects in plugin access first.");
+      if (!allowed(BOARD))
+        throw new Error("Allow Projects in plugin access first.");
       return adhoc.handle(c);
     }
     if (c.type === "plugin.visible") {
@@ -539,7 +613,7 @@ export function install(_client, emit, core, upload) {
     }
     if (c.type === "plugin.page") {
       page = c.page;
-      focus = page === "board" ? (c.repo ?? null) : null;
+      focus = page === "board" ? c.repo ?? null : null;
       if (focus !== hub.repo) hub = { repo: focus };
       sync();
       return;
@@ -562,7 +636,11 @@ export function install(_client, emit, core, upload) {
     if (c.type === "plugin.refresh") return discover();
     if (c.type === "plugin.allow") {
       const plugin = catalog.find((p) => p.key && p.key === c.key);
-      if (!plugin) return report("catalog", "Plugin changed. Refresh Access and try again.");
+      if (!plugin)
+        return report(
+          "catalog",
+          "Plugin changed. Refresh Access and try again."
+        );
       try {
         const marker = join(grants, plugin.key);
         if (c.allow) {
@@ -579,23 +657,38 @@ export function install(_client, emit, core, upload) {
     const signal = connection?.signal;
     if (c.type === "plugin.look") {
       const { id, callId, command } = c;
-      const result = { type: "plugin.look", id, callId, running: c.running === true };
+      const result = {
+        type: "plugin.look",
+        id,
+        callId,
+        running: c.running === true,
+      };
       if (c.running) result.command = command;
       try {
         if (!signal) throw new Error("Not connected");
         if (c.running) {
-          const shell = await query(LOOK, "look.shell-view", { command }, signal);
+          const shell = await query(
+            LOOK,
+            "look.shell-view",
+            { command },
+            signal
+          );
           if (allowed(LOOK)) emit({ ...result, shell });
           return;
         }
         const args = { agentId: id, callId };
-        const get = (method, more) => query(LOOK, method, { ...args, ...more }, signal);
+        const get = (method, more) =>
+          query(LOOK, method, { ...args, ...more }, signal);
         // Paseo can mark the call done just before OMP flushes the JSONL row.
         let toolCall, shell;
         for (let attempt = 0; attempt <= 15; attempt++) {
           [toolCall, shell] = await Promise.all([
-            !toolCall || toolCall.pending ? get("look.tool-call", { lean: true }) : toolCall,
-            command && (!shell || shell.pending) ? get("look.shell-view", { command }) : shell,
+            !toolCall || toolCall.pending
+              ? get("look.tool-call", { lean: true })
+              : toolCall,
+            command && (!shell || shell.pending)
+              ? get("look.shell-view", { command })
+              : shell,
           ]);
           if (!allowed(LOOK)) return;
           const done = !(toolCall.pending || shell?.pending) || attempt === 15;
@@ -613,11 +706,14 @@ export function install(_client, emit, core, upload) {
     const id = method === "stats.refresh" ? STATS : BOARD;
     const result = { type: "plugin.result", token };
     try {
-      if (!allowed(id) || !signal) throw new Error(`${id} unavailable. Check Projects → Access.`);
+      if (!allowed(id) || !signal)
+        throw new Error(`${id} unavailable. Check Projects → Access.`);
       let output;
       if (["notes.read", "media.image", "media.audio"].includes(method)) {
         output = await query(id, method, input, signal);
-      } else if (["board.act", "stats.refresh", "notes.write"].includes(method)) {
+      } else if (
+        ["board.act", "stats.refresh", "notes.write"].includes(method)
+      ) {
         const op = method === "board.act" && input.action.op;
         if (op === "hub-start" || op === "hub-restart") {
           if (!visible || input.repo !== hub.repo || hub.missing)
@@ -640,7 +736,9 @@ export function install(_client, emit, core, upload) {
           if (op) {
             output = {
               agent: op === "spawn" ? agent(output.pane) : null,
-              message: ["unreleased", "peek"].includes(op) ? "" : oneLine(output.message, 300),
+              message: ["unreleased", "peek"].includes(op)
+                ? ""
+                : oneLine(output.message, 300),
             };
           }
         }
