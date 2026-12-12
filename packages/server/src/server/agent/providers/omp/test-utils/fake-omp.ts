@@ -131,6 +131,8 @@ export class FakeOmpSession implements OmpRuntimeSession {
     streamingBehavior?: "steer" | "followUp";
   }> = [];
   readonly compactRequests: Array<{ customInstructions?: string }> = [];
+  clearContextRequests = 0;
+  clearContextError: Error | null = null;
   readonly setAutoCompactionRequests: boolean[] = [];
   readonly subagentSubscriptionRequests: FakeOmpSubagentSubscriptionLevel[] = [];
   readonly subagentMessageRequests: OmpSubagentMessagesSelector[] = [];
@@ -286,6 +288,16 @@ export class FakeOmpSession implements OmpRuntimeSession {
     this.compactRequests.push(customInstructions === undefined ? {} : { customInstructions });
     if (this.compactError) {
       throw this.compactError;
+    }
+  }
+
+  async clearContext(): Promise<void> {
+    this.clearContextRequests += 1;
+    if (this.clearContextError) throw this.clearContextError;
+    for (const report of [this.state, this.stats]) {
+      if (report.contextUsage) {
+        report.contextUsage = { ...report.contextUsage, tokens: 0, percent: 0 };
+      }
     }
   }
 

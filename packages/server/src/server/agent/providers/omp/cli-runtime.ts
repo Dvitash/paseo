@@ -204,6 +204,10 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     );
   }
 
+  async clearContext(): Promise<void> {
+    await this.request({ type: "clear_context" });
+  }
+
   async setAutoCompaction(enabled: boolean): Promise<void> {
     await this.request({ type: "set_auto_compaction", enabled });
   }

@@ -830,12 +830,18 @@ impl Composer {
         }
         let text = self.input.read(cx).value();
         let command = text.trim();
-        let session_command = matches!(command, "/resume" | "/fork");
+        let clear = command == "/clear" && self.selection().provider == "omp";
+        let session_command = clear || matches!(command, "/resume" | "/fork");
         if queue && self.draft {
             self.notice = Some("Start a chat with Enter before queueing a message".into());
         } else if queue && session_command {
             self.notice = Some("Use Enter to run a session command".into());
-        } else if session_command {
+        } else if clear && (self.draft || self.staged.is_some()) {
+            self.notice = Some("Start an OMP session before clearing context".into());
+        } else if clear && matches!(self.agent.status.as_str(), "running" | "waiting") {
+            self.notice =
+                Some("Wait for the current turn to finish before clearing context".into());
+        } else if session_command && !clear {
             if self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
             } else if command == "/resume" {
@@ -1562,9 +1568,13 @@ impl Render for Composer {
             let text = self.input.read(cx).value();
             let mut commands = div().flex().gap_2();
             let mut visible = false;
-            for (name, label) in [("/resume", "Resume a session"), ("/fork", "Fork this chat")] {
+            for (name, label) in [
+                ("/resume", "Resume a session"),
+                ("/fork", "Fork this chat"),
+                ("/clear", "Clear context, keep this session"),
+            ] {
                 if name.starts_with(text.as_str())
-                    && (name != "/fork" || (!self.draft && self.agent.provider == "omp"))
+                    && (name == "/resume" || (!self.draft && self.agent.provider == "omp"))
                 {
                     visible = true;
                     commands = commands.child(

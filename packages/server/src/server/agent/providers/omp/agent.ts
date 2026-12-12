@@ -1637,6 +1637,25 @@ export class OmpAgentSession implements AgentSession {
     }
     this.live = true;
     const commandName = parsed.commandName.toLowerCase();
+    if (commandName === "clear" && !parsed.args) {
+      return {
+        run: async ({ emit }) => {
+          if (this.activeTurnId || this.manualCompactionRunning) {
+            throw new Error("Wait for the current turn to finish before clearing context.");
+          }
+          if (this.runtimeDead) await this.replaceRuntime(this.currentModeId ?? "full");
+          await this.runtimeSession.clearContext();
+          this.clearComposerPredictions();
+          this.lastReply = null;
+          await this.usagePoller.refresh();
+          emit({
+            type: "timeline",
+            provider: this.provider,
+            item: { type: "assistant_message", text: "Context cleared." },
+          });
+        },
+      };
+    }
     if (commandName === "compact") {
       return {
         run: async ({ emit }) => {

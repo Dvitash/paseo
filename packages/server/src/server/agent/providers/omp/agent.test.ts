@@ -90,6 +90,45 @@ test("keeps the draft Fast control hidden when OMP does not report Fast state", 
   expect(runtime.latestSession().closed).toBe(true);
 });
 
+test("/clear resets OMP context and publishes fresh usage without a model turn", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const session = await client.createSession({ provider: "omp", cwd: process.cwd() });
+  onTestFinished(() => session.close());
+  const original = runtime.latestSession();
+  original.stats = { contextUsage: { tokens: 132442, contextWindow: 272000 } };
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  expect(session.tryHandleOutOfBand?.("/clear the logs")).toBeNull();
+  const handler = session.tryHandleOutOfBand?.(" /clear ");
+  await handler!.run({ emit: (event) => events.push(event) });
+  expect(runtime.latestSession()).toBe(original);
+  expect(original.prompts).toEqual([]);
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "usage_updated",
+      usage: expect.objectContaining({
+        contextWindowUsedTokens: 0,
+        contextWindowMaxTokens: 272000,
+      }),
+    }),
+  );
+  expect(events.at(-1)).toMatchObject({ type: "timeline", item: { text: "Context cleared." } });
+
+  events.length = 0;
+  original.clearContextError = new Error("Session busy");
+  await expect(handler!.run({ emit: (event) => events.push(event) })).rejects.toThrow(
+    "Session busy",
+  );
+  expect(events).toEqual([]);
+
+  await session.startTurn("work");
+  await expect(handler!.run({ emit: (event) => events.push(event) })).rejects.toThrow(
+    "current turn",
+  );
+  expect(original.clearContextRequests).toBe(2);
+});
+
 test("an idle follow-up is submitted as a prompt so OMP can start a turn", async () => {
   const runtime = new FakeOmp();
   const client = new OmpAgentClient({ logger: createTestLogger(), runtime });

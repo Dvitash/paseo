@@ -61,6 +61,7 @@ export interface OmpRuntimeSession {
   // idle OMP starts a run with it.
   prompt(input: OmpPromptInput): Promise<OmpPromptAck>;
   compact(customInstructions?: string): Promise<void>;
+  clearContext(): Promise<void>;
   setAutoCompaction(enabled: boolean): Promise<void>;
   abort(canRetire?: () => boolean): Promise<void>;
   getState(): Promise<OmpSessionState>;

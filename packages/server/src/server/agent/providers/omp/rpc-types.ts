@@ -608,6 +608,7 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("compact"),
     customInstructions: z.string().optional(),
   }),
+  z.object({ ...OmpCommandBase, type: z.literal("clear_context") }),
   z.object({ ...OmpCommandBase, type: z.literal("set_auto_compaction"), enabled: z.boolean() }),
   z.object({ ...OmpCommandBase, type: z.literal("abort") }),
   z.object({ ...OmpCommandBase, type: z.literal("get_state") }),

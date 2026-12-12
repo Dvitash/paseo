@@ -4,6 +4,12 @@ import { OmpAvailableCommandsUpdateEventSchema, type OmpAvailableCommand } from 
 
 export const OMP_HANDLED_BUILTIN_SLASH_COMMANDS: readonly AgentSlashCommand[] = [
   {
+    name: "clear",
+    description: "Clear conversation context without leaving this session",
+    argumentHint: "",
+    kind: "command",
+  },
+  {
     name: "compact",
     description: "Manually compact the session context",
     argumentHint: "[instructions]",
