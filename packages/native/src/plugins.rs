@@ -42,6 +42,8 @@ pub struct Plugins {
     repo: Option<String>,
     board: Value,
     projects: projects::Overview,
+    pub(crate) preferences: Value,
+    pub(crate) preference_error: String,
     stats: Value,
     usage: Value,
     errors: HashMap<String, String>,
@@ -192,6 +194,8 @@ impl Plugins {
             repo: None,
             board: Value::Null,
             projects: projects::Overview::new(window, cx),
+            preferences: Value::Null,
+            preference_error: String::new(),
             stats: Value::Null,
             usage: Value::Null,
             errors: HashMap::new(),
@@ -216,6 +220,13 @@ impl Plugins {
 
     pub fn event(&mut self, e: &Value, cx: &mut Context<Self>) {
         match text(&e["type"]) {
+            "plugin.preferences" => {
+                self.preferences = e["settings"].clone();
+                self.preference_error.clear();
+            }
+            "plugin.preference-error" => {
+                self.preference_error = text(&e["message"]).to_owned();
+            }
             "plugin.catalog" => {
                 self.errors.remove("catalog");
                 self.catalog = e["plugins"].clone();
@@ -1501,6 +1512,7 @@ impl Render for Plugins {
                 col().child(hint("Waiting for the project board…")),
             )
         } else {
+            root = root.child(self.project_filters(cx).px_3().pt_3());
             ("projects", self.projects(cx))
         };
         root.child(

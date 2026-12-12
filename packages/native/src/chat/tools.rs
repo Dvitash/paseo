@@ -8,6 +8,65 @@ const EXPANDED_BYTES: usize = 128 * 1024;
 pub(super) struct State {
     started: Option<Instant>,
     cells: Vec<Disclosure>,
+    write: Option<Box<WritePreview>>,
+}
+
+// A write's visible tail moves as lines arrive. Keep the text and its byte
+// ranges together until the next colored tail is ready, even across row updates.
+#[derive(Default)]
+struct WritePreview {
+    shown: RichText,
+    language: SharedString,
+    pending: Option<Task<()>>,
+}
+
+impl WritePreview {
+    fn update(
+        &mut self,
+        key: &SharedString,
+        text: &SharedString,
+        language: &SharedString,
+        cx: &mut Context<Chat>,
+    ) {
+        if self.pending.is_some() || (self.shown.text == *text && self.language == *language) {
+            return;
+        }
+        let key = key.clone();
+        let text = text.clone();
+        let language = language.clone();
+        let job = cx.background_spawn(async move {
+            let spans = syntax_spans(&text, &language);
+            (
+                RichText {
+                    text,
+                    spans,
+                    ..Default::default()
+                },
+                language,
+            )
+        });
+        self.pending = Some(cx.spawn(async move |this, cx| {
+            let (shown, language) = job.await;
+            let _ = this.update(cx, |chat, cx| {
+                let Some(row) = chat.timeline.rows.get_mut(&key) else {
+                    return;
+                };
+                let Some(write) = &mut row.tools.write else {
+                    return;
+                };
+                write.shown = shown;
+                write.language = language;
+                write.pending = None;
+                let index = row.index;
+                let pinned = chat.timeline.at_end();
+                chat.timeline.invalidate(index);
+                if pinned {
+                    chat.timeline.latest();
+                }
+                cx.notify();
+            });
+        }));
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -797,7 +856,15 @@ impl Card {
                                         MUTED
                                     }))
                                 })
-                                .child(body.render(i))
+                                .child(
+                                    if i == 0
+                                        && let Some(write) = &row.tools.write
+                                    {
+                                        write.shown.render(i)
+                                    } else {
+                                        body.render(i)
+                                    },
+                                )
                                 .into_any_element(),
                             block => block.render(i, media, cx),
                         }
@@ -887,10 +954,25 @@ pub(super) fn render(
             }
             doc.cards.push(card);
         }
-        doc.highlight(key.clone(), cx);
+        if msg.category() != "write" {
+            doc.highlight(key.clone(), cx);
+        }
         row.document = Some(doc);
     }
     let doc = row.document.as_ref().unwrap();
+    // At most one job per write. A repaint after completion picks up the
+    // newest chunk, skipping intermediate updates if the stream is faster.
+    if msg.category() == "write"
+        && let Some(Block::Code { body, language, .. }) = doc.blocks.first()
+        && !language.is_empty()
+    {
+        row.tools
+            .write
+            .get_or_insert_with(Default::default)
+            .update(key, &body.text, language, cx);
+    } else {
+        row.tools.write = None;
+    }
     div().w_full().min_w_0().flex().flex_col().children(
         doc.cards
             .iter()

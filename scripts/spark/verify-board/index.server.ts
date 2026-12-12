@@ -12,10 +12,13 @@ import {
 } from "./server/board";
 import { readAudio, readImage } from "./server/media";
 import { readOmpAgentTitles, readOmpDefaultModel } from "./server/omp-meta";
+import { desktopPreferences } from "./server/preferences";
 import { boardWatcher } from "./server/watch";
 import {
   boardAct,
   boardWatch,
+  desktopUpdate,
+  desktopWatch,
   diffMeta,
   diffPatch,
   gameIcons,
@@ -60,6 +63,11 @@ export default function contribute(server: PluginServerContext) {
     const stop = boardWatcher.subscribe((event) => void push(event), focus);
     signal.addEventListener("abort", stop, { once: true });
   });
+  server.handle(desktopWatch, (_, { push, signal }) => {
+    const stop = desktopPreferences.subscribe((event) => void push(event));
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  server.handle(desktopUpdate, (patch) => desktopPreferences.update(patch));
   server.handle(boardAct, act);
   server.handle(gameIcons, refreshGameIcons);
   server.handle(mediaImage, readImage);
@@ -76,5 +84,6 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     stopTending();
     boardWatcher.stop();
+    desktopPreferences.stop();
   };
 }

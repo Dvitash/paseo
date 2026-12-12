@@ -196,6 +196,7 @@ impl Workspace {
                     "Ctrl+N    New workspace",
                     "Ctrl+K    Search",
                     "Ctrl+L    Focus composer",
+                    "Ctrl+Enter    Queue message",
                     "Ctrl+Shift+A    New chat",
                     "Ctrl+Shift+T    Terminal",
                     "Ctrl+\\    Toggle split",
@@ -258,6 +259,143 @@ impl Workspace {
             _ => {}
         }
         body
+    }
+
+    fn choose_sound(&self, cx: &mut Context<Self>) {
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose completion sound".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let selection = dialog.await;
+            let _ = this.update(cx, |s, c| match selection {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(file) = paths.first() {
+                        s.sender
+                            .send(json!({"type":"plugin.preferences","file":file}));
+                    }
+                }
+                Ok(Ok(None)) => (),
+                _ => {
+                    s.plugins.update(c, |plugins, _| {
+                        plugins.preference_error = "Could not open the file picker.".into();
+                    });
+                    c.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn alert_settings(&self, cx: &Context<Self>) -> Div {
+        let plugins = self.plugins.read(cx);
+        let prefs = &plugins.preferences;
+        let mut body = v_flex().gap_1().p_1().child(
+            div()
+                .px_2()
+                .py_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("When an agent finishes"),
+        );
+        if !self.board_allowed {
+            return body.child(
+                menu_row("allow-board", "plug", "Allow Projects to sync settings")
+                    .on_click(cx.listener(|s, _, w, c| s.show_board("access", None, false, w, c))),
+            );
+        }
+        if !plugins.preference_error.is_empty() {
+            body = body.child(
+                div()
+                    .px_2()
+                    .text_color(rgb(0xff9299))
+                    .child(plugins.preference_error.clone()),
+            );
+        }
+        if prefs.is_null() {
+            return body.child(
+                div()
+                    .px_2()
+                    .text_color(rgb(SOFT))
+                    .child("Loading settings…"),
+            );
+        }
+        for (key, glyph, label) in [
+            ("notifications", "bell", "Desktop notification"),
+            ("sound", "volume-2", "Play a sound"),
+        ] {
+            let enabled = prefs[key] == true;
+            body = body.child(
+                menu_row(key, glyph, label)
+                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .w(px(30.))
+                            .h(px(17.))
+                            .p(px(3.))
+                            .rounded_full()
+                            .bg(rgb(if enabled { ACCENT } else { BUBBLE }))
+                            .when(enabled, |d| d.justify_end())
+                            .child(div().size(px(11.)).rounded_full().bg(rgb(if enabled {
+                                SIDE
+                            } else {
+                                FG
+                            }))),
+                    )
+                    .on_click(cx.listener(move |s, _, _, _| {
+                        s.sender
+                            .send(json!({"type":"plugin.preferences","patch":{(key):!enabled}}));
+                    })),
+            );
+        }
+        let custom = prefs["audio"].as_str();
+        body = body
+            .child(div().h(px(1.)).bg(rgb(BORDER)).my_1())
+            .child(
+                div()
+                    .px_2()
+                    .text_color(rgb(SOFT))
+                    .truncate()
+                    .child(custom.unwrap_or("System ding").to_owned()),
+            )
+            .child(
+                menu_row("preview-sound", "play", "Preview sound").on_click(cx.listener(
+                    |s, _, _, _| {
+                        s.sender
+                            .send(json!({"type":"plugin.preferences","preview":true}));
+                    },
+                )),
+            )
+            .child(
+                menu_row("select-sound", "folder-open", "Choose sound file…")
+                    .on_click(cx.listener(|s, _, _, c| s.choose_sound(c))),
+            );
+        if custom.is_some() {
+            body = body.child(
+                menu_row("reset-sound", "rotate-ccw", "Use system ding").on_click(cx.listener(
+                    |s, _, _, _| {
+                        s.sender
+                            .send(json!({"type":"plugin.preferences","patch":{"audio":null}}));
+                    },
+                )),
+            );
+        }
+        body.child(
+            div()
+                .px_2()
+                .text_size(px(12.))
+                .text_color(rgb(SOFT))
+                .child("WAV, MP3, OGG, Opus or FLAC · up to 512 KB"),
+        )
+        .child(
+            div()
+                .px_2()
+                .pb_1()
+                .text_size(px(12.))
+                .text_color(rgb(SOFT))
+                .child("Settings and sound sync across desktops."),
+        )
     }
 
     pub(super) fn overlay(&self, panel: &'static str, cx: &Context<Self>) -> AnyElement {
@@ -324,6 +462,7 @@ impl Workspace {
             }
             "settings" => items.extend([
                 ("display", "settings-2", "Display preferences"),
+                ("alerts", "bell", "Completion alerts"),
                 ("providers", "plug", "Providers"),
                 ("projects", "layout-dashboard", "Projects and plugins"),
                 ("help", "keyboard", "Keyboard shortcuts"),
@@ -335,9 +474,11 @@ impl Workspace {
             "usage" => items.push(("usage", "refresh-cw", "Refresh usage")),
             _ => {}
         }
-        let info = matches!(panel, "help" | "providers" | "hosts" | "usage");
+        let info = matches!(panel, "help" | "providers" | "hosts" | "usage" | "alerts");
         let mut content = v_flex().w_full();
-        if info {
+        if panel == "alerts" {
+            content = self.alert_settings(cx);
+        } else if info {
             content = self.info_rows(panel, content);
         }
         if panel == "folders" {

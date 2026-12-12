@@ -30,6 +30,7 @@ import {
 } from "../../scripts/spark/verify-board/client/model.ts";
 import { reloadRetry } from "../../scripts/spark/verify-board/client/reload.ts";
 import { installAdhoc } from "./adhoc.mjs";
+import { desktopSettings } from "./desktop.mjs";
 
 const BOARD = "verify-board",
   STATS = "machine-stats",
@@ -84,12 +85,36 @@ function projectInfo(b) {
   };
 }
 
+function projectTitle(name) {
+  return name
+    .split(/[-_\s]+/)
+    .map((word, i) => {
+      if (/^(?:\d+[a-z]+|[a-z]+\d+|qu|ai)$/i.test(word)) return word.toUpperCase();
+      if (i && /^(?:a|an|of|the|and|to|in)$/i.test(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(" ");
+}
+
+function busyAgents(board) {
+  const active = new Set();
+  for (const worker of [board.hub, ...board.hub.sides, ...board.spawns, ...board.slices]) {
+    if (worker.live?.busy)
+      active.add(worker.live.pane || worker.pane || worker.owner_pane || worker);
+  }
+  return active.size;
+}
+
 // Only send the list or the selected project's display data, never the tool traces.
 function boardEvent({ boards }, focus) {
   if (focus == null) {
     const projects = boards.map((b) => ({
       repo: b.repo,
       ...projectInfo(b),
+      title: projectTitle(boardName(b)),
+      banner: b.banner,
+      agents: busyAgents(b),
+      idle: b.idle_s,
       lastActive: ago(b.idle_s),
     }));
     projects.sort(
@@ -230,6 +255,7 @@ export function install(_client, emit, core) {
   let agents = [];
   let lastStrip;
   const adhoc = installAdhoc(core, emit, query);
+  const preferences = desktopSettings(core, emit);
   const needDetail = () => visible && page === "machine" && allowed(STATS);
   const report = (source, message) => emit({ type: "plugin.error", source, message });
 
@@ -250,27 +276,29 @@ export function install(_client, emit, core) {
     }
   }
 
-  function stopFeed(id) {
-    const feed = feeds.get(id);
+  function stopFeed(method) {
+    const feed = feeds.get(method);
     if (!feed) return;
-    feeds.delete(id);
+    feeds.delete(method);
     clearTimeout(feed.timer);
     feed.controller.abort();
     void feed.subscription?.release().catch(() => {});
   }
 
   function watch(id, method, input, enabled, project) {
-    const key = JSON.stringify([input, id === BOARD && visible && page === "board"]);
-    if (enabled && feeds.get(id)?.key === key) return;
-    stopFeed(id);
+    const key = JSON.stringify([input, method === "board.watch" && visible && page === "board"]);
+    if (enabled && feeds.get(method)?.key === key) return;
+    stopFeed(method);
     if (!enabled) return;
     const feed = { key, controller: new AbortController() };
-    feeds.set(id, feed);
+    feeds.set(method, feed);
     const closed = (error) => {
-      if (feeds.get(id) !== feed || feed.timer) return;
-      report(id, `${errorText(error || "Plugin stopped")} · Reconnecting…`);
+      if (feeds.get(method) !== feed || feed.timer) return;
+      const message = `${errorText(error || "Plugin stopped")} · Reconnecting…`;
+      if (method === "desktop.watch") emit({ type: "plugin.preference-error", message });
+      else report(id, message);
       feed.timer = setTimeout(() => {
-        stopFeed(id);
+        stopFeed(method);
         sync();
       }, 3000);
     };
@@ -280,7 +308,7 @@ export function install(_client, emit, core) {
       sub.subscribe({
         snapshot() {},
         update(message) {
-          if (feeds.get(id) !== feed) return;
+          if (feeds.get(method) !== feed) return;
           if (message.type === "plugin.rpc.closed") return closed(message.payload.error);
           if (message.type !== "plugin.rpc.event") return;
           try {
@@ -324,6 +352,7 @@ export function install(_client, emit, core) {
       if (visible && page === "board") return boardEvent(event, repo);
     });
     if (!allowed(BOARD)) lastStrip = undefined;
+    watch(BOARD, "desktop.watch", {}, allowed(BOARD), preferences.apply);
     watch(STATS, "stats.watch", { detail }, allowed(STATS), (event) => statsEvent(event, detail));
     if (allowed(STATS) && !usageRequest) void usage();
     if (!allowed(STATS)) {
@@ -395,6 +424,14 @@ export function install(_client, emit, core) {
       focus = c.repo ?? null;
       sync();
       return;
+    }
+    if (c.type === "plugin.preferences") {
+      if (!allowed(BOARD))
+        return emit({
+          type: "plugin.preference-error",
+          message: "Allow Projects in plugin access to sync settings.",
+        });
+      return preferences.handle(c);
     }
     if (c.type === "plugin.refresh") return discover();
     if (c.type === "plugin.allow") {

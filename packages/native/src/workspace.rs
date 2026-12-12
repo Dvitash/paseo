@@ -3,6 +3,7 @@ mod controls;
 mod meters;
 mod navigation;
 mod projects;
+mod queue;
 mod sidebar;
 mod tracks;
 mod views;
@@ -286,7 +287,7 @@ impl Workspace {
                 self.directory(event, window, cx);
             }
             "usage" => self.usage = event,
-            "subagents" | "background" => {
+            "subagents" | "background" | "queue" => {
                 let Some(Tab {
                     page: Page::Conversation(view),
                     ..
@@ -294,14 +295,17 @@ impl Workspace {
                 else {
                     return;
                 };
-                let children = kind == "subagents";
-                let Value::Array(items) = event["items"].take() else {
-                    return;
-                };
-                if children {
-                    view.tracks.subagents = items;
+                if kind == "queue" {
+                    view.tracks.queue = queue::Queue::new(&event);
                 } else {
-                    view.tracks.background = items;
+                    let target = if kind == "subagents" {
+                        &mut view.tracks.subagents
+                    } else {
+                        &mut view.tracks.background
+                    };
+                    if let Value::Array(items) = event["items"].take() {
+                        *target = items;
+                    }
                 }
             }
             "subagent.detail" => {
@@ -439,6 +443,7 @@ impl Workspace {
                 self.plugins.update(cx, |v, cx| v.event(&event, cx));
                 match kind {
                     "plugin.stats" => self.stats = event,
+                    "plugin.preferences" | "plugin.preference-error" => {}
                     "plugin.usage" => self.strip_usage = event["providers"].take(),
                     "plugin.catalog" => {
                         let allowed = |id: &str| {

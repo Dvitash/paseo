@@ -179,6 +179,7 @@ export const BoardSchema = z.object({
   path: str,
   kind: str,
   icon: str,
+  banner: str,
   idle_s: num,
   approved_total: num,
   merged_total: z.number().catch(0),

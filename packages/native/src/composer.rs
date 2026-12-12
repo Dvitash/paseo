@@ -864,13 +864,18 @@ impl Composer {
                     .any(|c| !c.is_whitespace()))
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready(cx) {
             return;
         }
         let text = self.input.read(cx).value();
         let command = text.trim();
-        if matches!(command, "/resume" | "/fork") {
+        let session_command = matches!(command, "/resume" | "/fork");
+        if queue && self.draft {
+            self.notice = Some("Start a chat with Enter before queueing a message".into());
+        } else if queue && session_command {
+            self.notice = Some("Use Enter to run a session command".into());
+        } else if session_command {
             if !self.files.is_empty() || self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
             } else if command == "/resume" {
@@ -886,6 +891,9 @@ impl Composer {
             let files: Vec<_> = self.files.iter().map(|(file, _)| file.path()).collect();
             let mut request =
                 json!({"type":kind, "id":self.id, "text":text.as_str(), "files":files});
+            if queue {
+                request["queue"] = Value::Bool(true);
+            }
             if self.draft || self.staged.is_some() {
                 let selected = self.selection();
                 request["cwd"] = json!(self.cwd);
@@ -1572,12 +1580,13 @@ impl Render for Composer {
             .text_size(px(TEXT_SIZE))
             .line_height(px(22.))
             .capture_action(cx.listener(Self::paste))
-            .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
+            .capture_action(cx.listener(|this, action: &input::Enter, window, cx| {
                 if !this.input.update(cx, |input, cx| {
                     input.marked_text_range(window, cx).is_some()
                 }) {
                     cx.stop_propagation();
-                    this.submit(window, cx);
+                    // Input binds secondary-enter to Ctrl+Enter on Linux.
+                    this.submit(action.secondary, window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &input::IndentInline, window, cx| {
@@ -1684,7 +1693,7 @@ impl Render for Composer {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.input
                                     .update(cx, |input, cx| input.set_value(name, window, cx));
-                                this.submit(window, cx);
+                                this.submit(false, window, cx);
                             })),
                     );
                 }
@@ -1835,6 +1844,26 @@ impl Render for Composer {
                     })),
             );
         }
+        if !self.draft && self.audio == "idle" {
+            bar = bar.child(
+                control("queue", "Queue after the current turn · Ctrl+Enter")
+                    .flex_none()
+                    .child(icon("list-end", 16.))
+                    .when(self.width >= 620., |el| {
+                        el.child("Queue").text_size(px(13.))
+                    })
+                    .when(self.width < 620., |el| el.w(px(28.)).px_0())
+                    .when(!ready, |el| el.cursor_default().text_color(rgb(DIM)))
+                    .when(ready, |el| {
+                        el.bg(rgb(SELECTED))
+                            .text_color(rgb(ACCENT))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.focus(window, cx);
+                                this.submit(true, window, cx);
+                            }))
+                    }),
+            );
+        }
         if (self.draft && self.audio == "idle") || ready || self.pending.is_some() {
             bar =
                 bar.child(
@@ -1888,7 +1917,7 @@ impl Render for Composer {
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.focus(window, cx);
-                            this.submit(window, cx);
+                            this.submit(false, window, cx);
                         })),
                 );
         }

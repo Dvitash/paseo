@@ -6,6 +6,7 @@ use sidebar::Status;
 pub(super) struct Tracks {
     pub background: Vec<Value>,
     pub subagents: Vec<Value>,
+    pub queue: queue::Queue,
 }
 
 pub(super) enum Panel {

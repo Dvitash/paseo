@@ -16,6 +16,7 @@ import {
   IMAGE_UPLOAD_MAX_BYTES,
 } from "../app/src/attachments/upload-limit.ts";
 import { AgentTimeline, subagentActivity } from "./agent-timeline.mjs";
+import { watchCompletions } from "./alerts.mjs";
 import { installHistoryFiles, withHistoryFiles } from "./history-files.mjs";
 import { featuresFromControls } from "../protocol/src/option-controls.ts";
 import { installVoice } from "./voice.mjs";
@@ -201,9 +202,12 @@ function setAgent(agent) {
   chats.get(agent.id)?.setPermissions(agent.pendingPermissions);
 }
 
-function agentUpdate(update) {
-  if (update.kind === "remove") agents.delete(update.agentId);
+function agentUpdate(update, track) {
+  const id = update.kind === "remove" ? update.agentId : update.agent.id;
+  if (update.kind === "remove") agents.delete(id);
   else setAgent(update.agent);
+  // Observe every push, even when a whole turn fits inside the UI's 50 ms batch.
+  track(id, agents.get(id));
 }
 
 function workspaceUpdate(update) {
@@ -230,12 +234,13 @@ async function watchDirectory(signal, kind) {
   const subscription = isAgents
     ? core.observeAgents({ ...query, signal })
     : core.observeWorkspaces({ ...query, signal });
-  const update = isAgents ? agentUpdate : workspaceUpdate;
+  const track = isAgents ? watchCompletions() : null;
+  const update = isAgents ? (delta) => agentUpdate(delta, track) : workspaceUpdate;
   let queued = [];
   subscription.subscribe({
     snapshot() {},
     update(message) {
-      if (message.type !== kind) return;
+      if (signal.aborted || message.type !== kind) return;
       if (queued) queued.push(message.payload);
       else {
         update(message.payload);
@@ -255,7 +260,10 @@ async function watchDirectory(signal, kind) {
     if (signal.aborted) return;
     if (isAgents) {
       agents.clear();
-      for (const entry of entries) setAgent(entry.agent);
+      for (const { agent } of entries) {
+        setAgent(agent);
+        track(agent.id, agents.get(agent.id), true);
+      }
       restoreLayout();
     } else {
       workspaces.clear();
@@ -323,7 +331,7 @@ async function watchModels(signal) {
   }
 }
 
-// The two feeds are host-wide, not part of the parent's chat timeline. Subscribe once,
+// The task feeds are host-wide, not part of the parent's chat timeline. Subscribe once,
 // then hydrate only visible parents. In particular, an OMP task card describes just
 // its first child; provider descriptors carry every child and its actual lifecycle.
 async function watchTracks(signal) {
@@ -331,9 +339,63 @@ async function watchTracks(signal) {
   const events = [];
   if (features?.providerSubagents) events.push("agent.provider_subagents.update");
   if (features?.agentBackgroundWork) events.push("agent.background_work.update");
-  if (!events.length) return;
+  if (!events.length && !features?.agentMessageQueue) return;
   const parents = new Map();
-  const subscription = core.observeEvents(events, { signal });
+  const subscription = events.length ? core.observeEvents(events, { signal }) : null;
+
+  // Unlike the task feeds, a queue subscription belongs to one visible agent.
+  function watchQueue(id, current) {
+    const store = core.agentQueue(id);
+    const busy = new Map();
+    function publishQueue() {
+      if (!current()) return;
+      const { status, data, error: cause } = store.getSnapshot();
+      if (status === "error") return error(cause, { type: "queue", id });
+      if (status !== "ready") return;
+      emit({
+        type: "queue",
+        id,
+        held: data.meta.held,
+        items: data.items.map((item) => {
+          const { sender } = item;
+          const text = sender.kind === "change_request_update" ? sender.url : item.text;
+          return {
+            id: item.id,
+            state: busy.get(item.id) ?? item.state,
+            text: text
+              .match(/^.{0,320}/su)[0]
+              .replace(/\s+/g, " ")
+              .trim(),
+            attachments: item.attachments?.length,
+            provider: item.providerSwitch?.provider,
+            sender: sender.title || sender.agentId,
+          };
+        }),
+      });
+    }
+    const unsubscribe = store.subscribe(publishQueue);
+    publishQueue();
+    return {
+      unsubscribe,
+      async run({ type, messageId }) {
+        if (busy.has(messageId)) return;
+        const withdraw = type === "queue.withdraw";
+        busy.set(messageId, withdraw ? "withdrawing" : "promoting");
+        publishQueue();
+        try {
+          const result = withdraw
+            ? await core.withdrawAgentQueueItem(id, messageId)
+            : await core.promoteAgentQueueItem(id, messageId, "steer");
+          if (result.reason === "already_dispatching")
+            throw new Error("Already sending this message");
+          if (result.reason === "not_found") throw new Error("This message has left the queue");
+        } finally {
+          busy.delete(messageId);
+          publishQueue();
+        }
+      },
+    };
+  }
 
   function publish(id, state) {
     emit({ type: "subagents", id, items: [...state.children.values()] });
@@ -357,6 +419,7 @@ async function watchTracks(signal) {
     const state = { children: new Map(), pending: new Set(), hasBackground: false };
     parents.set(id, state);
     const current = () => !signal.aborted && parents.get(id) === state;
+    if (features.agentMessageQueue) state.queue = watchQueue(id, current);
     if (features.providerSubagents) {
       core
         .listProviderSubagents(id)
@@ -387,7 +450,7 @@ async function watchTracks(signal) {
     }
   }
 
-  subscription.subscribe({
+  subscription?.subscribe({
     snapshot() {},
     update({ type, payload }) {
       if (signal.aborted) return;
@@ -425,9 +488,20 @@ async function watchTracks(signal) {
       publish(id, state);
     },
   });
-  await subscription.ready;
+  await subscription?.ready;
   if (signal.aborted) return;
-  trackFeed = { open, close: (id) => parents.delete(id) };
+  function close(id) {
+    parents.get(id)?.queue?.unsubscribe();
+    parents.delete(id);
+  }
+  signal.addEventListener(
+    "abort",
+    () => {
+      for (const id of parents.keys()) close(id);
+    },
+    { once: true },
+  );
+  trackFeed = { open, close, queue: (id) => parents.get(id)?.queue };
   for (const id of chats.keys()) open(id);
 }
 
@@ -657,9 +731,23 @@ async function handle(command) {
       created(id, agent);
       return;
     }
+    case "queue.withdraw":
+    case "queue.promote": {
+      const queue = trackFeed?.queue(id);
+      if (!queue) throw new Error("Message queue unavailable");
+      return queue.run(command);
+    }
     case "send": {
       await configurations.get(id);
+      if (command.queue) {
+        const features = core.getLastServerInfoMessage()?.features;
+        if (!features?.agentMessageQueue || !features.nonAgentMessageQueue) {
+          throw new Error("Update the Paseo host to queue messages");
+        }
+      }
       const { text, attachments } = withHistoryFiles(command.text, await upload(command.files));
+      const options = { attachments };
+      if (command.queue) options.activeTurnBehavior = "queue";
       if (provider && provider !== agents.get(id)?.provider) {
         const result = await core.switchAgentProvider(id, {
           provider,
@@ -667,14 +755,14 @@ async function handle(command) {
           modeId: command.mode,
           thinkingOptionId: thinking,
           text,
-          attachments,
+          ...options,
         });
         if (result.agent) {
           setAgent(result.agent);
           publishDirectory();
         }
       } else {
-        await core.sendAgentMessage(id, text, { attachments });
+        await core.sendAgentMessage(id, text, options);
       }
       emit({ type: "sent", id });
       return;

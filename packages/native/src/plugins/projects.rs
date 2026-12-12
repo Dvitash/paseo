@@ -1,4 +1,5 @@
 use super::*;
+use gpui_component::tooltip::Tooltip;
 use std::collections::{HashSet, VecDeque};
 
 pub(super) fn decode_image(out: &Value) -> Option<Arc<Image>> {
@@ -9,7 +10,7 @@ pub(super) fn decode_image(out: &Value) -> Option<Arc<Image>> {
 
 pub(super) struct Overview {
     search: Entity<InputState>,
-    columns: u16,
+    width: u32,
     pub(super) gallery: Option<String>,
     thumbnails: HashMap<String, Option<Arc<Image>>>,
     waiting: VecDeque<String>,
@@ -27,7 +28,7 @@ impl Overview {
         .detach();
         Self {
             search,
-            columns: 1,
+            width: 0,
             gallery: None,
             thumbnails: HashMap::new(),
             waiting: VecDeque::new(),
@@ -48,7 +49,7 @@ impl Overview {
     pub(super) fn load_images(&mut self, board: &Value, sender: &Sender, cx: &mut App) {
         let paths = list(&board["projects"])
             .iter()
-            .map(|p| &p["icon"])
+            .flat_map(|p| [&p["banner"], &p["icon"]])
             .chain([&board["icon"]])
             .chain(
                 list(&board["groups"])
@@ -124,31 +125,38 @@ impl Overview {
     }
 
     pub(super) fn logo(&self, project: &Value) -> Div {
+        self.emblem(project, 38.)
+    }
+
+    fn emblem(&self, project: &Value, size: f32) -> Div {
         let initials = text(&project["initials"]);
         let tile = div()
-            .size(px(38.))
+            .size(px(size))
             .flex_none()
-            .rounded(px(9.))
+            .rounded(px(size * 0.23))
             .overflow_hidden();
         if let Some(image) = self.thumbnail(text(&project["icon"])) {
             return tile.child(image.object_fit(ObjectFit::Cover));
         }
-        let colors = [GREEN, BLUE, AMBER, 0xc4abed, 0xe79a8b, 0x75cece];
-        let index = text(&project["name"])
-            .bytes()
-            .map(usize::from)
-            .sum::<usize>()
-            % colors.len();
-        let color = colors[index];
+        let color = tint(project);
         tile.flex()
             .items_center()
             .justify_center()
             .bg(rgba((color << 8) | 0x20))
             .text_color(rgb(color))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(15.))
+            .text_size(px(size * 0.39))
             .child(initials.to_owned())
     }
+}
+
+fn tint(project: &Value) -> u32 {
+    let colors = [GREEN, BLUE, AMBER, 0xc4abed, 0xe79a8b, 0x75cece];
+    colors[text(&project["name"])
+        .bytes()
+        .map(usize::from)
+        .sum::<usize>()
+        % colors.len()]
 }
 
 pub(super) fn status(project: &Value) -> Div {
@@ -170,14 +178,20 @@ pub(super) fn status(project: &Value) -> Div {
 }
 
 impl Plugins {
-    pub(super) fn projects(&self, cx: &Context<Self>) -> Div {
+    fn update_preference(&self, patch: Value) {
+        self.sender
+            .send(json!({"type":"plugin.preferences","patch":patch}));
+    }
+
+    pub(super) fn project_filters(&self, cx: &Context<Self>) -> Div {
         let projects = list(&self.board["projects"]);
         let needs = projects
             .iter()
             .filter(|p| count(&p["attention"]) > 0)
             .count();
-        let query = self.projects.search.read(cx).value().trim().to_lowercase();
-        let filters = row()
+        let alphabetical = yes(&self.preferences["alphabetical"]);
+        let compact = yes(&self.preferences["compact"]);
+        row()
             .flex_none()
             .child(
                 button(
@@ -196,41 +210,251 @@ impl Plugins {
                 }),
             )
             .child(div().flex_1())
+            .when(!self.needs_only, |d| {
+                let mut views = div()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .p(px(2.))
+                    .bg(rgb(style::SIDE));
+                for (mode, glyph, label) in
+                    [(false, "grid-2x2", "Grid"), (true, "list", "Compact list")]
+                {
+                    views =
+                        views.child(
+                            div()
+                                .id(glyph)
+                                .size(px(28.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(mode == compact, |el| el.bg(rgb(style::BUBBLE)))
+                                .hover(|s| s.bg(rgb(style::SELECTED)))
+                                .child(style::icon(glyph, 16.).text_color(rgb(
+                                    if mode == compact { style::FG } else { MUTED },
+                                )))
+                                .tooltip(move |w, c| Tooltip::new(label).build(w, c))
+                                .on_click(cx.listener(move |s, _, _, _| {
+                                    s.update_preference(json!({"compact":mode}))
+                                })),
+                        );
+                }
+                d.child(
+                    button(
+                        cx,
+                        if alphabetical { "Name" } else { "Recent" },
+                        move |s, _, _| {
+                            s.update_preference(json!({"alphabetical":!alphabetical}));
+                        },
+                    )
+                    .child(style::icon("arrow-down-up", 14.))
+                    .tooltip(move |w, c| {
+                        Tooltip::new(if alphabetical {
+                            "Sort by recent activity"
+                        } else {
+                            "Sort by name"
+                        })
+                        .build(w, c)
+                    }),
+                )
+                .child(views)
+            })
             .child(
-                div().w(px(224.)).max_w_full().child(
+                div().w(px(208.)).max_w_full().child(
                     Input::new(&self.projects.search)
                         .prefix(style::icon("search", 14.))
                         .cleanable(true)
                         .text_size(px(13.)),
                 ),
-            );
-        let columns = self.projects.columns;
-        let board = cx.weak_entity();
-        let mut view =
-            col()
+            )
+            .when(!self.preference_error.is_empty(), |d| {
+                d.child(hint(self.preference_error.clone()).text_color(rgb(RED)))
+            })
+    }
+
+    fn library_cell(
+        &self,
+        project: &Value,
+        pinned: bool,
+        compact: bool,
+        height: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let repo = text(&project["repo"]).to_owned();
+        let key = repo.clone();
+        let pin = div()
+            .id(SharedString::from(format!("pin-{repo}")))
+            .size(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(style::BUBBLE)))
+            .tooltip(move |w, c| {
+                Tooltip::new(if pinned {
+                    "Unpin project"
+                } else {
+                    "Pin project"
+                })
+                .build(w, c)
+            })
+            .child(style::icon("pin", 16.).text_color(rgb(if pinned { AMBER } else { MUTED })))
+            .on_click(cx.listener(move |s, _, _, c| {
+                c.stop_propagation();
+                s.update_preference(json!({"pin":{"repo":key,"pinned":!pinned}}));
+            }));
+        let title = title(text(&project["title"]).to_owned())
+            .text_size(px(if compact { 15. } else { 17. }))
+            .truncate();
+        let active = count(&project["agents"]);
+        let age = text(&project["lastActive"]);
+        let metadata = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .min_w_0()
+            .when(active > 0, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(rgb(GREEN))
+                        .child(style::icon("bot", 15.).text_color(rgb(GREEN)))
+                        .child(format!(
+                            "{active} active agent{}",
+                            if active == 1 { "" } else { "s" }
+                        )),
+                )
+            })
+            .when(!age.is_empty(), |d| {
+                d.child(hint(age.to_owned()).truncate())
+            });
+        let tile = div()
+            .id(SharedString::from(repo.clone()))
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(style::BORDER))
+            .bg(rgb(style::PANEL))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(style::SELECTED)).border_color(rgb(style::DIM)))
+            .on_click(cx.listener(move |s, _, _, c| {
+                s.navigate("board", Some(repo.clone()));
+                c.notify();
+            }));
+        if compact {
+            return tile
+                .h(px(54.))
+                .items_center()
+                .px_3()
                 .gap_3()
-                .child(filters)
-                .on_children_prepainted(move |children, window, _| {
-                    let width = f32::from(children[0].size.width);
-                    let next = (((width + 12.) / 292.).floor() as u16).max(1);
-                    if next != columns {
-                        let board = board.clone();
-                        window.on_next_frame(move |_, cx| {
-                            let _ = board.update(cx, |this, cx| {
-                                this.projects.columns = next;
-                                cx.notify();
-                            });
+                .child(self.projects.logo(project))
+                .child(div().flex_1().min_w_0().child(title))
+                .child(metadata)
+                .child(pin);
+        }
+        let cover = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(px(height))
+            .overflow_hidden();
+        let cover = if let Some(image) = self.projects.thumbnail(text(&project["banner"])) {
+            cover.child(image.object_fit(ObjectFit::Cover))
+        } else {
+            let color = tint(project);
+            cover
+                .bg(linear_gradient(
+                    125.,
+                    linear_color_stop(rgba((color << 8) | 0x42), 0.),
+                    linear_color_stop(rgb(style::SIDE), 1.),
+                ))
+                .child(self.projects.emblem(project, (height * 0.54).min(100.)))
+        };
+        tile.flex_col().h(px(height + 68.)).child(cover).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl_3()
+                .pr_2()
+                .py_2()
+                .child(col().flex_1().gap_1().child(title).child(metadata))
+                .child(pin),
+        )
+    }
+
+    pub(super) fn projects(&self, cx: &Context<Self>) -> Div {
+        let projects = list(&self.board["projects"]);
+        let needs = projects
+            .iter()
+            .filter(|p| count(&p["attention"]) > 0)
+            .count();
+        let query = self.projects.search.read(cx).value().trim().to_lowercase();
+        let compact = !self.needs_only && yes(&self.preferences["compact"]);
+        let width = self.projects.width;
+        let columns = if self.needs_only {
+            ((width + 12) / 292).max(1) as u16
+        } else if compact {
+            1
+        } else {
+            ((width + 12) / 248).clamp(1, 4) as u16
+        };
+        let height = (((width as f32 + 12.) / columns as f32 - 14.) * 9. / 16.)
+            .round()
+            .max(80.);
+        let board = cx.weak_entity();
+        let mut view = col()
+            .gap_3()
+            .on_children_prepainted(move |children, window, _| {
+                let Some(grid) = children.first() else { return };
+                let next = f32::from(grid.size.width).round() as u32;
+                if next != width {
+                    let board = board.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = board.update(cx, |this, cx| {
+                            this.projects.width = next;
+                            cx.notify();
                         });
-                    }
-                });
+                    });
+                }
+            });
         let mut grid = div()
             .grid()
             .grid_cols(columns)
-            .gap(px(12.))
+            .gap(px(if compact { 4. } else { 12. }))
             .w_full()
             .flex_none();
+        let pins = list(&self.preferences["pinned"]);
+        let pinned = |p: &Value| pins.contains(&p["repo"]);
+        let mut entries: Vec<_> = projects.iter().collect();
+        if !self.needs_only {
+            let alphabetical = yes(&self.preferences["alphabetical"]);
+            let idle = |p: &Value| p["idle"].as_u64().unwrap_or(u64::MAX);
+            entries.sort_by(|a, b| {
+                pinned(b)
+                    .cmp(&pinned(a))
+                    .then_with(|| {
+                        if alphabetical {
+                            std::cmp::Ordering::Equal
+                        } else {
+                            idle(a).cmp(&idle(b))
+                        }
+                    })
+                    .then_with(|| text(&a["title"]).cmp(text(&b["title"])))
+            });
+        }
         let mut any = false;
-        for project in projects {
+        for project in entries {
             let attention = count(&project["attention"]);
             if self.needs_only && attention == 0 {
                 continue;
@@ -240,10 +464,15 @@ impl Plugins {
             if !query.is_empty()
                 && !name.to_lowercase().contains(&query)
                 && !repo.to_lowercase().contains(&query)
+                && !text(&project["title"]).to_lowercase().contains(&query)
             {
                 continue;
             }
             any = true;
+            if !self.needs_only {
+                grid = grid.child(self.library_cell(project, pinned(project), compact, height, cx));
+                continue;
+            }
             let activity = text(&project["activity"]);
             let mut meta = div()
                 .flex()

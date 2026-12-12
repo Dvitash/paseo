@@ -348,6 +348,7 @@ impl Workspace {
                 let timeline = div().w_full().flex_1().min_h_0();
                 let body = if let Some(chat) = &view.chat {
                     body.child(timeline.child(chat.clone()))
+                        .children(self.queue_track(id, &view.tracks.queue, cx))
                         .children(self.composer_tracks(id, &view.tracks, cx))
                 } else {
                     body.child(timeline).child(

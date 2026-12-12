@@ -134,6 +134,7 @@ function mediaPaths(event: BoardsEvent): Set<string> {
   };
   for (const b of event.boards) {
     add(b.icon);
+    add(b.banner);
     for (const s of b.slices) {
       add(s.sheet);
       for (const shot of s.shots) {

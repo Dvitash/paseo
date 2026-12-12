@@ -8,6 +8,7 @@ import { build } from "esbuild";
 
 const names = `
   clipboard-check cpu memory-stick activity gpu arrow-down-up
+  pin grid-2x2 list bell volume-2 rotate-ccw
   plus history search calendar-clock settings-2 sliders-horizontal ellipsis-vertical ellipsis
   folder-plus folder-open folder gauge server circle-help settings inbox keyboard panel-left
   panel-right panel-right-open panel-left-open terminal square-terminal columns-2 layout-dashboard

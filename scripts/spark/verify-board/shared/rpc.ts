@@ -9,6 +9,48 @@ export const boardWatch = defineSubscription({
   event: BoardsEventSchema,
 });
 
+export const DESKTOP_AUDIO_LIMIT = 512 * 1024;
+
+export const DesktopAudioSchema = z.object({
+  name: z
+    .string()
+    .max(255)
+    .regex(/^[^/\\]+\.(wav|ogg|mp3|flac|opus)$/i)
+    .refine((name) => !name.includes("\0")),
+  base64: z
+    .string()
+    .min(1)
+    .max(4 * Math.ceil(DESKTOP_AUDIO_LIMIT / 3)),
+});
+
+export const DesktopSettingsSchema = z.object({
+  sound: z.boolean(),
+  notifications: z.boolean(),
+  pinned: z.array(z.string()),
+  compact: z.boolean(),
+  alphabetical: z.boolean(),
+  audio: DesktopAudioSchema.nullable(),
+});
+export type DesktopSettings = z.infer<typeof DesktopSettingsSchema>;
+
+export const desktopWatch = defineSubscription({
+  name: "desktop.watch",
+  input: z.object({}),
+  event: DesktopSettingsSchema,
+});
+
+const DesktopUpdateSchema = DesktopSettingsSchema.omit({ pinned: true })
+  .extend({ pin: z.object({ repo: z.string().min(1), pinned: z.boolean() }) })
+  .partial()
+  .strict();
+export type DesktopUpdate = z.infer<typeof DesktopUpdateSchema>;
+
+export const desktopUpdate = defineRpc({
+  name: "desktop.update",
+  input: DesktopUpdateSchema,
+  output: z.object({ ok: z.literal(true) }),
+});
+
 // Every `verify` call that changes the board, one op each.
 export const ActOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("approve"), id: z.string() }),
