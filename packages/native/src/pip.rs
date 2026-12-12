@@ -82,7 +82,10 @@ pub(crate) fn frame<T: 'static>(
                 .rounded_lg()
                 .border_1()
                 .border_color(rgb(BORDER))
-                .shadow_lg()
+                // The shadow shader blurs the full area behind the opaque preview.
+                .when(!crate::style::software_rendering(), |panel| {
+                    panel.shadow_lg()
+                })
                 .bg(rgb(BG))
                 .text_color(rgb(FG))
                 .overflow_hidden()

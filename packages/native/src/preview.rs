@@ -551,30 +551,40 @@ impl Render for Viewer {
                 ] {
                     header = header.child(button(glyph, hint).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            this.zoom = (this.zoom * factor).clamp(1., 8.);
-                            cx.notify();
+                            let zoom = (this.zoom * factor).clamp(1., 8.);
+                            if zoom != this.zoom {
+                                this.zoom = zoom;
+                                if zoom == 1. {
+                                    this.scroll = ScrollHandle::default();
+                                }
+                                cx.notify();
+                            }
                         },
                     )));
                 }
-                div()
-                    .relative()
-                    .size_full()
-                    .child(
-                        div()
-                            .id("image-pan")
-                            .size_full()
-                            .overflow_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(
-                                img(image.clone())
-                                    .flex_none()
-                                    .object_fit(ObjectFit::Contain)
-                                    .w(relative(self.zoom))
-                                    .h(relative(self.zoom)),
-                            ),
-                    )
-                    .scrollbar(&self.scroll, ScrollbarAxis::Both)
-                    .into_any_element()
+                let picture = img(image.clone()).object_fit(ObjectFit::Contain);
+                if self.zoom == 1. {
+                    picture.size_full().into_any_element()
+                } else {
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(
+                            div()
+                                .id("image-pan")
+                                .size_full()
+                                .overflow_scroll()
+                                .track_scroll(&self.scroll)
+                                .child(
+                                    picture
+                                        .flex_none()
+                                        .w(relative(self.zoom))
+                                        .h(relative(self.zoom)),
+                                ),
+                        )
+                        .scrollbar(&self.scroll, ScrollbarAxis::Both)
+                        .into_any_element()
+                }
             }
             Content::Text(text) => {
                 let text = text.clone();
