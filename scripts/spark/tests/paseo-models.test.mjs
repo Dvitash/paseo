@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { catalog, sliceSettings, summary, validate } from "../paseo-models.mjs";
+import { catalog, sliceSettings, validate } from "../paseo-models.mjs";
 
 function fixture() {
   const agent = {
@@ -50,7 +50,7 @@ test("provider toggles and custom models are read on each call", async () => {
   await assert.rejects(validate(client, input), /disabled/);
   entries[1].enabled = true;
   assert.equal(await validate(client, input), "model");
-  assert.match((await summary(client, {}))[1], /ultra/);
+  assert.deepEqual((await catalog(client, { provider: "codex" }))[0].models[0].thinking, ["ultra"]);
   assert.deepEqual((await catalog(client, {}))[2].models[0].thinking, []);
   await assert.rejects(validate(client, { ...input, provider: "omp" }), /exact model/);
   await assert.rejects(validate(client, { ...input, thinking: "high" }), /ultra/);

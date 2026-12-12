@@ -37,8 +37,8 @@ const client = createHostClient(listen, {
 try {
   await client.connect();
   if (input.action) {
-    const { catalog, validate, sliceSettings, summary } = await import("./paseo-models.mjs");
-    const operation = { catalog, validate, sliceSettings, summary }[input.action];
+    const { catalog, validate, sliceSettings } = await import("./paseo-models.mjs");
+    const operation = { catalog, validate, sliceSettings }[input.action];
     console.log(JSON.stringify((await operation(client, input)) ?? null));
   } else {
     const agent = await client.createAgent({

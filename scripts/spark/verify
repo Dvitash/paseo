@@ -6340,7 +6340,7 @@ def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
     out += ["", "Call shapes (generated from the tools; no --help needed):", *tool_schemas(project)]
     decisions = notes_section(repo, "Decisions")
     if decisions:
-        out += ["", f"Hub decisions ({notes_path(repo)}):", decisions]
+        out += ["", f"Project rules ({notes_path(repo)}). Ignore any agent model, provider or effort choices here:", decisions]
     return "\n".join(out)
 
 
@@ -8328,22 +8328,20 @@ def digest_lines(view: dict, me: str | None = None) -> list[str]:
     out += factory_lines(view["repo"])
     notes = notes_text(view["repo"]).strip()
     if notes:
-        out += [f"Hub notes ({notes_path(view['repo'])}), whole: the user's Decisions and the Open asks you owe, nothing else. "
-                "Most turns change nothing here. Never write what a command, the board, git, the docs or a skill can tell "
-                "(versions, releases, what's live, card state, what happened):",
-                notes]
+        out += [f"Hub notes ({notes_path(view['repo'])}), whole: only explicit standing project rules and untracked commitments. "
+                "Keep task choices on cards. Never record or apply agent settings from notes:", notes]
         extra = [line[3:].strip() for line in notes.splitlines()
                  if line.startswith("## ") and line[3:].strip().lower() not in {s.lower() for s in NOTES_SECTIONS}]
         if extra:
-            out.append(f"The notes have sections beyond Open asks and Decisions ({', '.join(extra)}): move a lasting lesson into "
-                       "the repo's docs (through a slice) or the skill that covers it, delete the rest, and drop the heading.")
+            out.append(f"The notes have sections beyond Open asks and Decisions ({', '.join(extra)}). "
+                       "Cut stale entries without deleting unclear user text.")
         asks = len(notes_section(view["repo"], "Open asks"))
         if asks > NOTES_ASKS_MAX:
             out.append(f"Open asks hold {asks} characters, over {NOTES_ASKS_MAX}: each is one line with the date, what is owed "
                        "and what triggers it. Cut status, progress and history from them this turn.")
     else:
-        out.append(f"Hub notes: none yet. Run `verify notes` to make {notes_path(view['repo'])} when the user gives a "
-                   "standing rule or an ask you can't finish now.")
+        out.append("Hub notes: none. Use `verify notes` only for explicit standing project rules or untracked commitments, "
+                   "never for model choices.")
     return out
 
 
@@ -8356,17 +8354,8 @@ def cmd_hub_digest(args) -> None:
         return
     print("\n".join(digest_lines(view, os.path.realpath(args.me) if args.me else None)))
     if backend() == "paseo":
-        print("Paseo: use hub_models before selecting settings, hub_model to inspect or change a slice. "
-              "Older hubs can run verify hub-models --repo " + repo + " or verify hub-model SLICE --repo " + repo +
-              " [--provider ID --model ID --thinking ID --prompt TEXT]. Switching providers starts a turn and needs a prompt.")
-        try:
-            rows = paseo_request(action="summary", cwd=str(repo_main(repo, Path.cwd()) or Path.cwd()), timeout=5)
-            print("Enabled providers and models grouped by [effort IDs]:", *rows, sep="\n")
-        except SystemExit:
-            print("Provider snapshot unavailable. Use hub_models for live discovery.")
-        for sid, _, rec in slice_agents(repo):
-            cfg = {**(rec.get("config") or {}), **(rec.get("runtimeInfo") or {})}
-            print(f"  {sid}: provider={rec.get('provider')} model={cfg.get('model')} thinking={cfg.get('thinkingOptionId')}")
+        print("Paseo: omit provider, model and thinking in hub_spawn to use the current defaults. "
+              "Only override on explicit request for this task. Use hub_models for choices and hub_model for live settings.")
 
 
 def shown(all_slices: list[dict]) -> list[dict]:

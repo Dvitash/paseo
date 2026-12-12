@@ -861,7 +861,7 @@ export default function (pi) {
     register({
       name: "hub_spawn",
       label: "Hub spawn",
-      description: `Start new work with a Paseo provider from hub_models (default omp). With \`slice\`, the slice (worktree, branch, board card) is made first and the agent starts in its worktree with a generated footer (paths, checks, tool schemas, the notes' Decisions); its card shows at once. Name the slice for every build task. Leave \`slice\` out only for a question or work with no worktree: that agent then runs in the ${REPO} integration checkout and shows as a starting spawn. One focused slice per spawn: state the goal, scope and how to tell it is done.`,
+      description: `Start work using the user's current defaults. Omit provider, model and thinking unless the user requests an override for this task. Give each build a focused \`slice\` name, goal, scope and acceptance criteria. The board creates its worktree and card and supplies paths, checks, tool schemas and project rules. Only omit \`slice\` for a question or work that needs no worktree: that agent runs in the ${REPO} integration checkout.`,
       parameters: z.object({
         prompt: z.string().describe("the full brief for the new slice agent"),
         title: z

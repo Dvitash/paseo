@@ -126,21 +126,3 @@ export async function sliceSettings(client, input) {
     (!thinking || actual.thinking === thinking);
   return { ...actual, outcome: queued ? "queued" : matched ? "confirmed" : "mismatch" };
 }
-
-// Keep the per-turn digest small. Full discovery can take a minute on a cold
-// provider, so use the picker snapshot here and query again before writes.
-export async function summary(client, { cwd }) {
-  const { entries } = await client.getProvidersSnapshot({ cwd });
-  return entries
-    .filter((p) => p.enabled)
-    .map((p) => {
-      const groups = new Map();
-      for (const m of p.models ?? []) {
-        const levels = (m.thinkingOptions ?? []).map((t) => t.id).join(",") || "default";
-        if (!groups.has(levels)) groups.set(levels, []);
-        groups.get(levels).push(m.id);
-      }
-      const rows = Array.from(groups, ([levels, ids]) => "[" + levels + "] " + ids.join(" "));
-      return p.provider + " (" + p.status + ") " + rows.join(" | ");
-    });
-}
