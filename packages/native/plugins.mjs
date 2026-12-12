@@ -51,13 +51,14 @@ const agent = (pane) => (isAgent(pane) ? pane : null);
 
 const stateRank = { stalled: 0, needs: 1, working: 2, idle: 3 };
 
-function projectStrip(boards, focus) {
+function projectStrip(boards, focus, pinned) {
   const projects = [];
   let needs = 0;
   for (const board of boards) {
     const attention = attentionCount(board);
     needs += attention;
-    if (board.repo !== focus && !inPlay(board)) continue;
+    if (board.repo !== focus && !pinned.has(board.repo) && !inPlay(board))
+      continue;
     projects.push({
       repo: board.repo,
       name: boardName(board),
@@ -326,7 +327,8 @@ export function install(_client, emit, core, upload) {
   const allowed = (id) =>
     catalog.some((p) => p.id === id && p.allowed && p.status === "running");
   let agents = [];
-  let lastStrip;
+  let latestBoard, lastStrip;
+  const pinned = new Set();
   let warmed = new Set();
   const adhoc = installAdhoc(core, emit, query);
   const preferences = desktopSettings(core, emit);
@@ -501,27 +503,34 @@ export function install(_client, emit, core, upload) {
     }
   }
 
+  const focusedRepo = () => (visible && page === "board" ? focus : null);
+
+  function publishStrip() {
+    if (!latestBoard) return;
+    const repo = focusedRepo();
+    const strip = projectStrip(latestBoard.boards, repo, pinned);
+    const key = JSON.stringify(strip);
+    if (lastStrip === key) return;
+    lastStrip = key;
+    emit(strip);
+    // Seed visible projects from the shared feed without extra subscriptions.
+    const next = new Set(strip.projects.slice(0, 16).map((p) => p.repo));
+    for (const id of next) {
+      if (id === repo || warmed.has(id)) continue;
+      const preview = boardEvent(latestBoard, id);
+      preview.type = "plugin.boardPreview";
+      emit(preview);
+    }
+    warmed = next;
+  }
+
   function sync() {
     const detail = needDetail();
     adhoc.sync(allowed(BOARD), agents);
-    const repo = visible && page === "board" ? focus : null;
+    const repo = focusedRepo();
     watch(BOARD, "board.watch", { focus: repo }, allowed(BOARD), (event) => {
-      const strip = projectStrip(event.boards, repo);
-      const key = JSON.stringify(strip);
-      if (lastStrip !== key) {
-        lastStrip = key;
-        emit(strip);
-        // The shared feed already contains the other projects without traces.
-        // Seed the visible sidebar once, without opening additional subscriptions.
-        const next = new Set(strip.projects.slice(0, 16).map((p) => p.repo));
-        for (const id of next) {
-          if (id === repo || warmed.has(id)) continue;
-          const preview = boardEvent(event, id);
-          preview.type = "plugin.boardPreview";
-          emit(preview);
-        }
-        warmed = next;
-      }
+      latestBoard = event;
+      publishStrip();
       if (visible && page === "board") {
         const board = boardEvent(event, repo);
         if (repo) observeHub(board);
@@ -529,11 +538,21 @@ export function install(_client, emit, core, upload) {
       }
     });
     if (!allowed(BOARD)) {
+      latestBoard = undefined;
+      pinned.clear();
       lastStrip = undefined;
       warmed.clear();
       hub.pane = undefined;
     }
-    watch(BOARD, "desktop.watch", {}, allowed(BOARD), preferences.apply);
+    watch(BOARD, "desktop.watch", {}, allowed(BOARD), (settings) => {
+      const repos = settings.pinned;
+      if (repos.length !== pinned.size || repos.some((id) => !pinned.has(id))) {
+        pinned.clear();
+        for (const id of repos) pinned.add(id);
+        publishStrip();
+      }
+      return preferences.apply(settings);
+    });
     watch(STATS, "stats.watch", { detail }, allowed(STATS), (event) =>
       statsEvent(event, detail)
     );
