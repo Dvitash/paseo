@@ -794,11 +794,20 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|s, _: &NewTerminal, w, c| s.create(s.cwd.clone(), true, false, w, c)),
             )
-            .on_action(cx.listener(|s, _: &CloseTab, w, c| {
+            .capture_action(cx.listener(|s, _: &CloseTab, w, c| {
+                c.stop_propagation();
                 if s.board_chat.is_some() {
-                    s.close_board_chat(w, c)
+                    s.close_board_chat(w, c);
                 } else if let Some(id) = s.nav.active().map(str::to_owned) {
-                    s.close(&id, w, c)
+                    // Standalone chats stay in the sidebar until archived.
+                    // The board owns the lifetime of orchestrators and slices.
+                    if s.agents
+                        .get(&id)
+                        .is_some_and(|agent| agent["verify"] != true)
+                    {
+                        s.sender.send(json!({"type":"archive","id":id}));
+                    }
+                    s.close(&id, w, c);
                 }
             }))
             .on_action(cx.listener(|s, _: &Split, w, c| s.toggle_split(w, c)))
