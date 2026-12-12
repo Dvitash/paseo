@@ -1,7 +1,7 @@
 use super::*;
 use crate::style::{BG, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon};
 use gpui_component::{input, tooltip::Tooltip};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) enum Row {
     Folder(usize, Status),
@@ -73,17 +73,7 @@ impl Status {
                 .relative()
                 .justify_center()
                 .child(dot.absolute().inset(px(4.)).bg(rgb(0x5caaf6)))
-                .child(
-                    icon("loader-circle", 14.)
-                        .text_color(rgb(0x5caaf6))
-                        .with_animation(
-                            "running",
-                            Animation::new(Duration::from_millis(900)).repeat(),
-                            |ring, t| {
-                                ring.with_transformation(Transformation::rotate(percentage(t)))
-                            },
-                        ),
-                ),
+                .child(spinner("running", 14., 0x5caaf6)),
             Self::Failed => dot.bg(rgb(0xf7796d)),
             Self::Unread => dot.bg(rgb(0x35c264)),
             Self::Idle => dot.bg(rgba(0x7175744d)),

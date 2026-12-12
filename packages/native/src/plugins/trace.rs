@@ -2,7 +2,10 @@ use super::{AMBER, BLUE, GREEN, MUTED, Plugins, RED, list, style, text};
 use crate::style::px;
 use gpui::{prelude::*, *};
 use serde_json::Value;
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 const LANES: [(&str, u32); 6] = [
     ("read", MUTED),
@@ -168,6 +171,7 @@ struct Chart {
     first: f64,
     latest: f64,
     scale: usize,
+    tick: Option<Task<()>>,
     slot: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
 }
 
@@ -230,6 +234,7 @@ impl Chart {
             first,
             latest,
             scale: 0,
+            tick: None,
             slot: None,
         }
     }
@@ -238,7 +243,7 @@ impl Chart {
         px(self.lanes.count_ones().max(1) as f32 * ROW - (ROW - BAR))
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.clock.now();
         let edge = now + LEAD;
         let width = bounds.size.width - px(GUTTER);
@@ -251,7 +256,17 @@ impl Chart {
         if width <= px(0.) {
             return;
         }
-        window.request_animation_frame();
+        if !style::software_rendering() {
+            window.request_animation_frame();
+        } else if self.tick.is_none() {
+            self.tick = Some(cx.spawn(async move |chart, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = chart.update(cx, |chart, cx| {
+                    chart.tick = None;
+                    cx.notify();
+                });
+            }));
+        }
         let need = edge - self.first;
         if need > WINDOWS[self.scale] || (self.scale > 0 && need < WINDOWS[self.scale - 1] / 2.) {
             self.scale = WINDOWS.iter().position(|w| *w >= need).unwrap_or(6);

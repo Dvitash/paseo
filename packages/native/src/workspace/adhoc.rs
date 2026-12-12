@@ -1,7 +1,7 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use sidebar::Status;
-use std::{ops::Range, time::Duration};
+use std::ops::Range;
 
 fn spawn_button(glyph: &'static str, hint: &'static str, busy: bool) -> Stateful<Div> {
     h_flex()
@@ -20,12 +20,7 @@ fn spawn_button(glyph: &'static str, hint: &'static str, busy: bool) -> Stateful
                 .child(icon(glyph, 15.).text_color(rgb(FG)))
         })
         .when(busy, |s| {
-            s.opacity(0.6)
-                .child(icon("loader-circle", 14.).with_animation(
-                    "starting",
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |ring, t| ring.with_transformation(Transformation::rotate(percentage(t))),
-                ))
+            s.opacity(0.6).child(spinner("starting", 14., SOFT))
         })
 }
 

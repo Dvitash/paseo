@@ -42,6 +42,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                style::configure_motion(window);
                 let view = cx.new(|cx| Workspace::new(window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             },

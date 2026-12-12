@@ -11,8 +11,8 @@ use gpui::{
     Animation, AnimationExt, App, ClipboardEntry, ContentMask, Context, Corner, Div, Entity,
     EntityInputHandler, ExternalPaths, Focusable, ImageFormat, KeyDownEvent, MouseButton,
     PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, Stateful, TextRun,
-    Transformation, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
-    ease_out_quint, point, prelude::*, radians, rgb, uniform_list,
+    UniformListScrollHandle, Window, anchored, canvas, deferred, div, ease_out_quint, point,
+    prelude::*, rgb, uniform_list,
 };
 use gpui_component::{
     input::{self, Input, InputEvent, InputState},
@@ -28,7 +28,7 @@ use crate::bridge::Sender;
 use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
     ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SIDE, SOFT, icon,
-    provider_icon, px,
+    provider_icon, px, spinner,
 };
 
 const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /skills";
@@ -1801,15 +1801,7 @@ impl Render for Composer {
                         })
                         .map(|el| {
                             if self.pending.is_some() {
-                                el.child(icon("loader-circle", 16.).with_animation(
-                                    "sending",
-                                    Animation::new(Duration::from_millis(850)).repeat(),
-                                    |glyph, t| {
-                                        glyph.with_transformation(Transformation::rotate(radians(
-                                            t * std::f32::consts::TAU,
-                                        )))
-                                    },
-                                ))
+                                el.child(spinner("sending", 16., SOFT))
                             } else {
                                 el.child(
                                     icon(

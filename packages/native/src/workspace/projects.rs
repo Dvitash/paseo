@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Duration;
 
 const WARNING: u32 = 0xc09664;
 const DANGER: u32 = 0xd8847b;
@@ -221,17 +220,7 @@ impl Workspace {
         if self.show_status {
             let slot = h_flex().flex_none().w(px(14.)).justify_center();
             row = row.child(if status == "working" {
-                slot.child(
-                    icon("loader-circle", 12.)
-                        .text_color(rgb(color))
-                        .with_animation(
-                            "working",
-                            Animation::new(Duration::from_millis(900)).repeat(),
-                            |ring, t| {
-                                ring.with_transformation(Transformation::rotate(percentage(t)))
-                            },
-                        ),
-                )
+                slot.child(spinner("working", 12., color))
             } else {
                 slot.child(
                     div()

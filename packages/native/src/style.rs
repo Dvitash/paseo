@@ -1,11 +1,41 @@
-use gpui::{App, AssetSource, Pixels, Result, SharedString, Styled, Svg, rgb, rgba, svg};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, AssetSource, IntoElement, Pixels, Result,
+    SharedString, Styled, Svg, Transformation, Window, percentage, rgb, rgba, svg,
+};
 use gpui_component::Theme;
-use std::{borrow::Cow, cell::Cell};
+use std::{borrow::Cow, cell::Cell, time::Duration};
 
 // GPUI handles monitor DPI. These are design pixels on the UI thread;
 // measured bounds and pointer coordinates are already in window pixels.
 thread_local! {
     static ZOOM: Cell<i64> = const { Cell::new(100) };
+    static SOFTWARE_RENDERING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn configure_motion(window: &Window) {
+    SOFTWARE_RENDERING.set(
+        window
+            .gpu_specs()
+            .is_some_and(|gpu| gpu.is_software_emulated),
+    );
+}
+
+pub(crate) fn software_rendering() -> bool {
+    SOFTWARE_RENDERING.get()
+}
+
+// One rotating status icon would make Mesa repaint the entire window at display speed.
+pub(crate) fn spinner(id: &'static str, size: f32, color: u32) -> AnyElement {
+    let ring = icon("loader-circle", size).text_color(rgb(color));
+    if software_rendering() {
+        return ring.into_any_element();
+    }
+    ring.with_animation(
+        id,
+        Animation::new(Duration::from_millis(900)).repeat(),
+        |ring, t| ring.with_transformation(Transformation::rotate(percentage(t))),
+    )
+    .into_any_element()
 }
 
 pub(crate) fn zoom() -> i64 {
