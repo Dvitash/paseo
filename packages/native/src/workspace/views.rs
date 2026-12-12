@@ -519,6 +519,7 @@ impl Workspace {
                 cx.listener(move |s, _, _, c| {
                     if s.nav.pane != index {
                         s.nav.pane = index;
+                        s.record_visit(c);
                         s.track_panel = None;
                         let tab = &s.tabs[&s.nav.visible[index]];
                         if !tab.cwd.is_empty() {
@@ -725,9 +726,26 @@ impl Render for Workspace {
         } else {
             area = area.child(content);
         }
+        let navigate = cx.listener(Self::mouse_navigation);
         div()
             .track_focus(&self.focus)
             .relative()
+            // Capture at the window, including over occluding PiP and menu hitboxes.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, w, c| {
+                            if phase == DispatchPhase::Capture
+                                && let MouseButton::Navigate(direction) = event.button
+                            {
+                                navigate(&direction, w, c);
+                            }
+                        });
+                    },
+                )
+                .absolute(),
+            )
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(FG))

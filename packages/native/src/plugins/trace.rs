@@ -20,7 +20,17 @@ const GUTTER: f32 = 44.;
 
 // The static scroller and animated canvases are siblings. GPUI marks all ancestors of
 // an animating view dirty, so nesting the canvases would rebuild every card per frame.
-struct Project(WeakEntity<Plugins>);
+pub(super) struct Project(WeakEntity<Plugins>);
+
+impl Project {
+    pub(super) fn new(cx: &mut Context<Plugins>) -> Entity<Self> {
+        let owner = cx.entity();
+        cx.new(|cx| {
+            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+            Self(owner.downgrade())
+        })
+    }
+}
 
 impl Render for Project {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -29,10 +39,11 @@ impl Render for Project {
                 div()
                     .id(SharedString::from(format!(
                         "project:{}",
-                        text(&plugins.board["focus"])
+                        plugins.repo.as_deref().unwrap_or_default()
                     )))
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&plugins.view.scroll)
                     .p_3()
                     .child(plugins.project(cx))
             })
@@ -52,45 +63,31 @@ impl Clock {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Timelines {
-    project: Entity<Project>,
     charts: HashMap<String, Entity<Chart>>,
     clock: Option<Clock>,
 }
 
 impl Timelines {
-    pub fn new(cx: &mut Context<Plugins>) -> Self {
-        let owner = cx.entity();
-        let project = cx.new(|cx| {
-            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
-            Project(owner.downgrade())
-        });
-        Self {
-            project,
-            charts: HashMap::new(),
-            clock: None,
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.charts.clear();
-    }
-
-    pub fn project(&self) -> Div {
+    pub(super) fn project(&self, project: &Entity<Project>) -> Div {
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .child(
-                AnyView::from(self.project.clone()).cached(StyleRefinement::default().size_full()),
-            )
+            .child(AnyView::from(project.clone()).cached(StyleRefinement::default().size_full()))
             .children(self.charts.values().cloned())
     }
 
-    pub fn project_data(&mut self, event: &Value, cx: &mut Context<Plugins>) -> Value {
+    pub(super) fn project_data(
+        &mut self,
+        event: &Value,
+        project: EntityId,
+        cx: &mut Context<Plugins>,
+    ) -> Value {
         let (Some(traces), Some(daemon)) = (event["traces"].as_object(), event["now"].as_f64())
         else {
-            self.clear();
+            self.charts.clear();
             return event.clone();
         };
         // Keep the least delayed sample, unless the daemon's clock stepped backwards.
@@ -104,7 +101,7 @@ impl Timelines {
         self.clock = Some(clock);
         self.charts.retain(|key, _| traces.contains_key(key));
         for (key, trace) in traces {
-            let chart = Chart::new(trace, clock, self.project.entity_id());
+            let chart = Chart::new(trace, clock, project);
             if let Some(view) = self.charts.get(key) {
                 view.update(cx, |old, _| {
                     *old = Chart {

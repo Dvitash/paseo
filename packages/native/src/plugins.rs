@@ -14,7 +14,10 @@ use gpui_component::{
 };
 use serde_json::{Value, json};
 pub(crate) use spawn::NewSlice;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 const BOARD: &str = "verify-board";
 const STATS: &str = "machine-stats";
@@ -42,15 +45,68 @@ struct Request {
     input: Value,
 }
 
+#[derive(Default)]
+struct BoardView {
+    timelines: trace::Timelines,
+    scroll: ScrollHandle,
+    quick_runs: HashMap<String, Entity<WorkingDots>>,
+    merged: bool,
+    expanded: Option<String>,
+    gallery: Option<String>,
+}
+
+#[derive(Default)]
+struct BoardCache {
+    library: Value,
+    library_scroll: ScrollHandle,
+    recent: VecDeque<(Value, BoardView)>,
+    previews: VecDeque<Value>,
+}
+
+impl BoardCache {
+    fn preview(&mut self, event: &Value) {
+        if self
+            .recent
+            .iter()
+            .any(|(b, _)| b["focus"] == event["focus"])
+        {
+            return;
+        }
+        self.previews.retain(|b| b["focus"] != event["focus"]);
+        self.previews.push_front(event.clone());
+        self.previews.truncate(16);
+    }
+
+    // Move the rendered state with its snapshot. Cold previews have a separate
+    // budget so incoming sidebar data can't evict a recently visited project.
+    fn switch(&mut self, repo: Option<&str>, board: &mut Value, view: &mut BoardView) {
+        let next = repo.and_then(|repo| {
+            if let Some(i) = self.recent.iter().position(|(b, _)| b["focus"] == repo) {
+                return self.recent.remove(i);
+            }
+            let i = self.previews.iter().position(|b| b["focus"] == repo)?;
+            Some((self.previews.remove(i)?, BoardView::default()))
+        });
+        let (next_board, next_view) = next.unwrap_or_default();
+        let previous = std::mem::replace(board, next_board);
+        let previous_view = std::mem::replace(view, next_view);
+        if !previous.is_null() && !yes(&previous["missing"]) {
+            self.recent.push_front((previous, previous_view));
+            self.recent.truncate(8);
+        }
+    }
+}
+
 pub struct Plugins {
     sender: Sender,
     catalog: Value,
     page: &'static str,
     repo: Option<String>,
     board: Value,
-    timelines: trace::Timelines,
+    view: BoardView,
+    cache: BoardCache,
+    project_view: Entity<trace::Project>,
     model_labels: HashMap<String, SharedString>,
-    quick_runs: HashMap<String, Entity<WorkingDots>>,
     quick_choice: Option<String>,
     projects: projects::Overview,
     pub(crate) preferences: Value,
@@ -60,9 +116,7 @@ pub struct Plugins {
     errors: HashMap<String, String>,
     message: String,
     needs_only: bool,
-    merged: bool,
     show_memory: bool,
-    expanded: Option<String>,
     form: Option<Form>,
     pub(crate) slice_prompt: Option<Entity<spawn::NewSlice>>,
     inspect: Option<(&'static str, Value, Value)>,
@@ -224,9 +278,10 @@ impl Plugins {
             catalog: Value::Null,
             repo: None,
             board: Value::Null,
-            timelines: trace::Timelines::new(cx),
+            view: BoardView::default(),
+            cache: BoardCache::default(),
+            project_view: trace::Project::new(cx),
             model_labels: HashMap::new(),
-            quick_runs: HashMap::new(),
             quick_choice: None,
             projects: projects::Overview::new(window, cx),
             preferences: Value::Null,
@@ -236,9 +291,7 @@ impl Plugins {
             errors: HashMap::new(),
             message: String::new(),
             needs_only: false,
-            merged: false,
             show_memory: false,
-            expanded: None,
             form: None,
             slice_prompt: None,
             inspect: None,
@@ -306,8 +359,9 @@ impl Plugins {
                 self.catalog = e["plugins"].clone();
                 if !self.enabled(BOARD) {
                     self.board = Value::Null;
-                    self.timelines.clear();
-                    self.quick_runs.clear();
+                    self.view = BoardView::default();
+                    self.cache = BoardCache::default();
+                    self.image_request = None;
                     self.projects.clear_images(cx);
                     self.errors.remove(BOARD);
                     if self.page == "board" {
@@ -324,11 +378,26 @@ impl Plugins {
                     }
                 }
             }
-            "plugin.board" if e["focus"].as_str() == self.repo.as_deref() => {
+            "plugin.boardPreview" => {
+                if self.enabled(BOARD) && e["focus"].as_str() != self.repo.as_deref() {
+                    self.cache.preview(e);
+                }
+                return;
+            }
+            "plugin.board"
+                if self.enabled(BOARD) && e["focus"].as_str() == self.repo.as_deref() =>
+            {
                 self.errors.remove(BOARD);
-                self.sync_quick_runs(e, cx);
-                self.board = self.timelines.project_data(e, cx);
-                self.projects.load_images(e, &self.sender, cx);
+                if self.repo.is_some() {
+                    self.sync_quick_runs(e, cx);
+                    self.board =
+                        self.view
+                            .timelines
+                            .project_data(e, self.project_view.entity_id(), cx);
+                } else {
+                    self.cache.library = e.clone();
+                }
+                self.load_images(cx);
             }
             "plugin.stats" => {
                 if self.page != "machine" {
@@ -354,14 +423,19 @@ impl Plugins {
                 let Some(error) = e["error"].as_str() else {
                     return;
                 };
-                if !self
-                    .quick_runs
-                    .get(id)
-                    .is_some_and(|timer| timer.entity_id().as_u64() == count(&e["token"]["timer"]))
-                {
+                let matches = |view: &BoardView| {
+                    view.quick_runs.get(id).is_some_and(|timer| {
+                        timer.entity_id().as_u64() == count(&e["token"]["timer"])
+                    })
+                };
+                if !matches(&self.view) {
+                    if let Some((_, view)) = self.cache.recent.iter_mut().find(|(_, v)| matches(v))
+                    {
+                        view.quick_runs.remove(id);
+                    }
                     return;
                 }
-                self.quick_runs.remove(id);
+                self.view.quick_runs.remove(id);
                 self.errors
                     .insert("request".into(), format!("{id}: {error}"));
             }
@@ -416,7 +490,11 @@ impl Plugins {
         cx.notify();
     }
 
-    fn clear_dialog(&mut self) {
+    pub(crate) fn has_dialog(&self) -> bool {
+        self.inspect.is_some() || self.form.is_some() || self.quick_choice.is_some()
+    }
+
+    pub(crate) fn clear_dialog(&mut self) {
         self.pending = None;
         self.form = None;
         self.slice_prompt = None;
@@ -424,6 +502,10 @@ impl Plugins {
         self.inspect = None;
         self.message.clear();
         self.errors.remove("request");
+    }
+
+    pub(crate) fn location(&self) -> (&'static str, Option<&str>, bool) {
+        (self.page, self.repo.as_deref(), self.needs_only)
     }
 
     pub(crate) fn focused_repo(&self) -> Option<&str> {
@@ -440,24 +522,39 @@ impl Plugins {
         cx: &mut Context<Self>,
     ) {
         self.needs_only = needs;
-        self.navigate(page, repo);
+        self.navigate(page, repo, cx);
         cx.notify();
     }
 
-    fn navigate(&mut self, page: &'static str, repo: Option<String>) {
+    fn navigate(&mut self, page: &'static str, repo: Option<String>, cx: &mut Context<Self>) {
         self.clear_dialog();
-        self.expanded = None;
-        self.projects.gallery = None;
-        self.merged = false;
-        if self.repo != repo {
-            self.board = Value::Null;
-            self.timelines.clear();
-            self.quick_runs.clear();
+        let switching = self.repo != repo;
+        if switching {
+            self.cache
+                .switch(repo.as_deref(), &mut self.board, &mut self.view);
         }
         self.repo = repo;
         self.page = page;
         self.sender
             .send(json!({"type":"plugin.page", "page":page, "repo":self.repo}));
+        if switching && page == "board" {
+            self.load_images(cx);
+        }
+    }
+
+    fn load_images(&mut self, cx: &mut App) {
+        let board = if self.repo.is_some() {
+            &self.board
+        } else {
+            &self.cache.library
+        };
+        self.projects.load_images(
+            board,
+            self.view.gallery.as_deref(),
+            &self.cache,
+            &self.sender,
+            cx,
+        );
     }
 
     fn rpc(&mut self, method: &'static str, input: Value) {
@@ -667,7 +764,7 @@ impl Plugins {
                 )
             })
             .when_some(progress(&worker["todo"]), |d, bar| d.child(bar))
-            .children(self.timelines.slot(worker, cx))
+            .children(self.view.timelines.slot(worker, cx))
             .when_some(self.model_labels.get(text(&worker["agent"])), |d, label| {
                 d.child(hint(label.clone()).ml_auto())
             })
@@ -704,7 +801,7 @@ impl Plugins {
     fn sync_quick_runs(&mut self, board: &Value, cx: &mut Context<Self>) {
         // Preserve a local launch through unrelated pushes (including a previous
         // result). A very short command may go straight to a new terminal result.
-        self.quick_runs.retain(|id, _| {
+        self.view.quick_runs.retain(|id, _| {
             let Some(run) = quick_run(board, id) else {
                 return false;
             };
@@ -716,9 +813,10 @@ impl Plugins {
         for action in quick_actions(board) {
             let run = &action["run"];
             let id = text(&action["id"]);
-            if run["status"] == "running" && !self.quick_runs.contains_key(id) {
+            if run["status"] == "running" && !self.view.quick_runs.contains_key(id) {
                 let elapsed = run["elapsed"].as_f64().unwrap_or_default();
-                self.quick_runs
+                self.view
+                    .quick_runs
                     .insert(id.into(), cx.new(|_| WorkingDots::timed(elapsed)));
             }
         }
@@ -728,7 +826,7 @@ impl Plugins {
         self.quick_choice = None;
         self.message.clear();
         self.errors.remove("request");
-        if self.quick_runs.contains_key(id) || quick_run(&self.board, id).is_none() {
+        if self.view.quick_runs.contains_key(id) || quick_run(&self.board, id).is_none() {
             return;
         }
         let timer = cx.new(|_| WorkingDots::timed(0.));
@@ -737,7 +835,7 @@ impl Plugins {
             "token":{"quick":id, "timer":timer.entity_id().as_u64()},
             "input":{"repo":self.repo, "action":{"op":"action-run","id":id,"choice":choice}}
         }));
-        self.quick_runs.insert(id.into(), timer);
+        self.view.quick_runs.insert(id.into(), timer);
     }
 
     fn quick_button(&self, action: &Value, cx: &Context<Self>) -> Stateful<Div> {
@@ -746,7 +844,7 @@ impl Plugins {
             format!("quick:{id}").into(),
             SharedString::new(text(&action["label"])),
         );
-        if let Some(timer) = self.quick_runs.get(id) {
+        if let Some(timer) = self.view.quick_runs.get(id) {
             return face.child(timer.clone()).text_color(rgb(BLUE));
         }
 
@@ -822,7 +920,16 @@ impl Plugins {
     }
 
     fn project(&self, cx: &Context<Self>) -> Div {
-        let b = &self.board;
+        let repo = self.repo.as_deref().unwrap_or_default();
+        let loading = self.board.is_null();
+        let b = if loading {
+            list(&self.cache.library["projects"])
+                .iter()
+                .find(|p| p["repo"] == repo)
+                .unwrap_or(&self.board)
+        } else {
+            &self.board
+        };
         let nav = row()
             .flex_none()
             .justify_between()
@@ -831,14 +938,12 @@ impl Plugins {
                 cx,
                 style::icon("arrow-left", 14.),
                 "All projects",
-                |s, _, _| s.navigate("board", None),
+                |s, _, cx| s.navigate("board", None, cx),
             ));
-        if b.is_null() || yes(&b["missing"]) {
-            return col().child(nav).child(hint(if b.is_null() {
-                "Opening project…"
-            } else {
-                "Project no longer on this board."
-            }));
+        if yes(&b["missing"]) {
+            return col()
+                .child(nav)
+                .child(hint("Project no longer on this board."));
         }
 
         let mut links = row().gap_1().child(Self::project_control(
@@ -870,18 +975,29 @@ impl Plugins {
             .min_w(px(160.))
             .items_center()
             .gap_3()
-            .child(self.projects.logo(b))
+            .when(!b.is_null(), |d| d.child(self.projects.logo(b)))
             .child(
                 col()
                     .flex_1()
                     .gap_0()
                     .child(
-                        title(text(&b["name"]).to_owned())
+                        title(b["name"].as_str().unwrap_or(repo).to_owned())
                             .text_size(px(20.))
                             .truncate(),
                     )
-                    .child(metadata),
+                    .when(!b.is_null(), |d| d.child(metadata)),
             );
+        if loading {
+            return col().gap_3().child(nav).child(identity).child(
+                card().child(hint(
+                    b["activity"]
+                        .as_str()
+                        .filter(|activity| !activity.is_empty())
+                        .unwrap_or("Loading slices…")
+                        .to_owned(),
+                )),
+            );
+        }
         let new_slice = Self::project_control(
             cx,
             style::icon("plus", 16.).text_color(rgb(style::SIDE)),
@@ -1007,7 +1123,7 @@ impl Plugins {
             if group["id"] == "merged" {
                 let recent = list(&group["slices"]).len() as u64;
                 let total = count(&b["merged"]).max(recent);
-                let arrow = if self.merged {
+                let arrow = if self.view.merged {
                     "chevron-down"
                 } else {
                     "chevron-right"
@@ -1017,7 +1133,7 @@ impl Plugins {
                         cx,
                         style::icon(arrow, 15.),
                         "Merged history",
-                        |s, _, _| s.merged = !s.merged,
+                        |s, _, _| s.view.merged = !s.view.merged,
                     )
                     .flex_none()
                     .h(px(36.))
@@ -1034,7 +1150,7 @@ impl Plugins {
                         total.to_string()
                     })),
                 );
-                if !self.merged {
+                if !self.view.merged {
                     continue;
                 }
             } else {
@@ -1063,7 +1179,7 @@ impl Plugins {
 
     fn slice(&self, sl: &Value, cx: &Context<Self>) -> Div {
         let id = text(&sl["id"]);
-        let expanded = self.expanded.as_deref() == Some(id);
+        let expanded = self.view.expanded.as_deref() == Some(id);
         let state = text(&sl["status"]);
         let mut top = row()
             .child(badge(state))
@@ -1235,7 +1351,7 @@ impl Plugins {
             buttons = buttons.child(button(
                 cx,
                 if expanded { "Show less" } else { "Details" },
-                move |s, _, _| s.expanded = (!expanded).then(|| expand_id.clone()),
+                move |s, _, _| s.view.expanded = (!expanded).then(|| expand_id.clone()),
             ));
         }
         for (label, method) in [("History", "slice.history"), ("Diff", "diff.meta")] {
@@ -1283,7 +1399,7 @@ impl Plugins {
         }
         let mut media = row();
         let shots = list(&sl["shots"]);
-        let gallery_open = self.projects.gallery.as_deref() == Some(id);
+        let gallery_open = self.view.gallery.as_deref() == Some(id);
         let visible = if gallery_open {
             shots.len()
         } else {
@@ -1334,8 +1450,8 @@ impl Plugins {
             };
             let slice_id = id.to_owned();
             media = media.child(button(cx, label, move |s, _, cx| {
-                s.projects.gallery = (!gallery_open).then(|| slice_id.clone());
-                s.projects.load_images(&s.board, &s.sender, cx);
+                s.view.gallery = (!gallery_open).then(|| slice_id.clone());
+                s.load_images(cx);
             }));
         }
         if let Some(sheet) = sl["sheet"].as_str() {
@@ -1438,7 +1554,8 @@ impl Plugins {
         if let Some(label) = self.model_labels.get(text(&sl["agent"])) {
             buttons = buttons.child(hint(label.clone()).ml_auto().flex_none());
         }
-        item.children(self.timelines.slot(sl, cx)).child(buttons)
+        item.children(self.view.timelines.slot(sl, cx))
+            .child(buttons)
     }
 
     fn image_button(cx: &Context<Self>, label: &str, path: &str) -> Stateful<Div> {
@@ -1748,8 +1865,8 @@ impl Render for Plugins {
                 .px_3()
                 .py_2()
                 .flex_none()
-                .child(button(cx, "Back to projects", |s, _, _| {
-                    s.navigate("board", None)
+                .child(button(cx, "Back to projects", |s, _, cx| {
+                    s.navigate("board", None, cx)
                 }))
                 .child(title(if self.page == "machine" && self.enabled(STATS) {
                     "Machine"
@@ -1796,8 +1913,8 @@ impl Render for Plugins {
         } else if self.page == "machine" {
             ("machine", self.machine(cx))
         } else if self.repo.is_some() {
-            return root.child(self.timelines.project());
-        } else if self.board.is_null() {
+            return root.child(self.view.timelines.project(&self.project_view));
+        } else if self.cache.library.is_null() {
             (
                 "loading",
                 col().child(hint("Waiting for the project board…")),
@@ -1812,6 +1929,9 @@ impl Render for Plugins {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .when(key == "projects", |d| {
+                    d.track_scroll(&self.cache.library_scroll)
+                })
                 .p_3()
                 .child(body),
         )

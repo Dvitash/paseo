@@ -69,14 +69,12 @@ impl Status {
                 .child("!"),
             Self::Running => h_flex()
                 .size(px(14.))
+                .flex_none()
                 .relative()
                 .justify_center()
-                .child(dot.bg(rgb(0x5caaf6)))
+                .child(dot.absolute().inset(px(4.)).bg(rgb(0x5caaf6)))
                 .child(
                     icon("loader-circle", 14.)
-                        .absolute()
-                        .top_0()
-                        .left_0()
                         .text_color(rgb(0x5caaf6))
                         .with_animation(
                             "running",
@@ -93,11 +91,13 @@ impl Status {
     }
 
     pub(super) fn corner(self, bg: u32) -> Div {
+        let size = if self == Self::Running { 14. } else { 12. };
+        let offset = px(2. - size / 2.);
         h_flex()
             .absolute()
-            .right(px(-4.))
-            .bottom(px(-4.))
-            .size(px(12.))
+            .right(offset)
+            .bottom(offset)
+            .size(px(size))
             .rounded_full()
             .justify_center()
             .bg(rgb(bg))

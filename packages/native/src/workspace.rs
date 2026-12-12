@@ -131,6 +131,7 @@ pub struct Workspace {
     sender: Sender,
     focus: FocusHandle,
     nav: Navigation,
+    trail: navigation::Trail,
     tabs: HashMap<String, Tab>,
     serial: u64,
     cwd: String,
@@ -198,18 +199,10 @@ impl Workspace {
                 this.slice_prompt = plugins.read(cx).slice_prompt.clone();
                 cx.notify();
             }
-            let repo = plugins
-                .read(cx)
-                .focused_repo()
-                .filter(|_| this.board_allowed);
-            if this.hub.as_ref().map(|hub| hub.repo.as_str()) != repo {
-                this.hub = repo.map(|repo| Hub {
-                    repo: repo.into(),
-                    agent: None,
-                    error: None,
-                });
-                this.clear_board_chat();
-                this.track_panel = None;
+            if this.nav.active() == Some(BOARD) {
+                this.record_visit(cx);
+            }
+            if this.bind_project(window, cx) {
                 if this.board_visible {
                     if this.nav.active() == Some(BOARD)
                         && this.sidebar_panel.is_none()
@@ -280,6 +273,7 @@ impl Workspace {
             search,
             path,
             nav: Navigation::default(),
+            trail: navigation::Trail::default(),
             tabs: HashMap::new(),
             serial: 0,
             cwd: env::var("PASEO_CWD").unwrap_or_default(),
@@ -456,6 +450,7 @@ impl Workspace {
                     let view = self.conversation(agent, &cwd, false, window, cx);
                     self.tabs.remove(id);
                     self.tabs.insert(agent.into(), view);
+                    self.trail.replace_draft(id, agent);
                     for key in self.nav.tabs.iter_mut().chain(&mut self.nav.visible) {
                         if key == id {
                             *key = agent.into();
@@ -539,6 +534,13 @@ impl Workspace {
                     return;
                 }
                 let agent = event["agent"].as_str();
+                if self.hub.as_ref().is_some_and(|hub| {
+                    Some(hub.repo.as_str()) == repo
+                        && hub.agent.as_deref() == agent
+                        && hub.error.as_deref() == event["error"].as_str()
+                }) {
+                    return;
+                }
                 if let Some(id) = agent {
                     self.ensure_tab(id, window, cx);
                 }
@@ -881,6 +883,7 @@ impl Workspace {
         self.clear_board_chat();
         self.track_panel = None;
         self.clear_panel(window, cx);
+        self.record_visit(cx);
         self.confirm_archive = None;
         self.path_for_terminal = None;
         self.sync_visible();

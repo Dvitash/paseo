@@ -60,7 +60,7 @@ function projectStrip(boards, focus) {
     projects.push({
       repo: board.repo,
       name: boardName(board),
-      hub: hubPane(board),
+      hub: agent(hubPane(board)),
       status: gameState(board),
       attention,
       open: openSlices(board).length,
@@ -284,6 +284,7 @@ export function install(_client, emit, core, upload) {
   const allowed = (id) => catalog.some((p) => p.id === id && p.allowed && p.status === "running");
   let agents = [];
   let lastStrip;
+  let warmed = new Set();
   const adhoc = installAdhoc(core, emit, query);
   const preferences = desktopSettings(core, emit);
   const needDetail = () => visible && page === "machine" && allowed(STATS);
@@ -446,6 +447,16 @@ export function install(_client, emit, core, upload) {
       if (lastStrip !== key) {
         lastStrip = key;
         emit(strip);
+        // The shared feed already contains the other projects without traces.
+        // Seed the visible sidebar once, without opening additional subscriptions.
+        const next = new Set(strip.projects.slice(0, 16).map((p) => p.repo));
+        for (const id of next) {
+          if (id === repo || warmed.has(id)) continue;
+          const preview = boardEvent(event, id);
+          preview.type = "plugin.boardPreview";
+          emit(preview);
+        }
+        warmed = next;
       }
       if (visible && page === "board") {
         const board = boardEvent(event, repo);
@@ -455,6 +466,7 @@ export function install(_client, emit, core, upload) {
     });
     if (!allowed(BOARD)) {
       lastStrip = undefined;
+      warmed.clear();
       hub.pane = undefined;
     }
     watch(BOARD, "desktop.watch", {}, allowed(BOARD), preferences.apply);
@@ -528,10 +540,7 @@ export function install(_client, emit, core, upload) {
     if (c.type === "plugin.page") {
       page = c.page;
       focus = page === "board" ? (c.repo ?? null) : null;
-      if (focus !== hub.repo) {
-        hub = { repo: focus };
-        dock(null);
-      }
+      if (focus !== hub.repo) hub = { repo: focus };
       sync();
       return;
     }

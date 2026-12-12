@@ -136,6 +136,7 @@ impl Workspace {
         self.sidebar_panel = Some(action);
         if matches!(action, "schedules" | "history") {
             self.clear_board_chat();
+            self.record_visit(cx);
             self.sync_visible();
         }
         if matches!(action, "search" | "history") {

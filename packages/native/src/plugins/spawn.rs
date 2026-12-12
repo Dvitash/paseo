@@ -56,7 +56,7 @@ impl Plugins {
 }
 
 impl NewSlice {
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if !self.sending {
             let _ = self.owner.update(cx, |owner, cx| {

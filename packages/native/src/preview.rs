@@ -412,7 +412,7 @@ impl Viewer {
         Self::open(preview, window, cx);
     }
 
-    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = &self.previous {
             previous.focus(window);
         }

@@ -380,7 +380,11 @@ impl Schedules {
         self.form = Some(f);
         cx.notify();
     }
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn has_dialog(&self) -> bool {
+        self.form.is_some() || self.deleting.is_some() || self.popup.is_some()
+    }
+
+    pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) {
         if self.pending {
             return;
         }
@@ -1081,9 +1085,7 @@ impl Render for Schedules {
             .text_color(rgb(FG))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape"
-                    && (this.form.is_some() || this.deleting.is_some() || this.popup.is_some())
-                {
+                if e.keystroke.key == "escape" && this.has_dialog() {
                     cx.stop_propagation();
                     this.dismiss(cx);
                     this.focus.focus(window);

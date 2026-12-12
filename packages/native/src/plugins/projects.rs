@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 pub(super) fn decode_image(out: &Value) -> Option<Arc<Image>> {
     let format = ImageFormat::from_mime_type(out["mime"].as_str()?)?;
@@ -11,7 +11,7 @@ pub(super) fn decode_image(out: &Value) -> Option<Arc<Image>> {
 pub(super) struct Overview {
     search: Entity<InputState>,
     width: u32,
-    pub(super) gallery: Option<String>,
+    prune_at: usize,
     thumbnails: HashMap<String, Option<Arc<Image>>>,
     waiting: VecDeque<String>,
     loading: HashSet<String>,
@@ -29,7 +29,7 @@ impl Overview {
         Self {
             search,
             width: 0,
-            gallery: None,
+            prune_at: 64,
             thumbnails: HashMap::new(),
             waiting: VecDeque::new(),
             loading: HashSet::new(),
@@ -39,15 +39,17 @@ impl Overview {
     pub(super) fn clear_images(&mut self, cx: &mut App) {
         self.waiting.clear();
         self.loading.clear();
+        self.prune_at = 64;
         for image in self.thumbnails.drain().filter_map(|(_, image)| image) {
             image.remove_asset(cx);
         }
     }
 
-    // Keep the list icons and only the current project's review media. Don't send
-    // base64 with every board update, or occupy the user's action request slot.
-    pub(super) fn load_images(&mut self, board: &Value, sender: &Sender, cx: &mut App) {
-        let paths = list(&board["projects"])
+    fn image_paths<'a>(
+        board: &'a Value,
+        gallery: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a str> {
+        list(&board["projects"])
             .iter()
             .flat_map(|p| [&p["banner"], &p["icon"]])
             .chain([&board["icon"]])
@@ -56,9 +58,9 @@ impl Overview {
                     .iter()
                     .filter(|g| g["id"] != "merged")
                     .flat_map(|g| list(&g["slices"]))
-                    .flat_map(|s| {
+                    .flat_map(move |s| {
                         let shots = list(&s["shots"]);
-                        let limit = if self.gallery.as_deref() == s["id"].as_str() {
+                        let limit = if gallery == s["id"].as_str() {
                             shots.len()
                         } else {
                             3
@@ -71,18 +73,38 @@ impl Overview {
                     }),
             )
             .filter_map(Value::as_str)
-            .filter(|path| !path.is_empty());
+            .filter(|path| !path.is_empty())
+    }
+
+    pub(super) fn load_images(
+        &mut self,
+        board: &Value,
+        gallery: Option<&str>,
+        cache: &BoardCache,
+        sender: &Sender,
+        cx: &mut App,
+    ) {
+        let prune = self.thumbnails.len() > self.prune_at;
         let mut current = HashSet::new();
         self.waiting.clear();
-        for path in paths {
-            if !current.insert(path) {
-                continue;
-            }
-            if !self.thumbnails.contains_key(path) && !self.loading.contains(path) {
+        for path in Self::image_paths(board, gallery) {
+            if self.thumbnails.contains_key(path) {
+                if prune {
+                    current.insert(path);
+                }
+            } else if !self.loading.contains(path) && current.insert(path) {
                 self.waiting.push_back(path.to_owned());
             }
         }
-        if board["focus"].is_null() || self.thumbnails.len() > 64 {
+        // Fetch only what's on screen. Occasionally trim assets not referenced
+        // by the library or a warm board, without rewalking every board per push.
+        if prune {
+            if board["projects"].is_null() {
+                current.extend(Self::image_paths(&cache.library, None));
+            }
+            for (saved, view) in &cache.recent {
+                current.extend(Self::image_paths(saved, view.gallery.as_deref()));
+            }
             self.thumbnails.retain(|path, image| {
                 if current.contains(path.as_str()) {
                     return true;
@@ -92,6 +114,7 @@ impl Overview {
                 }
                 false
             });
+            self.prune_at = self.thumbnails.len() + 64;
         }
         self.fetch(sender);
     }
@@ -184,7 +207,7 @@ impl Plugins {
     }
 
     pub(super) fn project_filters(&self, cx: &Context<Self>) -> Div {
-        let projects = list(&self.board["projects"]);
+        let projects = list(&self.cache.library["projects"]);
         let needs = projects
             .iter()
             .filter(|p| count(&p["attention"]) > 0)
@@ -346,7 +369,7 @@ impl Plugins {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(style::SELECTED)).border_color(rgb(style::DIM)))
             .on_click(cx.listener(move |s, _, _, c| {
-                s.navigate("board", Some(repo.clone()));
+                s.navigate("board", Some(repo.clone()), c);
                 c.notify();
             }));
         if compact {
@@ -394,7 +417,7 @@ impl Plugins {
     }
 
     pub(super) fn projects(&self, cx: &Context<Self>) -> Div {
-        let projects = list(&self.board["projects"]);
+        let projects = list(&self.cache.library["projects"]);
         let needs = projects
             .iter()
             .filter(|p| count(&p["attention"]) > 0)
@@ -527,7 +550,7 @@ impl Plugins {
                     )
                     .child(meta)
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.navigate("board", Some(repo.clone()));
+                        s.navigate("board", Some(repo.clone()), cx);
                         cx.notify();
                     })),
             );
@@ -544,5 +567,32 @@ impl Plugins {
             }));
         }
         view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BoardCache, BoardView};
+    use serde_json::json;
+
+    #[test]
+    fn cold_preview_and_late_sidebar_updates_do_not_replace_a_visited_board() {
+        let mut cache = BoardCache::default();
+        let mut board = json!({"focus":"a", "name":"Current A"});
+        let mut view = BoardView {
+            expanded: Some("review".into()),
+            ..BoardView::default()
+        };
+        cache.preview(&json!({"focus":"b", "name":"Preview B"}));
+        cache.switch(Some("b"), &mut board, &mut view);
+        assert_eq!(board["name"], "Preview B");
+        assert!(view.expanded.is_none());
+
+        cache.preview(&json!({"focus":"a", "name":"Stale A"}));
+        cache.switch(Some("unseen"), &mut board, &mut view);
+        assert!(board.is_null());
+        cache.switch(Some("a"), &mut board, &mut view);
+        assert_eq!(board["name"], "Current A");
+        assert_eq!(view.expanded.as_deref(), Some("review"));
     }
 }

@@ -19,12 +19,45 @@ impl Workspace {
     ) {
         self.plugins
             .update(c, |plugins, c| plugins.show(page, repo, needs, c));
+        // Switch the dock before open() computes subscriptions.
+        self.bind_project(w, c);
         self.open(BOARD, false, w, c);
+    }
+
+    pub(super) fn bind_project(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let repo = self
+            .plugins
+            .read(cx)
+            .focused_repo()
+            .filter(|_| self.board_allowed);
+        if self.hub.as_ref().map(|hub| hub.repo.as_str()) == repo {
+            return false;
+        }
+        let hub = repo.map(|repo| {
+            // Start the chat subscription alongside the project watch.
+            let agent = self.project_strip["projects"]
+                .as_array()
+                .and_then(|projects| projects.iter().find(|p| p["repo"] == repo))
+                .and_then(|project| project["hub"].as_str())
+                .filter(|id| self.agents.contains_key(*id));
+            Hub {
+                repo: repo.into(),
+                agent: agent.map(str::to_owned),
+                error: None,
+            }
+        });
+        if let Some(id) = hub.as_ref().and_then(|hub| hub.agent.as_deref()) {
+            self.ensure_tab(id, window, cx);
+        }
+        self.hub = hub;
+        self.clear_board_chat();
+        self.track_panel = None;
+        true
     }
 
     fn active_project(&self) -> Option<&str> {
         if self.nav.active() == Some(BOARD) {
-            self.project_strip["focus"].as_str()
+            self.hub.as_ref().map(|hub| hub.repo.as_str())
         } else {
             None
         }
