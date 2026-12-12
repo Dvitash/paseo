@@ -14,22 +14,18 @@ pub(super) enum Panel {
     Detail(String, Option<String>),
 }
 
-fn status(agent: &Value) -> Status {
-    let work = &agent["backgroundWork"];
+fn working(agent: &Value) -> bool {
     match Status::of(agent) {
-        Status::Failed => Status::Failed,
-        Status::Waiting => Status::Waiting,
-        Status::Running => Status::Running,
-        _ if work["runningCount"]
-            .as_u64()
-            .or_else(|| work["count"].as_u64())
-            .unwrap_or(0)
-            > 0 =>
-        {
-            Status::Running
+        Status::Running => true,
+        Status::Idle | Status::Unread if agent["type"] == "agent" => {
+            let work = &agent["backgroundWork"];
+            work["runningCount"]
+                .as_u64()
+                .or_else(|| work["count"].as_u64())
+                .unwrap_or(0)
+                > 0
         }
-        // A finished child stays on the track, regardless of unread state.
-        _ => Status::Idle,
+        _ => false,
     }
 }
 
@@ -91,17 +87,8 @@ impl Workspace {
                 .iter()
                 .filter(|a| a["parentSubagentId"].is_null()),
         );
-        let mut total = 0;
-        let (mut waiting, mut failed, mut working) = (0, 0, 0);
-        for child in children.clone() {
-            total += 1;
-            match status(child) {
-                Status::Waiting => waiting += 1,
-                Status::Failed => failed += 1,
-                Status::Running => working += 1,
-                _ => (),
-            }
-        }
+        let children = children.filter(|a| working(a));
+        let total = children.clone().count();
         if count == 0 && total == 0 {
             return None;
         }
@@ -136,29 +123,10 @@ impl Workspace {
         if total > 0 {
             let selected = matches!(panel, Some(Panel::Subagents | Panel::Detail(..)));
             let title = format!("{total} subagent{}", if total == 1 { "" } else { "s" });
-            let mut trigger = pill("subagents", selected);
-            for (n, state, name) in [
-                (
-                    waiting,
-                    Status::Waiting,
-                    if waiting == 1 {
-                        "needs input"
-                    } else {
-                        "need input"
-                    },
-                ),
-                (failed, Status::Failed, "failed"),
-                (working, Status::Running, "working"),
-            ] {
-                if n > 0 {
-                    trigger = trigger.child(state.mark()).child(format!("{n} {name}"));
-                }
-            }
-            if waiting + failed + working == 0 {
-                trigger = trigger.child(title.clone());
-            }
             bar = bar.child(
-                trigger
+                pill("subagents", selected)
+                    .child(Status::Running.mark())
+                    .child(format!("{total} working"))
                     .tooltip(move |w, c| Tooltip::new(title.clone()).build(w, c))
                     .on_click(cx.listener(move |s, _, _, c| {
                         s.track_panel = (!selected).then_some(Panel::Subagents);
@@ -171,7 +139,7 @@ impl Workspace {
                 Panel::Detail(child, text) => tracks
                     .subagents
                     .iter()
-                    .find(|a| a["id"] == child.as_str())
+                    .find(|a| a["id"] == child.as_str() && working(a))
                     .map(|agent| (agent, child, text)),
                 _ => None,
             };
@@ -275,24 +243,14 @@ impl Workspace {
                     for nested in tracks
                         .subagents
                         .iter()
-                        .filter(|a| a["parentSubagentId"] == child.as_str())
+                        .filter(|a| a["parentSubagentId"] == child.as_str() && working(a))
                     {
                         list = list.child(self.subagent_row(id, nested, cx));
                     }
                 }
                 _ => {
                     let mut rows: Vec<_> = children.collect();
-                    let priority = |a: &Value| match status(a) {
-                        Status::Waiting => 0,
-                        Status::Running => 1,
-                        Status::Failed => 2,
-                        _ => 3,
-                    };
-                    rows.sort_by(|a, b| {
-                        priority(a)
-                            .cmp(&priority(b))
-                            .then_with(|| string(b, "createdAt").cmp(string(a, "createdAt")))
-                    });
+                    rows.sort_by(|a, b| string(b, "createdAt").cmp(string(a, "createdAt")));
                     for agent in rows {
                         list = list.child(self.subagent_row(id, agent, cx));
                     }
@@ -317,15 +275,6 @@ impl Workspace {
         let id = string(agent, "id").to_owned();
         let native = agent["type"] == "agent";
         let title = label(agent);
-        let state = status(agent);
-        let status_label = match state {
-            Status::Running => "Working",
-            Status::Failed => "Failed",
-            Status::Waiting => "Needs input",
-            _ if agent["status"] == "canceled" => "Canceled",
-            _ if agent["status"] == "completed" => "Finished",
-            _ => "Idle",
-        };
         let subtitle = ["subtitle", "title", "model", "provider"]
             .into_iter()
             .map(|key| string(agent, key))
@@ -352,8 +301,8 @@ impl Workspace {
                         el.child(facts(subtitle.to_owned()).truncate())
                     }),
             )
-            .child(state.mark())
-            .child(facts(status_label).flex_none())
+            .child(Status::Running.mark())
+            .child(facts("Working").flex_none())
             .child(icon("chevron-right", 13.))
             .on_click(cx.listener(move |s, _, w, c| {
                 if native {
