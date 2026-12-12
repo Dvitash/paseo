@@ -310,6 +310,197 @@ impl Workspace {
             )
     }
 
+    fn chat_body(&self, id: &str, view: &Conversation, cx: &Context<Self>) -> Div {
+        let body = v_flex().w_full().flex_1().min_h_0().min_w_0();
+        let timeline = div().w_full().flex_1().min_h_0();
+        let body = if let Some(chat) = &view.chat {
+            body.child(timeline.child(chat.clone()))
+                .children(self.queue_track(id, &view.tracks.queue, cx))
+                .children(self.composer_tracks(id, &view.tracks, cx))
+        } else {
+            body.child(timeline).child(
+                h_flex()
+                    .w_full()
+                    .px(px(16.))
+                    .pb(px(10.))
+                    .justify_center()
+                    .child(
+                        h_flex().w_full().max_w(px(820.)).child(
+                            pill("import-session", "import", "Import session")
+                                .text_size(px(12.))
+                                .bg(rgb(PANEL))
+                                .on_click(
+                                    cx.listener(|s, _, w, c| s.sidebar_action("import", w, c)),
+                                ),
+                        ),
+                    ),
+            )
+        };
+        body.child(div().w_full().flex_none().child(view.composer.clone()))
+    }
+
+    fn chat_header(&self, id: Option<&str>, title: String) -> Div {
+        h_flex()
+            .w_full()
+            .h(px(40.))
+            .flex_none()
+            .gap(px(8.))
+            .px(px(12.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .when_some(id.and_then(|key| self.agents.get(key)), |s, agent| {
+                s.child(sidebar::Status::of(agent).mark())
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+    }
+
+    fn board_view(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(hub) = &self.hub else {
+            return self.plugins.clone().into_any_element();
+        };
+        let header = self
+            .chat_header(hub.agent.as_deref(), "Orchestrator".into())
+            .child(
+                div()
+                    .max_w(relative(0.5))
+                    .truncate()
+                    .text_color(rgb(SOFT))
+                    .child(folder(&hub.repo).to_owned()),
+            );
+        let mut dock = v_flex()
+            .id("orchestrator")
+            .size_full()
+            .min_w_0()
+            .overflow_hidden()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(header);
+        if let Some(id) = hub.agent.as_deref() {
+            if self.board_chat.as_deref() != Some(id)
+                && let Page::Conversation(view) = &self.tabs[id].page
+            {
+                dock = dock.child(self.chat_body(id, view, cx));
+            }
+        } else {
+            let status = v_flex()
+                .w_full()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .p(px(20.))
+                .text_color(rgb(SOFT));
+            dock = dock.child(if let Some(error) = &hub.error {
+                status.child(error.clone()).child(
+                    pill("retry-orchestrator", "refresh-cw", "Retry").on_click(cx.listener(
+                        |s, _, _, c| {
+                            if let Some(hub) = &mut s.hub {
+                                hub.error = None;
+                                s.sender
+                                    .send(json!({"type":"plugin.retryHub","repo":hub.repo}));
+                                c.notify();
+                            }
+                        },
+                    )),
+                )
+            } else {
+                status
+                    .child(sidebar::Status::Running.mark())
+                    .child("Opening orchestrator…")
+            });
+        }
+        h_resizable(("board-with-orchestrator", zoom() as usize))
+            .child(
+                resizable_panel()
+                    .size_range(px(280.)..px(10000.))
+                    .child(self.plugins.clone()),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(460.))
+                    .size_range(px(280.)..px(1000.))
+                    .child(dock),
+            )
+            .into_any_element()
+    }
+
+    fn chat_overlay(&self, id: &str, cx: &Context<Self>) -> Div {
+        let tab = &self.tabs[id];
+        let Page::Conversation(view) = &tab.page else {
+            unreachable!()
+        };
+        let header = self
+            .chat_header(Some(id), self.title(id))
+            .when(!tab.cwd.is_empty(), |s| {
+                s.child(
+                    div()
+                        .max_w(relative(0.4))
+                        .truncate()
+                        .text_color(rgb(SOFT))
+                        .child(folder(&tab.cwd).to_owned()),
+                )
+            })
+            .child(
+                tool("close-board-chat", "x", "Close chat · Esc")
+                    .on_click(cx.listener(|s, _, w, c| s.close_board_chat(w, c))),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .id("board-chat-backdrop")
+                    .bg(rgba(0x000000a8))
+                    .occlude()
+                    .on_click(cx.listener(|s, _, w, c| {
+                        c.stop_propagation();
+                        s.close_board_chat(w, c);
+                    })),
+            )
+            .child(
+                v_flex()
+                    .id("board-chat")
+                    .w(relative(0.92))
+                    .max_w(px(920.))
+                    .h(relative(0.9))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .shadow_lg()
+                    .bg(rgb(BG))
+                    .overflow_hidden()
+                    .occlude()
+                    .child(header)
+                    .child(self.chat_body(id, view, cx)),
+            )
+    }
+
+    fn escape_board_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board_chat.is_some()
+            && self.viewer.is_none()
+            && self.sidebar_panel.is_none()
+            && self.track_panel.is_none()
+            && !self
+                .active_conversation()
+                .is_some_and(|v| v.composer.read(cx).picker_open())
+        {
+            self.close_board_chat(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
     fn pane(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
         let id = &self.nav.visible[index];
         let tab = &self.tabs[id];
@@ -444,6 +635,20 @@ impl Workspace {
         let body = match self.nav.visible.len() {
             0 => self.welcome(cx).into_any_element(),
             1 => self.pane(0, cx).into_any_element(),
+            // Never mount the same chat and its input twice when a regular
+            // split already points at the board's docked agent.
+            _ if self
+                .docked_agent()
+                .is_some_and(|id| self.nav.visible.iter().any(|key| key == id)) =>
+            {
+                let board = self
+                    .nav
+                    .visible
+                    .iter()
+                    .position(|key| key == BOARD)
+                    .unwrap();
+                self.pane(board, cx).into_any_element()
+            }
             _ => h_resizable("panes")
                 .child(resizable_panel().child(self.pane(0, cx)))
                 .child(resizable_panel().child(self.pane(1, cx)))
@@ -462,14 +667,25 @@ impl Render for Workspace {
                 .active()
                 .is_some_and(|id| id != BOARD && Some(id) != self.new_workspace.as_deref())
             && !matches!(self.sidebar_panel, Some("history" | "schedules"));
-        let left = !self.sidebar_hidden && (!right || width >= px(970.));
+        let docked = self.board_visible && self.hub.is_some();
+        let min_width = if docked {
+            1140.
+        } else if right {
+            970.
+        } else {
+            720.
+        };
+        let left = !self.sidebar_hidden && width >= px(min_width);
         let mut area = h_flex().size_full();
         let content = self.content(cx);
         if left || right {
             let projects = self.projects_enabled();
             let mut layout = h_resizable((
                 "layout",
-                usize::from(projects) * 4 + usize::from(left) * 2 + usize::from(right),
+                zoom() as usize * 8
+                    + usize::from(projects) * 4
+                    + usize::from(left) * 2
+                    + usize::from(right),
             ));
             if left {
                 layout = layout.child(
@@ -566,6 +782,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|s, _: &PreviousEntry, w, c| s.step_entry(-1, w, c)))
             .on_action(|_: &Quit, _, cx| cx.quit())
             .child(area)
+            .when_some(self.board_chat.as_deref(), |s, id| {
+                s.child(self.chat_overlay(id, cx))
+            })
             .when_some(
                 self.sidebar_panel
                     .filter(|p| !matches!(*p, "history" | "schedules")),

@@ -327,6 +327,12 @@ impl Plugins {
         self.errors.remove("request");
     }
 
+    pub(crate) fn focused_repo(&self) -> Option<&str> {
+        (self.page == "board")
+            .then_some(self.repo.as_deref())
+            .flatten()
+    }
+
     pub fn show(
         &mut self,
         page: &'static str,
@@ -621,11 +627,14 @@ impl Plugins {
                             .child(hint(format!("{} merged", count(&b["merged"])))),
                     ),
             );
-        let mut view = col()
-            .gap_3()
-            .child(head.flex_none())
-            .child(overview)
-            .child(workers);
+        let mut view = col().gap_3().child(head.flex_none()).child(overview);
+        for (i, worker) in list(&b["sides"])
+            .iter()
+            .chain(list(&b["spawns"]))
+            .enumerate()
+        {
+            view = view.child(card().child(self.worker(worker, cx).id(("worker", i))));
+        }
         let mut shortcuts = row();
         for (i, a) in list(&b["actions"]).iter().enumerate() {
             let status = text(&a["run"]["status"]);

@@ -8,6 +8,7 @@ mod sidebar;
 mod tracks;
 mod views;
 
+use crate::style::px;
 use crate::{
     bridge::{self, Sender},
     chat::Chat,
@@ -186,14 +187,31 @@ impl Workspace {
         let plugins = cx.new(|cx| Plugins::new(sender.clone(), window, cx));
         let explorer = cx.new(|_| Explorer::new(sender.clone()));
         let schedules = cx.new(|cx| Schedules::new(sender.clone(), window, cx));
-        cx.subscribe_in(
-            &plugins,
-            window,
-            |this, _, action, window, cx| match action {
-                PluginAction::OpenAgent(id) => this.open(id, false, window, cx),
-                PluginAction::NewChat(cwd) => this.create(cwd.clone(), false, false, window, cx),
-            },
-        )
+        cx.observe_in(&plugins, window, |this, plugins, window, cx| {
+            let repo = plugins
+                .read(cx)
+                .focused_repo()
+                .filter(|_| this.board_allowed);
+            if this.hub.as_ref().map(|hub| hub.repo.as_str()) != repo {
+                this.hub = repo.map(|repo| Hub {
+                    repo: repo.into(),
+                    agent: None,
+                    error: None,
+                });
+                this.clear_board_chat();
+                this.track_panel = None;
+                if this.board_visible {
+                    if this.nav.active() == Some(BOARD)
+                        && this.sidebar_panel.is_none()
+                        && this.viewer.is_none()
+                    {
+                        this.focus.focus(window);
+                    }
+                    this.sync_visible();
+                }
+                cx.notify();
+            }
+        })
         .detach();
         cx.subscribe_in(&plugins, window, |this, _, action, window, cx| {
             if !this.board_visible {
@@ -408,7 +426,13 @@ impl Workspace {
                     return;
                 };
                 let draft = view.chat.is_none();
-                if draft && self.tabs.contains_key(agent) {
+                if self.board_chat.as_deref() == Some(id) {
+                    if !draft {
+                        view.composer
+                            .update(cx, |v, cx| v.event(&event, window, cx));
+                    }
+                    self.show_board_chat(agent, window, cx);
+                } else if draft && self.tabs.contains_key(agent) {
                     self.close(id, window, cx);
                     self.open(agent, false, window, cx);
                 } else if draft {
@@ -438,6 +462,12 @@ impl Workspace {
             }
             "error" | "history" | "rows" | "permissions" | "plugin.look" | "attachment.file"
             | "sessions" | "sent" => {
+                if kind == "error"
+                    && event["command"] == "open"
+                    && !self.watching.iter().any(|key| key == id)
+                {
+                    return;
+                }
                 if let Some(Tab {
                     page: Page::Conversation(view),
                     ..
@@ -483,6 +513,34 @@ impl Workspace {
                 }
             }
             "plugin.sidebar" => self.project_strip = event,
+            "plugin.hub" => {
+                // Navigation is local and can run ahead of the bridge's reply.
+                let repo = event["repo"].as_str();
+                if repo != self.plugins.read(cx).focused_repo() || !self.board_allowed {
+                    return;
+                }
+                let agent = event["agent"].as_str();
+                if let Some(id) = agent {
+                    self.ensure_tab(id, window, cx);
+                }
+                if self.docked_agent().is_some_and(|old| Some(old) != agent)
+                    && self.board_chat.is_none()
+                    && self.nav.active() == Some(BOARD)
+                    && self.sidebar_panel.is_none()
+                    && self.viewer.is_none()
+                {
+                    self.track_panel = None;
+                    self.focus.focus(window);
+                }
+                self.hub = repo.map(|repo| Hub {
+                    repo: repo.into(),
+                    agent: agent.map(str::to_owned),
+                    error: event["error"].as_str().map(str::to_owned),
+                });
+                if self.board_visible {
+                    self.sync_visible();
+                }
+            }
             _ if kind.starts_with("terminal.") => {
                 if let Some(Tab {
                     page: Page::Terminal(terminal),
@@ -674,10 +732,96 @@ impl Workspace {
         }));
     }
 
+    fn docked_agent(&self) -> Option<&str> {
+        self.hub
+            .as_ref()
+            .filter(|_| self.board_visible)?
+            .agent
+            .as_deref()
+    }
+
+    fn active_chat_id(&self) -> Option<&str> {
+        if let Some(id) = self.board_chat.as_deref() {
+            return Some(id);
+        }
+        match self.nav.active()? {
+            BOARD => self.docked_agent(),
+            id => Some(id),
+        }
+    }
+
+    fn new_board_chat(&mut self, cwd: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.serial += 1;
+        let id = format!("local:{}", self.serial);
+        let tab = self.conversation(&id, cwd, true, window, cx);
+        self.tabs.insert(id.clone(), tab);
+        self.show_board_chat(&id, window, cx);
+    }
+
+    fn show_board_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_board_chat();
+        self.dismiss(window, cx);
+        self.ensure_tab(id, window, cx);
+        self.board_chat = Some(id.into());
+        self.sync_visible();
+        if let Some(view) = self.active_conversation() {
+            view.composer.update(cx, |v, cx| v.focus(window, cx));
+        }
+    }
+
+    fn clear_board_chat(&mut self) {
+        if let Some(id) = self.board_chat.take()
+            && matches!(&self.tabs[&id].page, Page::Conversation(view) if view.chat.is_none())
+        {
+            self.tabs.remove(&id);
+        }
+    }
+
+    fn close_board_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_board_chat();
+        self.track_panel = None;
+        self.sync_visible();
+        self.focus.focus(window);
+        cx.notify();
+    }
+
+    fn mark_read(&self, id: &str) {
+        if self
+            .agents
+            .get(id)
+            .is_some_and(|a| a["attention"] == true && a["status"] != "waiting")
+        {
+            self.sender.send(json!({"type":"read","id":id}));
+        }
+    }
+
     // Keep the rendered history for instant switches, but don't send hidden chats' tokens
     // to the UI thread. Reopening a subscription backfills the missed rows.
     fn sync_visible(&mut self) {
-        let next: Vec<_> = self.nav.visible.iter().filter(|id| matches!(&self.tabs[*id].page, Page::Conversation(view) if view.chat.is_some())).cloned().collect();
+        let board = self.nav.visible.iter().any(|id| id == BOARD)
+            && !matches!(self.sidebar_panel, Some("history" | "schedules"));
+        if board != self.board_visible {
+            self.board_visible = board;
+            self.sender
+                .send(json!({"type":"plugin.visible", "visible":board}));
+        }
+        // A board chat can also be a regular tab. Subscribe once, independent
+        // of whether the daemon has published that agent in the directory yet.
+        let mut next = Vec::new();
+        for id in self
+            .nav
+            .visible
+            .iter()
+            .map(String::as_str)
+            .chain(self.docked_agent())
+            .chain(self.board_chat.as_deref())
+        {
+            if matches!(&self.tabs[id].page, Page::Conversation(view) if view.chat.is_some())
+                && !next.iter().any(|other| other == id)
+            {
+                next.push(id.to_owned());
+            }
+        }
         for id in &self.watching {
             if !next.contains(id) {
                 self.sender.send(json!({"type":"close","id":id}));

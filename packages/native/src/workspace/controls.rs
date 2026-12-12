@@ -486,7 +486,32 @@ impl Workspace {
         }
         let info = matches!(panel, "help" | "providers" | "hosts" | "usage" | "alerts");
         let mut content = v_flex().w_full();
-        if panel == "alerts" {
+        if panel == "display" {
+            let mut controls = h_flex()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .child(div().flex_1().child("Zoom"));
+            for (id, label, target) in [
+                ("smaller", "−".into(), zoom() - 10),
+                ("reset-zoom", format!("{}%", zoom()), 100),
+                ("larger", "+".into(), zoom() + 10),
+            ] {
+                controls = controls.child(
+                    div()
+                        .id(id)
+                        .rounded_md()
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .bg(rgb(SELECTED))
+                        .hover(|s| s.bg(rgb(BUBBLE)))
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, _, cx| s.change_zoom(target, cx))),
+                );
+            }
+            content = content.child(controls);
+        } else if panel == "alerts" {
             content = self.alert_settings(cx);
         } else if info {
             content = self.info_rows(panel, content);

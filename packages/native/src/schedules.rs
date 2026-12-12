@@ -1,4 +1,7 @@
-use crate::{bridge::Sender, style::*};
+use crate::{
+    bridge::Sender,
+    style::{px, *},
+};
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputEvent, InputState};
 use serde_json::{Value, json};
