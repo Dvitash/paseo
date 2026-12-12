@@ -3,6 +3,7 @@ use std::process::Command;
 fn main() {
     for path in [
         "icons.mjs",
+        "assets/providers",
         "../app/assets/icons",
         "../app/assets/images/butterfly-white.svg",
         "../app/src/components/icons",

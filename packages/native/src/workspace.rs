@@ -1,5 +1,8 @@
+mod adhoc;
 mod controls;
+mod meters;
 mod navigation;
+mod projects;
 mod sidebar;
 mod views;
 
@@ -48,6 +51,8 @@ actions!(
         Next,
         Previous,
         OpenProjects,
+        NextEntry,
+        PreviousEntry,
         Quit
     ]
 );
@@ -68,6 +73,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", Next, None),
         KeyBinding::new("ctrl-shift-tab", Previous, None),
         KeyBinding::new("ctrl-shift-p", OpenProjects, None),
+        KeyBinding::new("alt-up", PreviousEntry, None),
+        KeyBinding::new("alt-down", NextEntry, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }
@@ -113,7 +120,16 @@ pub struct Workspace {
     plugins: Entity<Plugins>,
     board_visible: bool,
     watching: Vec<String>,
-    stats: String,
+    stats: Value,
+    strip_usage: Value,
+    board_allowed: bool,
+    prefer_projects: bool,
+    project_strip: Value,
+    project_scroll: ScrollHandle,
+    adhoc: Value,
+    adhoc_scroll: UniformListScrollHandle,
+    adhoc_spawning: bool,
+    pty_tabs: HashMap<String, String>,
     agents: HashMap<String, Value>,
     order: Vec<String>,
     folders: Vec<(String, String)>,
@@ -210,7 +226,16 @@ impl Workspace {
             confirm_archive: None,
             board_visible: false,
             watching: Vec::new(),
-            stats: String::new(),
+            stats: Value::Null,
+            strip_usage: Value::Null,
+            board_allowed: false,
+            prefer_projects: true,
+            project_strip: Value::Null,
+            project_scroll: ScrollHandle::new(),
+            adhoc: Value::Null,
+            adhoc_scroll: UniformListScrollHandle::default(),
+            adhoc_spawning: false,
+            pty_tabs: HashMap::new(),
             agents: HashMap::new(),
             order: Vec::new(),
             folders: Vec::new(),
@@ -237,7 +262,7 @@ impl Workspace {
         }
     }
 
-    fn receive(&mut self, event: Value, window: &mut Window, cx: &mut Context<Self>) {
+    fn receive(&mut self, mut event: Value, window: &mut Window, cx: &mut Context<Self>) {
         let kind = string(&event, "type");
         let id = string(&event, "id");
         match kind {
@@ -352,6 +377,19 @@ impl Workspace {
                 }
                 self.error = Some(string(&event, "message").to_owned());
             }
+            "adhoc" => {
+                self.adhoc_spawning = event["spawning"] == true;
+                self.adhoc = event["rows"].take();
+            }
+            "adhoc.open" => self.open(id, false, window, cx),
+            "terminal.bound" => {
+                if self.tabs.contains_key(id) {
+                    self.pty_tabs.retain(|_, tab| tab != id);
+                    self.pty_tabs
+                        .insert(string(&event, "terminalId").into(), id.into());
+                }
+            }
+            "plugin.sidebar" => self.project_strip = event,
             _ if kind.starts_with("terminal.") => {
                 if let Some(Tab {
                     page: Page::Terminal(terminal),
@@ -364,10 +402,23 @@ impl Workspace {
             }
             _ if kind.starts_with("plugin.") => {
                 self.plugins.update(cx, |v, cx| v.event(&event, cx));
-                if kind != "plugin.stats" || self.stats == string(&event, "summary") {
-                    return;
+                match kind {
+                    "plugin.stats" => self.stats = event,
+                    "plugin.usage" => self.strip_usage = event["providers"].take(),
+                    "plugin.catalog" => {
+                        self.board_allowed =
+                            event["plugins"].as_array().into_iter().flatten().any(|p| {
+                                p["id"] == "verify-board"
+                                    && p["status"] == "running"
+                                    && p["allowed"] == true
+                            });
+                        if !self.board_allowed {
+                            self.project_strip = Value::Null;
+                            self.adhoc = Value::Null;
+                        }
+                    }
+                    _ => return,
                 }
-                self.stats = string(&event, "summary").to_owned();
             }
             _ => return,
         }
@@ -435,6 +486,7 @@ impl Workspace {
     fn restore(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = &event["display"];
         self.show_badges = prefs["badges"] != false;
+        self.prefer_projects = prefs["projects"] != false;
         self.show_status = prefs["status"] != false;
         self.sidebar_hidden = prefs["hidden"] == true;
         self.explorer_open = prefs["explorer"] == true;
@@ -448,15 +500,9 @@ impl Workspace {
                     cwd: String::new(),
                     page: Page::Projects,
                 }
-            } else if id.starts_with("pty:") {
-                let cwd = string(entry, "cwd").to_owned();
-                let term = cx.new(|cx| {
-                    Terminal::new(id.into(), cwd.clone(), self.sender.clone(), window, cx)
-                });
-                Tab {
-                    cwd,
-                    page: Page::Terminal(term),
-                }
+            } else if let Some(pty) = id.strip_prefix("pty:") {
+                self.pty_tabs.insert(pty.into(), id.into());
+                self.terminal_tab(id, string(entry, "cwd").into(), window, cx)
             } else if let Some(agent) = self.agents.get(id) {
                 self.conversation(id, string(agent, "cwd"), false, window, cx)
             } else {
@@ -490,7 +536,7 @@ impl Workspace {
     }
 
     fn remember(&self) {
-        self.sender.send(json!({"type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active(), "display":{"badges":self.show_badges,"status":self.show_status,"hidden":self.sidebar_hidden,"explorer":self.explorer_open}}));
+        self.sender.send(json!({"type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active(), "display":{"projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,"hidden":self.sidebar_hidden,"explorer":self.explorer_open}}));
     }
 
     // Keep the rendered history for instant switches, but don't send hidden chats' tokens
@@ -551,6 +597,34 @@ impl Workspace {
         cx.notify();
     }
 
+    fn terminal_tab(
+        &self,
+        id: &str,
+        cwd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Tab {
+        let term =
+            cx.new(|cx| Terminal::new(id.into(), cwd.clone(), self.sender.clone(), window, cx));
+        Tab {
+            cwd,
+            page: Page::Terminal(term),
+        }
+    }
+
+    fn open_pty(&mut self, pty: &str, cwd: &str, w: &mut Window, c: &mut Context<Self>) {
+        let id = if let Some(tab) = self.pty_tabs.get(pty) {
+            tab.clone()
+        } else {
+            let id = format!("pty:{pty}");
+            let tab = self.terminal_tab(&id, cwd.into(), w, c);
+            self.tabs.insert(id.clone(), tab);
+            self.pty_tabs.insert(pty.into(), id.clone());
+            id
+        };
+        self.open(&id, false, w, c);
+    }
+
     fn create(
         &mut self,
         cwd: String,
@@ -566,12 +640,7 @@ impl Workspace {
         self.serial += 1;
         let id = format!("local:{}", self.serial);
         let tab = if terminal {
-            let term = cx
-                .new(|cx| Terminal::new(id.clone(), cwd.clone(), self.sender.clone(), window, cx));
-            Tab {
-                cwd,
-                page: Page::Terminal(term),
-            }
+            self.terminal_tab(&id, cwd, window, cx)
         } else {
             self.conversation(&id, &cwd, true, window, cx)
         };
@@ -608,6 +677,7 @@ impl Workspace {
     fn close(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.remove(id) {
             if let Page::Terminal(_) = tab.page {
+                self.pty_tabs.retain(|_, tab| tab != id);
                 self.sender.send(json!({"type":"terminal.close","id":id}));
             }
             self.nav.close(id);

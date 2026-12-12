@@ -576,12 +576,16 @@ impl Render for Workspace {
         let mut area = h_flex().size_full();
         let content = self.content(cx);
         if left || right {
-            let mut layout = h_resizable(("layout", usize::from(left) * 2 + usize::from(right)));
+            let projects = self.projects_enabled();
+            let mut layout = h_resizable((
+                "layout",
+                usize::from(projects) * 4 + usize::from(left) * 2 + usize::from(right),
+            ));
             if left {
                 layout = layout.child(
                     resizable_panel()
-                        .size(px(320.))
-                        .size_range(px(180.)..px(500.))
+                        .size(px(if projects { 392. } else { 320. }))
+                        .size_range(px(if projects { 260. } else { 180. })..px(500.))
                         .child(self.sidebar(cx)),
                 );
             }
@@ -648,7 +652,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|s, _: &Search, w, c| s.sidebar_action("search", w, c)))
             .on_action(cx.listener(|s, _: &Next, w, c| s.cycle(1, w, c)))
             .on_action(cx.listener(|s, _: &Previous, w, c| s.cycle(-1, w, c)))
-            .on_action(cx.listener(|s, _: &OpenProjects, w, c| s.open(BOARD, false, w, c)))
+            .on_action(
+                cx.listener(|s, _: &OpenProjects, w, c| s.show_board("board", None, false, w, c)),
+            )
+            .on_action(cx.listener(|s, _: &NextEntry, w, c| s.step_entry(1, w, c)))
+            .on_action(cx.listener(|s, _: &PreviousEntry, w, c| s.step_entry(-1, w, c)))
             .on_action(|_: &Quit, _, cx| cx.quit())
             .child(area)
             .when_some(

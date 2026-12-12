@@ -1,12 +1,13 @@
 // Use the same vectors as the desktop app. No React or icon font at runtime.
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as lucide from "lucide-react";
 import { build } from "esbuild";
 
 const names = `
+  clipboard-check cpu memory-stick activity gpu arrow-down-up
   plus history search calendar-clock settings-2 sliders-horizontal ellipsis-vertical ellipsis
   folder-plus folder-open folder gauge server circle-help settings inbox keyboard panel-left
   panel-right panel-right-open panel-left-open terminal square-terminal columns-2 layout-dashboard
@@ -34,8 +35,15 @@ for (const name of ["claude", "codex"]) {
   svg.set(name, readFileSync(`../app/assets/icons/${name}.svg`, "utf8").replaceAll("1em", "24"));
 }
 svg.set("butterfly", readFileSync("../app/assets/images/butterfly-white.svg", "utf8"));
+// The same provider marks as the machine-stats plugin, embedded for offline use.
+for (const file of readdirSync("assets/providers").sort()) {
+  if (file.endsWith(".svg"))
+    svg.set(basename(file, ".svg"), readFileSync(join("assets/providers", file), "utf8"));
+}
 const logos = await build({
-  entryPoints: ["github", "discord"].map((name) => `../app/src/components/icons/${name}-icon.tsx`),
+  entryPoints: ["github", "discord", "omp", "pi", "opencode"].map(
+    (name) => `../app/src/components/icons/${name}-icon.tsx`,
+  ),
   jsx: "automatic",
   bundle: true,
   format: "esm",
@@ -62,7 +70,7 @@ for (const file of logos.outputFiles) {
   writeFileSync(file.path, file.contents);
   const [component] = Object.values(await import(file.path));
   svg.set(
-    file.path.endsWith("github-icon.mjs") ? "github" : "discord",
+    basename(file.path, "-icon.mjs"),
     renderToStaticMarkup(createElement(component)).replace(
       /^<svg (?![^>]*xmlns=)/,
       '<svg xmlns="http://www.w3.org/2000/svg" ',

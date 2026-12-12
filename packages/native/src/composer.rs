@@ -22,6 +22,7 @@ use url::Url;
 use crate::bridge::Sender;
 use crate::style::{
     ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SOFT, icon,
+    provider_icon,
 };
 
 const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /skills";
@@ -216,14 +217,6 @@ fn provider_name(id: &str) -> &str {
         "omp" => "OMP",
         "copilot" => "Copilot",
         _ => id,
-    }
-}
-
-fn provider_icon(id: &str) -> &'static str {
-    match id {
-        "claude" => "claude",
-        "codex" => "codex",
-        _ => "bot",
     }
 }
 

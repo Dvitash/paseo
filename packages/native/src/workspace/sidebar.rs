@@ -45,7 +45,7 @@ pub(super) enum Status {
 }
 
 impl Status {
-    fn of(agent: &Value) -> Self {
+    pub(super) fn of(agent: &Value) -> Self {
         match string(agent, "status") {
             "needs_input" | "waiting" | "blocked" | "permission_requested" => Self::Waiting,
             "error" | "failed" => Self::Failed,
@@ -92,7 +92,7 @@ impl Status {
         }
     }
 
-    fn corner(self, bg: u32) -> Div {
+    pub(super) fn corner(self, bg: u32) -> Div {
         h_flex()
             .absolute()
             .right(px(-4.))
@@ -417,11 +417,13 @@ impl Workspace {
                 })
                 .on_click(cx.listener(move |this, _, w, c| this.sidebar_action(action, w, c)))
         };
+        let projects = self.projects_enabled();
         let nav = [
             ("new-workspace", "plus", "New workspace"),
             ("history", "history", "History"),
             ("search", "search", "Search"),
             ("schedules", "calendar-clock", "Schedules"),
+            ("projects", "clipboard-check", "Projects"),
         ];
         v_flex()
             .w_full()
@@ -434,8 +436,8 @@ impl Workspace {
             .text_color(rgb(SOFT))
             .child(
                 v_flex()
-                    .p(px(8.))
-                    .pb(px(6.))
+                    .p(px(10.))
+                    .pb(px(7.))
                     .gap(px(2.))
                     .flex_none()
                     .border_b_1()
@@ -444,9 +446,10 @@ impl Workspace {
                         h_flex()
                             .id(action)
                             .group("nav-row")
-                            .h(px(28.))
+                            .h(px(32.))
                             .px(px(8.))
-                            .gap(px(8.))
+                            .gap(px(9.))
+                            .text_size(px(15.75))
                             .rounded(px(8.))
                             .cursor_pointer()
                             .when(
@@ -454,7 +457,7 @@ impl Workspace {
                                 |s| s.bg(rgb(HOVER)).text_color(rgb(FG)),
                             )
                             .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
-                            .child(icon(glyph, 14.))
+                            .child(icon(glyph, 16.))
                             .child(title)
                             .child(div().flex_1())
                             .child(
@@ -467,58 +470,47 @@ impl Workspace {
                             )
                     })),
             )
-            .child(
-                h_flex()
-                    .pl(px(16.))
-                    .pr(px(12.))
-                    .pt(px(2.))
-                    .h(px(38.))
-                    .flex_none()
-                    .justify_between()
-                    .text_size(px(12.))
-                    .child("Workspaces")
-                    .child(shortcut("display", "sliders-horizontal", "Display options")),
-            )
-            .when(self.rows.is_empty(), |s| {
-                s.child(div().px(px(16.)).py(px(8.)).child(if self.connected {
-                    "No workspaces yet"
-                } else {
-                    "Waiting for the daemon"
-                }))
+            .when(projects, |s| {
+                s.child(self.projects(cx))
+                    .child(div().flex_none().h(px(1.)).bg(rgb(LINE)))
+                    .child(self.terminals(cx))
             })
-            .child(
-                list(
-                    self.list_scroll.clone(),
-                    cx.processor(|this, ix, _, cx| this.sidebar_row(ix, cx)),
-                )
-                .w_full()
-                .min_w_0()
-                .flex_1()
-                .min_h_0(),
-            )
-            .when(!self.stats.is_empty(), |s| {
+            .when(!projects, |s| {
                 s.child(
                     h_flex()
-                        .id("machine-stats")
-                        .cursor_pointer()
-                        .px(px(16.))
-                        .h(px(28.))
+                        .pl(px(16.))
+                        .pr(px(12.))
+                        .pt(px(2.))
+                        .h(px(38.))
                         .flex_none()
-                        .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(FG)))
+                        .justify_between()
                         .text_size(px(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(self.stats.clone()),
-                        )
-                        .on_click(cx.listener(|this, _, w, c| this.open(BOARD, false, w, c))),
+                        .child("Workspaces")
+                        .child(shortcut("display", "sliders-horizontal", "Display options")),
+                )
+                .when(self.rows.is_empty(), |s| {
+                    s.child(div().px(px(16.)).py(px(8.)).child(if self.connected {
+                        "No workspaces yet"
+                    } else {
+                        "Waiting for the daemon"
+                    }))
+                })
+                .child(
+                    list(
+                        self.list_scroll.clone(),
+                        cx.processor(|this, ix, _, cx| this.sidebar_row(ix, cx)),
+                    )
+                    .w_full()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h_0(),
                 )
             })
+            .child(self.meters(cx))
             .child(
                 h_flex()
                     .h(px(41.))
+                    .gap(px(4.))
                     .px(px(8.))
                     .flex_none()
                     .border_t_1()
@@ -556,6 +548,7 @@ fn shortcut_hint(action: &str) -> Div {
     let keys = match action {
         "new-workspace" => "Ctrl+N",
         "history" => "Ctrl+Shift+H",
+        "projects" => "Ctrl+Shift+P",
         "search" => "Ctrl+K",
         "settings" => "Ctrl+,",
         _ => return div(),

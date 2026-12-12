@@ -96,7 +96,8 @@ const terminal = installTerminal(
     if (event.type === "terminal.bound") {
       shells.set(event.id, { id: `pty:${event.terminalId}`, cwd: event.cwd });
       saveLayout();
-    } else emit(event);
+    }
+    emit(event);
   },
   core,
 );
@@ -156,6 +157,7 @@ function publishDirectory() {
     hostname: info?.hostname,
     workspaces: [...byPath.values()],
   });
+  plugins.directory(list);
 }
 
 function scheduleDirectory() {
@@ -166,6 +168,11 @@ function agentSummary(agent) {
   return {
     id: agent.id,
     title: agent.title || `${agent.provider} · ${agent.id.slice(0, 8)}`,
+    rawTitle: agent.title,
+    createdAt: agent.createdAt,
+    verify: agent.labels?.verify === "1",
+    attentionReason: agent.attentionReason,
+    backgroundWork: agent.backgroundWork,
     workspaceId: agent.workspaceId,
     features: agent.controls ? featuresFromControls(agent) : (agent.features ?? []),
     contextUsed: agent.lastUsage?.contextWindowUsedTokens,
@@ -179,7 +186,7 @@ function agentSummary(agent) {
     model: agent.model ?? agent.runtimeInfo?.model,
     thinking: agent.thinkingOptionId ?? agent.effectiveThinkingOptionId,
     autoThinking: agent.runtimeInfo?.extra?.autoThinkingLevel,
-    parentId: agent.labels?.[PARENT_AGENT_ID_LABEL],
+    parentId: agent.parentAgentId ?? agent.labels?.[PARENT_AGENT_ID_LABEL],
     predictions: agent.composerPredictions,
     updatedAt: agent.updatedAt,
   };
@@ -424,7 +431,7 @@ async function handle(command) {
     if (type === "voice.start" || type === "voice.enable") voiceId = id;
     return voice.handle(command);
   }
-  if (type.startsWith("plugin.")) return plugins.handle(command);
+  if (type.startsWith("plugin.") || type.startsWith("adhoc.")) return plugins.handle(command);
   if (type.startsWith("explorer.")) return handleExplorer(core, command, emit);
   if (type.startsWith("schedules.")) return handleSchedules(core, command, emit);
   switch (type) {

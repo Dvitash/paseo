@@ -92,6 +92,7 @@ impl Workspace {
                 }
                 return;
             }
+            "projects" => return self.show_board("board", None, false, window, cx),
             "add-project" => return self.ask_path(false, window, cx),
             "import" => {
                 if !self.active_conversation().is_some_and(|v| v.chat.is_none()) {
@@ -159,7 +160,10 @@ impl Workspace {
                     self.close(&id, w, c)
                 }
             }
-            "projects" => self.open(BOARD, false, w, c),
+            "project-list" => {
+                self.prefer_projects = !self.prefer_projects;
+                self.remember();
+            }
             "refresh" => self.sender.send(json!({"type":"refresh"})),
             "badges" | "status" => {
                 if action == "badges" {
@@ -197,6 +201,7 @@ impl Workspace {
                     "Ctrl+Shift+B    Sidebar",
                     "Ctrl+Shift+E    Explorer",
                     "Ctrl+Shift+P    Projects",
+                    "Alt+Up / Down    Previous / next sidebar item",
                     "Alt+W    Close tab",
                 ] {
                     line(text.into());
@@ -291,18 +296,31 @@ impl Workspace {
                 ("terminal", "square-terminal", "New terminal"),
                 ("import", "import", "Import session"),
             ]),
-            "display" => items.extend([
-                (
-                    "badges",
-                    if self.show_badges { "check" } else { "eye-off" },
-                    "Project badges",
-                ),
-                (
-                    "status",
-                    if self.show_status { "check" } else { "eye-off" },
-                    "Status dots",
-                ),
-            ]),
+            "display" => {
+                if self.board_allowed {
+                    items.push((
+                        "project-list",
+                        if self.prefer_projects {
+                            "check"
+                        } else {
+                            "layout-dashboard"
+                        },
+                        "Projects & Terminals",
+                    ));
+                }
+                items.extend([
+                    (
+                        "badges",
+                        if self.show_badges { "check" } else { "eye-off" },
+                        "Project badges",
+                    ),
+                    (
+                        "status",
+                        if self.show_status { "check" } else { "eye-off" },
+                        "Status dots",
+                    ),
+                ]);
+            }
             "settings" => items.extend([
                 ("display", "settings-2", "Display preferences"),
                 ("providers", "plug", "Providers"),

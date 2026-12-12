@@ -19,15 +19,18 @@ pub const BUBBLE: u32 = 0x434645;
 pub const RED: u32 = 0xc64f43;
 
 pub fn apply(theme: &mut Theme) {
-    // Chromium resolves system-ui through fontconfig on Linux. GPUI would
-    // otherwise treat the alias as a literal family and pick a different face.
-    if let Ok(font) = std::process::Command::new("fc-match")
-        .args(["--format=%{family[0]}", "system-ui"])
+    // Linux Chromium uses the desktop's interface font for system-ui. Fontconfig
+    // alone can resolve it to the browser's Arial fallback instead.
+    if let Ok(output) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "font-name"])
         .output()
-        && font.status.success()
-        && !font.stdout.is_empty()
+        && output.status.success()
+        && let Ok(font) = std::str::from_utf8(&output.stdout)
+        && let Some((family, _)) = font.trim().trim_matches('\'').rsplit_once(' ')
     {
-        theme.font_family = String::from_utf8_lossy(&font.stdout).into_owned().into();
+        theme.font_family = family.to_owned().into();
+    } else {
+        theme.font_family = ".SystemUIFont".into();
     }
     theme.background = rgb(BG).into();
     theme.foreground = rgb(FG).into();
@@ -67,6 +70,22 @@ impl AssetSource for Assets {
                 .filter_map(|(name, _)| name.starts_with(path).then_some((*name).into())),
         );
         Ok(names)
+    }
+}
+
+pub fn provider_icon(provider: &str) -> &'static str {
+    match provider {
+        "omp" => "omp",
+        "codex" => "codex",
+        "claude" => "claude",
+        "opencode" => "opencode",
+        "pi" => "pi",
+        "copilot" => "copilot",
+        "gemini" => "gemini",
+        "cursor" => "cursor",
+        "grok" => "grok",
+        "antigravity" => "antigravity",
+        _ => "bot",
     }
 }
 

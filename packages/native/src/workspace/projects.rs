@@ -1,0 +1,248 @@
+use super::*;
+use std::time::Duration;
+
+const WARNING: u32 = 0xc09664;
+const DANGER: u32 = 0xd8847b;
+
+impl Workspace {
+    pub(super) fn projects_enabled(&self) -> bool {
+        self.board_allowed && self.prefer_projects
+    }
+
+    pub(super) fn show_board(
+        &mut self,
+        page: &'static str,
+        repo: Option<String>,
+        needs: bool,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.plugins
+            .update(c, |plugins, c| plugins.show(page, repo, needs, c));
+        self.open(BOARD, false, w, c);
+    }
+
+    fn active_project(&self) -> Option<&str> {
+        if self.nav.active() == Some(BOARD) {
+            self.project_strip["focus"].as_str()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn step_entry(&mut self, step: isize, w: &mut Window, c: &mut Context<Self>) {
+        if !self.projects_enabled() {
+            c.propagate();
+            return;
+        }
+        let projects = self.project_strip["projects"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let rows = self.adhoc.as_array().map(Vec::as_slice).unwrap_or_default();
+        let total = projects.len() + rows.len();
+        if total == 0 {
+            return;
+        }
+        let current = if let Some(repo) = self.active_project() {
+            projects.iter().position(|p| p["repo"] == repo)
+        } else {
+            rows.iter()
+                .position(|row| {
+                    let id = string(row, "id");
+                    let key = if row["kind"] == "terminal" {
+                        self.pty_tabs.get(id).map(String::as_str)
+                    } else {
+                        Some(id)
+                    };
+                    key.is_some() && key == self.nav.active()
+                })
+                .map(|ix| ix + projects.len())
+        };
+        let next = current.map_or(if step > 0 { 0 } else { total - 1 }, |ix| {
+            (ix as isize + step).rem_euclid(total as isize) as usize
+        });
+        if next < projects.len() {
+            self.project_scroll.scroll_to_item(next);
+            self.show_board(
+                "board",
+                Some(string(&projects[next], "repo").into()),
+                false,
+                w,
+                c,
+            );
+        } else {
+            let ix = next - projects.len();
+            self.adhoc_scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            let entry = &rows[ix];
+            let id = string(entry, "id").to_owned();
+            if entry["kind"] == "terminal" {
+                let cwd = string(entry, "cwd").to_owned();
+                self.open_pty(&id, &cwd, w, c);
+            } else {
+                self.open(&id, false, w, c);
+            }
+        }
+    }
+
+    pub(super) fn projects(&self, cx: &Context<Self>) -> Div {
+        let projects = self.project_strip["projects"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let needs = self.project_strip["needs"].as_u64().unwrap_or_default();
+        let header = h_flex()
+            .flex_none()
+            .h(px(36.))
+            .px(px(11.))
+            .gap(px(7.))
+            .text_size(px(12.5))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("PROJECTS"))
+            .when(!projects.is_empty(), |s| {
+                s.child(projects.len().to_string())
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("project-needs")
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .px(px(6.))
+                    .py(px(2.))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .when(needs > 0, |s| {
+                        s.font_weight(FontWeight::SEMIBOLD).text_color(rgb(WARNING))
+                    })
+                    .child(if needs > 0 {
+                        format!("Needs · {needs}")
+                    } else {
+                        "All".into()
+                    })
+                    .on_click(
+                        cx.listener(move |s, _, w, c| s.show_board("board", None, needs > 0, w, c)),
+                    ),
+            );
+        let list = v_flex()
+            .id("project-strip")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.project_scroll)
+            .px(px(7.))
+            .gap(px(2.))
+            .when(projects.is_empty(), |s| {
+                s.child(div().px(px(11.)).py(px(6.)).text_size(px(13.)).child(
+                    if self.project_strip.is_null() {
+                        "Loading…"
+                    } else {
+                        "No active projects"
+                    },
+                ))
+            });
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(header)
+            .child(
+                list.children(
+                    projects
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| self.project_row(i, p, cx)),
+                ),
+            )
+    }
+
+    fn project_row(&self, ix: usize, p: &Value, cx: &Context<Self>) -> Stateful<Div> {
+        let repo = string(p, "repo").to_owned();
+        let active = self.active_project() == Some(repo.as_str());
+        let status = string(p, "status");
+        let attention = p["attention"].as_u64().unwrap_or_default();
+        let open = p["open"].as_u64().unwrap_or_default();
+        let unread = self
+            .agents
+            .get(string(p, "hub"))
+            .is_some_and(|a| a["attention"] == true && a["attentionReason"] == "finished");
+        let color = match status {
+            "stalled" => DANGER,
+            "needs" => WARNING,
+            "working" => 0x5caaf6,
+            _ if unread => 0x6cb17b,
+            _ => SOFT,
+        };
+        let mut row = h_flex()
+            .id(("sidebar-project", ix))
+            .flex_none()
+            .h(px(32.))
+            .px(px(11.))
+            .gap(px(9.))
+            .rounded(px(6.))
+            .text_color(rgb(FG))
+            .text_size(px(15.))
+            .cursor_pointer()
+            .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER))))
+            .when(active, |s| {
+                s.bg(rgb(SELECTED)).font_weight(FontWeight::SEMIBOLD)
+            });
+        if self.show_status {
+            let slot = h_flex().flex_none().w(px(14.)).justify_center();
+            row = row.child(if status == "working" {
+                slot.child(
+                    icon("loader-circle", 12.)
+                        .text_color(rgb(color))
+                        .with_animation(
+                            "working",
+                            Animation::new(Duration::from_millis(900)).repeat(),
+                            |ring, t| {
+                                ring.with_transformation(Transformation::rotate(percentage(t)))
+                            },
+                        ),
+                )
+            } else {
+                slot.child(
+                    div()
+                        .size(px(8.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(color))
+                        .when(status != "idle" || unread, |s| s.bg(rgb(color))),
+                )
+            });
+        }
+        row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(string(p, "name").to_owned()),
+        )
+        .when(self.show_badges && attention > 0, |s| {
+            s.child(
+                h_flex()
+                    .h(px(16.))
+                    .min_w(px(16.))
+                    .justify_center()
+                    .px(px(4.))
+                    .rounded_full()
+                    .bg(rgb(color))
+                    .text_color(rgb(0xffffff))
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .child(attention.to_string()),
+            )
+        })
+        .when(self.show_badges && attention == 0 && open > 0, |s| {
+            s.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(SOFT))
+                    .child(open.to_string()),
+            )
+        })
+        .on_click(
+            cx.listener(move |s, _, w, c| s.show_board("board", Some(repo.clone()), false, w, c)),
+        )
+    }
+}

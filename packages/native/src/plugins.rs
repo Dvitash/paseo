@@ -285,6 +285,18 @@ impl Plugins {
         }
     }
 
+    pub fn show(
+        &mut self,
+        page: &'static str,
+        repo: Option<String>,
+        needs: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.needs_only = needs;
+        self.navigate(page, repo, cx);
+        cx.notify();
+    }
+
     fn navigate(&mut self, page: &'static str, repo: Option<String>, cx: &mut Context<Self>) {
         self.clear_dialog(cx);
         self.expanded = None;

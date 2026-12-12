@@ -16,6 +16,7 @@ import {
   gameDir,
   gameState,
   hubPane,
+  inPlay,
   isAgent,
   oneLine,
   openSlices,
@@ -24,6 +25,7 @@ import {
   waitsOn,
 } from "../../scripts/spark/verify-board/client/model.ts";
 import { reloadRetry } from "../../scripts/spark/verify-board/client/reload.ts";
+import { installAdhoc } from "./adhoc.mjs";
 
 const BOARD = "verify-board",
   STATS = "machine-stats",
@@ -39,6 +41,30 @@ const errorText = (e) => (e instanceof Error ? e.message : String(e));
 const pct = (value) => (value == null ? "–" : `${Math.round(value * 100)}%`);
 const mb = (bytes) => (bytes == null ? "–" : `${(bytes / 1048576).toFixed(1)} MB/s`);
 const agent = (pane) => (isAgent(pane) ? pane : null);
+
+const stateRank = { stalled: 0, needs: 1, working: 2, idle: 3 };
+
+function projectStrip(boards, focus) {
+  const projects = [];
+  let needs = 0;
+  for (const board of boards) {
+    const attention = attentionCount(board);
+    needs += attention;
+    if (board.repo !== focus && !inPlay(board)) continue;
+    projects.push({
+      repo: board.repo,
+      name: boardName(board),
+      hub: hubPane(board),
+      status: gameState(board),
+      attention,
+      open: openSlices(board).length,
+    });
+  }
+  projects.sort(
+    (a, b) => stateRank[a.status] - stateRank[b.status] || a.name.localeCompare(b.name),
+  );
+  return { type: "plugin.sidebar", projects, needs, focus };
+}
 
 // A board event may contain every project's recent merged slices and tool
 // traces. Only send the list OR the selected project's display data to GPUI.
@@ -118,10 +144,15 @@ function boardEvent({ boards }, focus) {
 }
 
 function statsEvent({ state: { sample: s, procs, error } }, detail) {
-  const summary = s
-    ? `CPU ${pct(s.cpu)}   RAM ${pct(s.memUsed)}${s.gpu ? `   GPU ${pct(s.gpu.util)}` : ""}`
-    : "";
-  if (!detail || !s) return { type: "plugin.stats", summary, error };
+  const sample = s && {
+    cpu: s.cpu,
+    memUsed: s.memUsed,
+    load: s.load,
+    ncpu: s.ncpu,
+    gpu: s.gpu,
+    net: s.net,
+  };
+  if (!detail || !s) return { type: "plugin.stats", sample, error };
   const metrics = [
     ["CPU", pct(s.cpu), `${s.ncpu} cores`, s.cpu],
     [
@@ -153,7 +184,7 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
   }
   return {
     type: "plugin.stats",
-    summary,
+    sample,
     error,
     host: s.host,
     metrics,
@@ -175,7 +206,9 @@ export function install(_client, emit, core) {
     discoveryTimer;
   const feeds = new Map();
   const allowed = (id) => catalog.some((p) => p.id === id && p.allowed && p.status === "running");
-  const needBoard = () => visible && page === "board" && allowed(BOARD);
+  let agents = [];
+  let lastStrip;
+  const adhoc = installAdhoc(core, emit, query);
   const needDetail = () => visible && page === "machine" && allowed(STATS);
   const report = (source, message) => emit({ type: "plugin.error", source, message });
 
@@ -206,7 +239,7 @@ export function install(_client, emit, core) {
   }
 
   function watch(id, method, input, enabled, project) {
-    const key = JSON.stringify(input);
+    const key = JSON.stringify([input, id === BOARD && visible && page === "board"]);
     if (enabled && feeds.get(id)?.key === key) return;
     stopFeed(id);
     if (!enabled) return;
@@ -231,16 +264,7 @@ export function install(_client, emit, core) {
           if (message.type !== "plugin.rpc.event") return;
           try {
             const event = project(message.payload.event);
-            if (
-              id === STATS &&
-              !needDetail() &&
-              event.summary === feed.summary &&
-              event.error === feed.error
-            )
-              return;
-            feed.summary = event.summary;
-            feed.error = event.error;
-            emit(event);
+            if (event) emit(event);
           } catch (error) {
             closed(error);
           }
@@ -267,11 +291,23 @@ export function install(_client, emit, core) {
 
   function sync() {
     const detail = needDetail();
-    watch(BOARD, "board.watch", { focus }, needBoard(), (event) => boardEvent(event, focus));
+    adhoc.sync(allowed(BOARD), agents);
+    const repo = visible && page === "board" ? focus : null;
+    watch(BOARD, "board.watch", { focus: repo }, allowed(BOARD), (event) => {
+      const strip = projectStrip(event.boards, repo);
+      const key = JSON.stringify(strip);
+      if (lastStrip !== key) {
+        lastStrip = key;
+        emit(strip);
+      }
+      if (visible && page === "board") return boardEvent(event, repo);
+    });
+    if (!allowed(BOARD)) lastStrip = undefined;
     watch(STATS, "stats.watch", { detail }, allowed(STATS), (event) => statsEvent(event, detail));
-    if (!allowed(STATS)) emit({ type: "plugin.stats", summary: "" });
-    if (detail && !usageRequest) void usage();
-    if (!detail) {
+    if (allowed(STATS) && !usageRequest) void usage();
+    if (!allowed(STATS)) {
+      emit({ type: "plugin.stats" });
+      emit({ type: "plugin.usage", providers: [] });
       clearTimeout(usageTimer);
       usageRequest?.abort();
       usageRequest = null;
@@ -324,6 +360,10 @@ export function install(_client, emit, core) {
   });
 
   async function handle(c) {
+    if (c.type.startsWith("adhoc.")) {
+      if (!allowed(BOARD)) throw new Error("Allow Projects in plugin access first.");
+      return adhoc.handle(c);
+    }
     if (c.type === "plugin.visible") {
       visible = c.visible;
       sync();
@@ -406,9 +446,14 @@ export function install(_client, emit, core) {
   }
   return {
     handle,
+    directory(list) {
+      agents = list;
+      adhoc.sync(allowed(BOARD), list);
+    },
     close() {
       unsubscribe();
       disconnect();
+      adhoc.close();
     },
   };
 }
