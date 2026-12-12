@@ -134,7 +134,7 @@ import {
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import {
   AgentRunState,
-  type ForegroundPromptStart,
+  ForegroundPromptStart,
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
 } from "./agent-run-state.js";
@@ -710,6 +710,27 @@ interface StreamEventDispatch {
   flags: StreamEventFlags;
 }
 
+type CrashMarker = NonNullable<StoredAgentRecord["crashRecovery"]>;
+
+const MAX_CRASH_ATTEMPTS = 2;
+const CRASH_PROMPT =
+  "Your OMP process stopped unexpectedly. Resume the interrupted task in this conversation. " +
+  "Check the current state before repeating any action; do not duplicate completed work.";
+
+// Identity, not just agent id, fences delayed callbacks across Stop, replacement
+// and subsequent incidents. Never retain a closed session in the retry queue.
+interface CrashRecovery {
+  id: string;
+  cwd: string;
+  marker: CrashMarker;
+  timer?: NodeJS.Timeout;
+  opening?: boolean;
+  start?: ForegroundPromptStart;
+  run?: PendingForegroundRun;
+  progress?: boolean;
+  interrupting?: boolean;
+}
+
 interface ManagedAgentBase {
   id: string;
   provider: AgentProvider;
@@ -750,6 +771,7 @@ interface ManagedAgentBase {
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
   lastError?: string;
+  crashRecovery?: CrashMarker;
   /**
    * Set when a timeline write the run did not wait for failed, so the history is missing items.
    * Kept as `lastError` and an error lifecycle through the turn's end; the next run clears it.
@@ -1271,6 +1293,8 @@ export class AgentManager {
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
+  private readonly crashRecoveries = new Map<string, CrashRecovery>();
+  private readonly interruptedRuns = new WeakSet<object>();
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
   private readonly usageListeners = new Set<UsageObservedListener>();
@@ -1434,6 +1458,8 @@ export class AgentManager {
 
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
+    for (const job of this.crashRecoveries.values()) clearTimeout(job.timer);
+    this.crashRecoveries.clear();
   }
 
   setPaseoToolsEnabled(enabled: boolean): void {
@@ -1709,6 +1735,7 @@ export class AgentManager {
   }
 
   hasPendingTurnWork(agentId: string): boolean {
+    if (this.hasPendingCrashRecovery(agentId)) return true;
     const agent = this.agents.get(agentId);
     if (!agent || agent.lifecycle !== "running") {
       return false;
@@ -2405,6 +2432,7 @@ export class AgentManager {
         ? {
             metadata: record.metadata,
             attention: extractAttention(record),
+            crashRecovery: record.crashRecovery,
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
             storedRuntimeInfo: record.runtimeInfo,
@@ -2543,6 +2571,7 @@ export class AgentManager {
     overrides?: Partial<AgentSessionConfig>,
     options?: { rehydrateFromDisk?: boolean; requireVoiceSpeak?: boolean },
   ): Promise<ManagedAgent> {
+    this.abandonCrashRecovery(agentId);
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         await this.reconcilePendingProviderSwitchUnlocked(agentId);
@@ -2609,6 +2638,7 @@ export class AgentManager {
     input: SwitchAgentProviderInput,
   ): Promise<SwitchAgentProviderResult> {
     const resolvedAgentId = validateAgentId(agentId, "switchAgentProvider");
+    this.abandonCrashRecovery(resolvedAgentId);
     let resolveWait!: () => void;
     const waitPromise = new Promise<void>((res) => {
       resolveWait = res;
@@ -3245,6 +3275,8 @@ export class AgentManager {
         sessionMetrics: preservedSessionMetrics,
         lastError: preservedLastError,
         attention: preservedAttention,
+        crashRecovery: existing.crashRecovery,
+        persistence: this.crashRecoveries.get(agentId)?.opening ? (handle ?? undefined) : undefined,
         restoring: true,
       });
       return settleRewind
@@ -3256,7 +3288,7 @@ export class AgentManager {
       } else if (this.agents.get(agentId) === existing) {
         existing.lifecycle = "error";
         existing.lastError = error instanceof Error ? error.message : String(error);
-        this.raiseErrorAttention(existing);
+        if (!this.hasPendingCrashRecovery(agentId)) this.raiseErrorAttention(existing);
         this.emitState(existing);
       }
       throw error;
@@ -3500,6 +3532,7 @@ export class AgentManager {
   }
 
   closeAgent(agentId: string): Promise<void> {
+    if (this.acceptingAgentRegistrations) this.abandonCrashRecovery(agentId);
     const existing = this.inFlightAgentCloses.get(agentId);
     if (existing) {
       return existing;
@@ -3613,6 +3646,7 @@ export class AgentManager {
     requestedArchivedAt: string | undefined,
     archive: () => Promise<{ archivedAt: string }>,
   ): Promise<{ archivedAt: string }> {
+    this.abandonCrashRecovery(agentId);
     const current = this.lifecycleMutationTails.get(agentId)?.archive;
     if (current && current.requestedArchivedAt === requestedArchivedAt) return current.result;
 
@@ -3627,6 +3661,7 @@ export class AgentManager {
     agentId: string,
     requestedArchivedAt?: string,
   ): Promise<{ archivedAt: string }> {
+    this.abandonCrashRecovery(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
       // A concurrent archive or runtime close may have retired or unloaded the live entry
@@ -3807,52 +3842,54 @@ export class AgentManager {
   }
 
   private dispatchStoredAgentState(record: StoredAgentRecord): void {
+    this.dispatch({ type: "agent_state", agent: this.closedAgentFromRecord(record) });
+  }
+
+  private closedAgentFromRecord(record: StoredAgentRecord): ManagedAgentClosed {
     const updatedAt = new Date(record.updatedAt);
     const attention = extractAttention(record);
-    this.dispatch({
-      type: "agent_state",
-      agent: {
-        id: record.id,
-        provider: record.provider,
-        cwd: record.cwd,
-        workspaceId: record.workspaceId,
-        owner: record.owner,
-        session: null,
-        capabilities: STORED_AGENT_CAPABILITIES,
-        config: buildStoredAgentConfig(record),
-        runtimeInfo: record.runtimeInfo,
-        lifecycle: "closed",
-        createdAt: new Date(record.createdAt),
-        updatedAt,
-        availableModes: [],
-        controls: record.controls,
-        effectiveOptions: this.effectiveOptionsFor(
-          record.provider,
-          record.config?.providerOptions ?? undefined,
-        ),
-        currentModeId: record.lastModeId ?? null,
-        pendingPermissions: new Map(),
-        bufferedPermissionResolutions: new Map(),
-        inFlightPermissionResponses: new Set(),
-        pendingReplacement: false,
-        activeForegroundTurnId: null,
-        activeTurnId: null,
-        activeTurnStartedAt: null,
-        foregroundTurnWaiters: new Set(),
-        finalizedForegroundTurnIds: new Set(),
-        unsubscribeSession: null,
-        persistence: record.persistence ?? null,
-        lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-        lastUsage: undefined,
-        sessionMetrics: record.sessionMetrics,
-        lastError: record.lastError ?? undefined,
-        attention,
-        internal: record.internal,
-        background: record.background,
-        labels: record.labels,
-        metadata: record.metadata,
-      },
-    });
+    return {
+      id: record.id,
+      provider: record.provider,
+      cwd: record.cwd,
+      workspaceId: record.workspaceId,
+      owner: record.owner,
+      session: null,
+      capabilities: STORED_AGENT_CAPABILITIES,
+      config: buildStoredAgentConfig(record),
+      runtimeInfo: record.runtimeInfo,
+      lifecycle: "closed",
+      createdAt: new Date(record.createdAt),
+      updatedAt,
+      availableModes: [],
+      controls: record.controls,
+      effectiveOptions: this.effectiveOptionsFor(
+        record.provider,
+        record.config?.providerOptions ?? undefined,
+      ),
+      currentModeId: record.lastModeId ?? null,
+      pendingPermissions: new Map(),
+      bufferedPermissionResolutions: new Map(),
+      inFlightPermissionResponses: new Set(),
+      pendingReplacement: false,
+      activeForegroundTurnId: null,
+      activeTurnId: null,
+      activeTurnStartedAt: null,
+      foregroundTurnWaiters: new Set(),
+      finalizedForegroundTurnIds: new Set(),
+      unsubscribeSession: null,
+      persistence: record.persistence ?? null,
+      lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
+      lastUsage: undefined,
+      sessionMetrics: record.sessionMetrics,
+      lastError: record.lastError ?? undefined,
+      crashRecovery: record.crashRecovery,
+      attention,
+      internal: record.internal,
+      background: record.background,
+      labels: record.labels,
+      metadata: record.metadata,
+    };
   }
 
   // Mode, model, thinking and options change inside the agent's lifecycle lane, like every other
@@ -4337,6 +4374,7 @@ export class AgentManager {
   }
 
   async archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord> {
+    this.abandonCrashRecovery(agentId);
     return this.runLifecycleMutation(agentId, () =>
       this.archiveSnapshotUnlocked(agentId, archivedAt),
     );
@@ -4594,6 +4632,7 @@ export class AgentManager {
     if (!handler) {
       return false;
     }
+    this.abandonCrashRecovery(agent.id, true);
     onAccepted?.();
     this.touchUpdatedAt(agent);
     if (options?.clientMessageId && handler.recordsPrompt !== false) {
@@ -4756,6 +4795,20 @@ export class AgentManager {
     }
   }
 
+  private recoveryAdmissionLost(
+    recovery: CrashRecovery | undefined,
+    promptStart: ForegroundPromptStart | undefined,
+    pendingRun: PendingForegroundRun,
+  ): boolean {
+    // A Stop can race the asynchronous handoff preparation. Only the
+    // manager-owned recovery admission is idempotent and safe to recheck.
+    return (
+      !!recovery &&
+      recovery.start === promptStart &&
+      (pendingRun.settled || !promptStart?.admit?.())
+    );
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -4769,11 +4822,16 @@ export class AgentManager {
       this.runs.settleForegroundRun(agentId, pendingRun.token);
       return null;
     }
+    const recovery = this.crashRecoveries.get(agentId);
     let effectivePrompt = prompt;
     try {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
+      if (this.recoveryAdmissionLost(recovery, promptStart, pendingRun)) {
+        this.runs.settleForegroundRun(agentId, pendingRun.token);
+        return null;
+      }
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
@@ -4941,17 +4999,13 @@ export class AgentManager {
     yield* this.streamAgent(agentId, prompt, options, promptStart);
   }
 
-  streamAgent(
-    agentId: string,
+  private assertStreamAdmission(
+    existingAgent: ActiveManagedAgent,
     prompt: AgentPromptInput,
     options?: AgentPromptSubmissionOptions,
-    promptStart?: ForegroundPromptStart,
-  ): AsyncGenerator<AgentStreamEvent> {
-    if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
-      return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
-    const existingAgent = this.requireSessionAgent(agentId);
-    if (this.historySessions.has(existingAgent.session))
-      return this.streamAfterHistoryLoad(agentId, prompt, options, promptStart);
+    switchReservationToken?: string,
+  ): void {
+    const agentId = existingAgent.id;
     this.logger.trace(
       {
         agentId,
@@ -4966,7 +5020,6 @@ export class AgentManager {
       },
       "agent.manager.stream.request",
     );
-    const switchReservationToken = promptStart?.switchReservationToken;
     if (
       existingAgent.activeForegroundTurnId ||
       this.runs.hasRun(agentId) ||
@@ -4985,15 +5038,36 @@ export class AgentManager {
       );
       throw new AgentTurnBusyError(`Agent ${agentId} already has an active run`);
     }
+  }
 
-    const agent = existingAgent;
+  streamAgent(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentPromptSubmissionOptions,
+    promptStart?: ForegroundPromptStart,
+  ): AsyncGenerator<AgentStreamEvent> {
+    const recovery = this.crashRecoveries.get(agentId);
+    const recovering = recovery !== undefined && recovery.start === promptStart && !!promptStart;
+    if (recovery && !recovering && (recovery.opening || !this.agents.has(agentId))) {
+      this.abandonCrashRecovery(agentId, true);
+      return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
+    }
+    if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
+      return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
+    const agent = this.requireSessionAgent(agentId);
+    if (this.historySessions.has(agent.session))
+      return this.streamAfterHistoryLoad(agentId, prompt, options, promptStart);
+    const switchReservationToken = promptStart?.switchReservationToken;
+    this.assertStreamAdmission(agent, prompt, options, switchReservationToken);
+    const notificationOnly = isNotificationOnlyPrompt(prompt);
+    if (!recovering && (recovery || (agent.crashRecovery && !notificationOnly))) {
+      this.abandonCrashRecovery(agentId, true);
+    }
     const isReplacement = agent.pendingReplacement;
     agent.lastError = undefined;
     agent.historySaveError = undefined;
 
-    const pendingRun = this.runs.createPendingRun(agentId, {
-      notificationOnly: isNotificationOnlyPrompt(prompt),
-    });
+    const pendingRun = this.runs.createPendingRun(agentId, { notificationOnly });
     promptStart?.bind(pendingRun);
     if (switchReservationToken) {
       this.releaseProviderSwitchReservation(agentId, switchReservationToken);
@@ -5460,6 +5534,7 @@ export class AgentManager {
     providerMessageId: string | undefined,
     uploadedImages?: readonly UploadedImage[],
   ): Promise<void> {
+    if (!isNotificationOnlyPrompt(prompt)) this.abandonCrashRecovery(agent.id, true);
     if (!clientMessageId) {
       return;
     }
@@ -5630,8 +5705,388 @@ export class AgentManager {
     }
   }
 
+  hasPendingCrashRecovery(agentId: string): boolean {
+    const job = this.crashRecoveries.get(agentId);
+    return !!job && job.marker.status !== "recovered";
+  }
+
+  /** Stop must also work in the interval between closing the writer and reopening it. */
+  getPendingCrashRecovery(agentId: string) {
+    const job = this.crashRecoveries.get(agentId);
+    return job ? { id: agentId, cwd: job.cwd, lifecycle: "closed" as const } : null;
+  }
+
+  async recoverPendingCrash(agentId: string): Promise<void> {
+    const record = await this.requireRegistry().get(agentId);
+    const marker = record?.crashRecovery;
+    if (
+      !this.acceptingAgentRegistrations ||
+      !record ||
+      record.archivedAt ||
+      record.internal ||
+      record.owner ||
+      record.provider !== "omp" ||
+      this.crashRecoveries.has(agentId) ||
+      this.hasInFlightRun(agentId) ||
+      !marker ||
+      (marker.status !== "pending" && marker.status !== "checking")
+    )
+      return;
+    const live = this.agents.get(agentId);
+    if (live && live.crashRecovery?.id !== marker.id) return;
+    this.scheduleCrashRecovery({ id: agentId, cwd: record.cwd, marker });
+  }
+
+  private abandonCrashRecovery(id: string, clearCompleted = false): void {
+    const job = this.crashRecoveries.get(id);
+    const live = this.agents.get(id);
+    if (!job && !(clearCompleted && live?.crashRecovery)) return;
+    if (job) {
+      clearTimeout(job.timer);
+      this.crashRecoveries.delete(id);
+    }
+    if (live) {
+      live.crashRecovery = undefined;
+      this.emitState(live);
+    }
+    // Stop may arrive while resumeSession is holding the lifecycle lane. Don't
+    // wait on that lane from Stop or from another lifecycle mutation.
+    if (job && (!live || job.opening)) {
+      this.trackBackgroundTask(
+        this.runLifecycleMutation(id, async () => {
+          const current = this.agents.get(id);
+          if (current) {
+            if (current.crashRecovery?.id !== job.marker.id) return;
+            current.crashRecovery = undefined;
+            this.emitState(current);
+          } else {
+            const record = await this.registry?.get(id);
+            if (record?.crashRecovery?.id === job.marker.id) {
+              const cleared = { ...record, crashRecovery: undefined };
+              await this.requireRegistry().upsert(cleared);
+              this.dispatchStoredAgentState(cleared);
+            }
+          }
+        }).catch((err) => this.logger.error({ err, agentId: id }, "Failed to clear OMP recovery")),
+      );
+    }
+  }
+
+  private settleCrashTurn(
+    job: CrashRecovery,
+    agent: ActiveManagedAgent,
+    event: AgentStreamEvent,
+  ): void {
+    if (event.type === "turn_canceled") {
+      this.abandonCrashRecovery(job.id);
+      return;
+    }
+    clearTimeout(job.timer);
+    if (event.type === "turn_completed" && job.progress) {
+      agent.crashRecovery = { ...job.marker, status: "recovered" };
+      this.crashRecoveries.delete(job.id);
+      return;
+    }
+    const retryable =
+      event.type === "turn_completed" ||
+      (event.type === "turn_failed" &&
+        (event.code === "omp_process_exit" ||
+          (event.code === "omp_prompt_transport" && !job.progress)));
+    if (retryable && job.marker.attempts < MAX_CRASH_ATTEMPTS) {
+      this.scheduleCrashRecovery(job);
+    } else {
+      this.exhaustCrashRecovery(job, agent);
+    }
+  }
+
+  private crashTurnWasInterrupted(agent: ActiveManagedAgent, run: object): boolean {
+    return (
+      this.interruptedRuns.has(run) ||
+      this.pendingCancellations.has(agent.id) ||
+      agent.pendingReplacement ||
+      this.inFlightAgentCloses.has(agent.id) ||
+      this.hasActiveProviderSwitch(agent.id) ||
+      !!this.lifecycleMutationTails.get(agent.id)?.archive
+    );
+  }
+
+  private onCrashTerminal(agent: ActiveManagedAgent, event: AgentStreamEvent): void {
+    const id = agent.id;
+    const run = this.runs.getRun(id);
+    if (
+      !run ||
+      !this.registry ||
+      !this.acceptingAgentRegistrations ||
+      agent.internal ||
+      agent.owner
+    )
+      return;
+    const job = this.crashRecoveries.get(id);
+    if (job?.interrupting && job.run === run) return;
+    if (this.crashTurnWasInterrupted(agent, run)) {
+      this.abandonCrashRecovery(id);
+      return;
+    }
+    if (job?.run === run) {
+      this.settleCrashTurn(job, agent, event);
+      return;
+    }
+    if (job || event.type !== "turn_failed" || event.code !== "omp_process_exit") return;
+    this.scheduleCrashRecovery({
+      id,
+      cwd: agent.cwd,
+      marker: {
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        reason: event.diagnostic ?? "process exited",
+        attempts: 0,
+        status: "pending",
+      },
+    });
+  }
+
+  private scheduleCrashRecovery(job: CrashRecovery): void {
+    clearTimeout(job.timer);
+    job.marker = { ...job.marker, status: "pending" };
+    job.progress = job.interrupting = false;
+    job.start = job.run = undefined;
+    this.crashRecoveries.set(job.id, job);
+    const agent = this.agents.get(job.id);
+    if (agent) agent.crashRecovery = job.marker;
+    job.timer = setTimeout(
+      () => {
+        const attempt = this.runLifecycleMutation(job.id, () => this.attemptCrashRecovery(job));
+        this.trackBackgroundTask(
+          this.trackAgentRegistrationOperation(attempt).catch((err) => {
+            this.logger.error({ err, agentId: job.id }, "Failed to persist OMP recovery");
+            if (this.crashRecoveries.get(job.id) !== job) return;
+            const live = this.agents.get(job.id);
+            if (live) {
+              this.exhaustCrashRecovery(job, live);
+              this.emitState(live);
+            } else {
+              this.crashRecoveries.delete(job.id);
+            }
+          }),
+        );
+      },
+      job.marker.attempts === 0 ? 1500 : 5000,
+    );
+    job.timer.unref();
+  }
+
+  private canReopenCrash(job: CrashRecovery, record: StoredAgentRecord): boolean {
+    return (
+      !record.archivedAt &&
+      record.provider === "omp" &&
+      record.cwd === job.cwd &&
+      record.crashRecovery?.id === job.marker.id &&
+      !this.hasInFlightRun(job.id) &&
+      !this.pendingCancellations.has(job.id) &&
+      !this.hasActiveProviderSwitch(job.id)
+    );
+  }
+
+  private startCrashTurn(job: CrashRecovery): void {
+    const { id } = job;
+    const agent = this.requireSessionAgent(id);
+    if (
+      agent.lifecycle !== "idle" ||
+      this.hasInFlightRun(id) ||
+      this.pendingCancellations.has(id)
+    ) {
+      this.abandonCrashRecovery(id);
+      return;
+    }
+    // Reserve synchronously, but never hold the lifecycle lane while
+    // awaiting the stream. A Stop or a replacement must be able to win.
+    const start = new ForegroundPromptStart(
+      id,
+      () => this.crashRecoveries.get(id) === job && this.agents.get(id) === agent,
+    );
+    job.start = start;
+    const stream = this.streamAgent(id, CRASH_PROMPT, undefined, start);
+    job.run = this.runs.getPendingRun(id) ?? undefined;
+    job.timer = setTimeout(() => this.checkCrashWatchdog(job), 90_000);
+    job.timer.unref();
+    void this.drainCrashStream(job, start, stream);
+  }
+
+  private async attemptCrashRecovery(job: CrashRecovery): Promise<void> {
+    const { id } = job;
+    const current = () => this.crashRecoveries.get(id) === job;
+    if (!current()) return;
+    const registry = this.requireRegistry();
+    const live = this.agents.get(id);
+    if (live) await this.persistSnapshot(live);
+    const record = await registry.get(id);
+    if (!current()) return;
+    if (!record || !this.canReopenCrash(job, record)) {
+      this.abandonCrashRecovery(id);
+      return;
+    }
+    if (job.marker.attempts >= MAX_CRASH_ATTEMPTS || !record.persistence?.nativeHandle) {
+      await this.failCrashAttempt(job, true);
+      return;
+    }
+
+    // Charge before touching the provider: even a daemon restart during the
+    // open cannot grant another attempt or turn a failed resume into create.
+    job.opening = true;
+    job.marker = { ...job.marker, attempts: job.marker.attempts + 1, status: "checking" };
+    try {
+      if (live) {
+        live.crashRecovery = job.marker;
+        await this.persistSnapshot(live);
+        if (!current()) return;
+        await this.reloadSession(id);
+      } else {
+        await registry.upsert({ ...record, crashRecovery: job.marker });
+        if (!current()) return;
+        await this.resumeAgentFromPersistenceInternal(
+          toPersistenceHandle(record.persistence),
+          toResumeConfigFromStored(record),
+          id,
+          toResumeOptionsFromStored(record),
+          { purpose: "interactive" },
+        );
+      }
+      if (current()) this.startCrashTurn(job);
+    } catch (err) {
+      if (!current()) return;
+      this.logger.warn({ err, agentId: id }, "OMP session recovery failed");
+      await this.failCrashAttempt(job);
+    } finally {
+      job.opening = false;
+    }
+  }
+
+  private async drainCrashStream(
+    job: CrashRecovery,
+    start: ForegroundPromptStart,
+    stream: AsyncGenerator<AgentStreamEvent>,
+  ): Promise<void> {
+    try {
+      // Terminal decisions are made in the session event lane, before
+      // publishing the new lifecycle. The stream only owns admission.
+      for await (const _event of stream) {
+        // The manager already consumed the event.
+      }
+      // An admission canceled before start has no tracked terminal event.
+      if (this.crashRecoveries.get(job.id) === job && job.start === start && !job.interrupting) {
+        this.abandonCrashRecovery(job.id);
+      }
+    } catch (err) {
+      this.logger.warn({ err, agentId: job.id }, "OMP recovery prompt failed");
+      if (job.start === start) {
+        this.trackBackgroundTask(
+          this.runLifecycleMutation(job.id, () => this.failCrashAttempt(job, true)).catch((error) =>
+            this.logger.error({ err: error, agentId: job.id }, "Failed to settle OMP recovery"),
+          ),
+        );
+      }
+    } finally {
+      start.end();
+    }
+  }
+
+  private observeCrashProgress(agent: ActiveManagedAgent, event: AgentStreamEvent): void {
+    const job = this.crashRecoveries.get(agent.id);
+    if (!job || job.progress || job.interrupting || job.run !== this.runs.getRun(agent.id)) return;
+    if (
+      event.type !== "permission_requested" &&
+      !(
+        event.type === "timeline" &&
+        (event.item.type === "tool_call" ||
+          ((event.item.type === "assistant_message" || event.item.type === "reasoning") &&
+            event.item.text.trim()))
+      )
+    )
+      return;
+    job.progress = true;
+    clearTimeout(job.timer);
+    // An immediate re-crash is still the same incident, even after output.
+    job.timer = setTimeout(() => {
+      if (this.crashRecoveries.get(job.id) !== job || job.run !== this.runs.getRun(job.id)) return;
+      agent.crashRecovery = job.marker = { ...job.marker, status: "recovered" };
+      this.emitState(agent);
+    }, 5000);
+    job.timer.unref();
+  }
+
+  private checkCrashWatchdog(job: CrashRecovery): void {
+    const { id } = job;
+    const timeout = this.runForegroundMutation(id, async () => {
+      if (this.crashRecoveries.get(id) !== job || job.progress || job.run !== this.runs.getRun(id))
+        return;
+      job.interrupting = true;
+      // Never reopen a second writer while the old one might still be running.
+      const result = await this.cancelAgentRunNow({ agentId: id, cause: "reload" });
+      await this.failCrashAttempt(job, result.status === "refused");
+    });
+    this.trackBackgroundTask(
+      timeout.catch((err) => {
+        this.logger.error({ err, agentId: id }, "OMP recovery watchdog failed");
+        const live = this.agents.get(id);
+        if (live && this.crashRecoveries.get(id) === job) {
+          this.exhaustCrashRecovery(job, live);
+          this.emitState(live);
+        }
+      }),
+    );
+  }
+
+  private async failCrashAttempt(job: CrashRecovery, terminal = false): Promise<void> {
+    const { id } = job;
+    const record = await this.requireRegistry().get(id);
+    if (this.crashRecoveries.get(id) !== job) return;
+    if (!record || record.archivedAt) {
+      this.abandonCrashRecovery(id);
+      return;
+    }
+    const live = this.agents.get(id);
+    if (!terminal && job.marker.attempts < MAX_CRASH_ATTEMPTS) {
+      this.scheduleCrashRecovery(job);
+    } else {
+      const agent = live ?? this.closedAgentFromRecord(record);
+      this.exhaustCrashRecovery(job, agent);
+      if (live) {
+        if (!this.hasInFlightRun(id)) live.lifecycle = "error";
+      } else {
+        const at = agent.attention.requiresAttention ? agent.attention.attentionTimestamp : null;
+        await this.requireRegistry().upsert({
+          ...record,
+          lastStatus: "error",
+          crashRecovery: agent.crashRecovery,
+          lastError: agent.lastError,
+          requiresAttention: !!at,
+          attentionReason: at ? "error" : null,
+          attentionTimestamp: at?.toISOString() ?? null,
+        });
+        this.dispatch({ type: "agent_state", agent });
+        return;
+      }
+    }
+    if (live) this.emitState(live);
+    else await this.requireRegistry().upsert({ ...record, crashRecovery: job.marker });
+  }
+
+  private exhaustCrashRecovery(job: CrashRecovery, agent: ManagedAgent): void {
+    clearTimeout(job.timer);
+    this.crashRecoveries.delete(job.id);
+    agent.crashRecovery = { ...job.marker, status: "exhausted" };
+    agent.lastError = `OMP stopped (${job.marker.reason}). Automatic recovery failed after ${job.marker.attempts} attempts.`;
+    this.raiseErrorAttention(agent);
+  }
+
   /** Stop the running turn. Nothing replaces it, so `onStop` listeners hear about it first. */
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult> {
+    if (this.hasPendingCrashRecovery(agentId) && !this.hasInFlightRun(agentId)) {
+      for (const listener of this.stopListeners) listener(agentId);
+      this.abandonCrashRecovery(agentId, true);
+      return Promise.resolve({ status: "settled" });
+    }
+    this.abandonCrashRecovery(agentId, true);
     return this.cancelRun(agentId, "stop");
   }
 
@@ -5715,6 +6170,7 @@ export class AgentManager {
         ? { status: "refused" }
         : { status: "not_running" };
     }
+    this.interruptedRuns.add(run);
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agentId);
       if (stopEntry && typeof agent.session.forceInterrupt === "function") {
@@ -5926,6 +6382,7 @@ export class AgentManager {
   }
 
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
+    this.abandonCrashRecovery(agentId);
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       agent = await this.ensureInteractiveSession(agentId);
@@ -6427,6 +6884,25 @@ export class AgentManager {
     });
   }
 
+  private assertCrashWriter(
+    agentId: string,
+    session: AgentSession,
+    expected?: AgentPersistenceHandle,
+  ): void {
+    if (!this.crashRecoveries.get(agentId)?.opening) return;
+    // A missing file can silently start a fresh thread. Do not replace the
+    // original handle or deliver a continuation to the wrong conversation.
+    const opened = session.describePersistence();
+    if (
+      !opened ||
+      !expected ||
+      opened.sessionId !== expected.sessionId ||
+      opened.nativeHandle !== expected.nativeHandle
+    ) {
+      throw new Error("OMP recovery did not reopen the interrupted conversation");
+    }
+  }
+
   private async registerSession(
     session: AgentSession,
     openedConfig: AgentSessionConfig,
@@ -6448,6 +6924,7 @@ export class AgentManager {
       storedRuntimeInfo?: AgentRuntimeInfo;
       sessionMetrics?: AgentMetric[];
       lastError?: string;
+      crashRecovery?: CrashMarker;
       attention?: AttentionState;
       /**
        * Bringing a known agent back, rather than starting a new one. Its timestamps and
@@ -6475,6 +6952,7 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
       const config = this.withOpenedOptions({ config: openedConfig, session });
       const resolvedAgentId = validateAgentId(agentId, "registerSession");
+      this.assertCrashWriter(agentId, session, options.persistence);
       if (this.agents.has(resolvedAgentId)) {
         throw new Error(`Agent with id ${resolvedAgentId} already exists`);
       }
@@ -6771,6 +7249,7 @@ export class AgentManager {
           storedRuntimeInfo?: AgentRuntimeInfo;
           sessionMetrics?: AgentMetric[];
           lastError?: string;
+          crashRecovery?: CrashMarker;
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
           workspaceId?: string;
@@ -6816,6 +7295,7 @@ export class AgentManager {
       lastUsage: options?.lastUsage,
       sessionMetrics: options?.sessionMetrics,
       lastError: options?.lastError,
+      crashRecovery: options?.crashRecovery,
       attention: resolveInitialAttention(options?.attention),
       internal: config.internal ?? false,
       background: params.background,
@@ -7157,7 +7637,7 @@ export class AgentManager {
         );
       }
       // Emit state if runtimeInfo changed so clients get the updated model
-      if (changed && options?.emit !== false) {
+      if (changed && options?.emit !== false && this.agents.get(agent.id) === agent) {
         this.emitState(agent);
       }
     } catch {
@@ -7212,6 +7692,9 @@ export class AgentManager {
     if (!options?.fromHistory) {
       if (streamEventRecordsActivity({ event, lifecycle: agent.lifecycle })) {
         this.touchUpdatedAt(agent);
+      }
+      if (isForegroundEvent && agent.crashRecovery?.status === "checking") {
+        this.observeCrashProgress(agent, event);
       }
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
         this.traceCoalescerBuffered(agent, event, eventTurnId);
@@ -7278,6 +7761,9 @@ export class AgentManager {
     }
 
     if (options?.fromHistory) return;
+    if (terminalDisposition === "closed_current" && agent.provider === "omp") {
+      this.onCrashTerminal(agent, event);
+    }
     this.runs.settleTerminalRun(agent.id, eventTurnId);
     if (isForegroundEvent) {
       this.finalizeForegroundTurn(agent, eventTurnId);
@@ -7712,6 +8198,8 @@ export class AgentManager {
       flags.shouldNotifyWaiters = false;
       return;
     }
+    // A fresh autonomous run owns the session now, not a delayed restart.
+    this.abandonCrashRecovery(agent.id);
     this.runs.trackAutonomousRun(agent.id, eventTurnId ?? null);
     if (eventTurnId) {
       this.openActiveTurn(agent, eventTurnId, new Date());
@@ -8174,7 +8662,7 @@ export class AgentManager {
     // Track the new status
     this.previousStatuses.set(agent.id, currentStatus);
 
-    if (!raisesAttention(agent)) {
+    if (!raisesAttention(agent) || this.hasPendingCrashRecovery(agent.id)) {
       return;
     }
 

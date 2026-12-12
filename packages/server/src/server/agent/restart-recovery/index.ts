@@ -4,8 +4,16 @@ interface Dependencies {
   settings(): { enabled: boolean; prompt: string };
   eligible(record: StoredAgentRecord): Promise<boolean>;
   dispatch(agentId: string, prompt: string): Promise<unknown>;
+  recoverCrash?(agentId: string): Promise<void>;
   report(agentId: string, error: unknown): void;
 }
+function pendingCrash(record: StoredAgentRecord): boolean {
+  return (
+    record.provider === "omp" &&
+    (record.crashRecovery?.status === "pending" || record.crashRecovery?.status === "checking")
+  );
+}
+
 export function createRestartRecovery(deps: Dependencies) {
   // Candidates are chosen at startup; each settles once its resume was sent or abandoned.
   const resuming = new Map<string, { promise: Promise<void>; resolve(): void }>();
@@ -13,7 +21,14 @@ export function createRestartRecovery(deps: Dependencies) {
     !record.archivedAt && !record.internal && !record.owner && (await deps.eligible(record));
   async function resume(agentId: string) {
     const record = await deps.storage.get(agentId);
-    if (!record?.resumeOnStartup) return;
+    if (!record) return;
+    if (pendingCrash(record)) {
+      // This incident owns its attempt budget. Never also send the generic
+      // daemon-restart prompt, even if the interrupted check was running.
+      if (deps.settings().enabled && (await eligible(record))) await deps.recoverCrash?.(agentId);
+      return;
+    }
+    if (!record.resumeOnStartup) return;
     await deps.storage.upsert({ ...record, resumeOnStartup: false });
     if (!deps.settings().enabled || !(await eligible(record))) return;
     await deps.dispatch(agentId, deps.settings().prompt);
@@ -23,13 +38,15 @@ export function createRestartRecovery(deps: Dependencies) {
     async prepareStartup() {
       // Startup recovery repairs persisted running status once before agents are restored.
       for (const record of await deps.storage.listAll()) {
+        const crash = pendingCrash(record);
         const pending =
           deps.settings().enabled &&
-          (record.resumeOnStartup === true || record.lastStatus === "running") &&
+          (crash || record.resumeOnStartup === true || record.lastStatus === "running") &&
           (await eligible(record));
         await deps.storage.upsert({
           ...record,
-          resumeOnStartup: pending,
+          crashRecovery: crash && !pending ? undefined : record.crashRecovery,
+          resumeOnStartup: pending && !crash,
           lastStatus:
             record.lastStatus === "running" || record.lastStatus === "initializing"
               ? "closed"

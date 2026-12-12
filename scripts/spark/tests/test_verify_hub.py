@@ -856,6 +856,65 @@ class Tabs(Hub):
         os.utime(self.session, (time.time() - quiet, time.time() - quiet))
         return self.slices()["a"]
 
+    def paseo_record(self, index, role, repo="demo", **extra):
+        self.env.update(VERIFY_BACKEND="paseo", PASEO_HOME=str(self.home / ".paseo"),
+                        VERIFY_PASEO=str(self.home / "bin" / "no-live-daemon"))
+        aid = f"00000000-0000-0000-0000-{index:012d}"
+        labels = {"verify": "1", "verify_role": role, "verify_repo": repo}
+        if role == "slice":
+            labels["verify_slice"] = "a"
+        record = {"id": aid, "provider": "omp", "labels": labels, "lastStatus": "idle", **extra}
+        folder = self.home / ".paseo" / "agents" / "fixture"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{aid}.json").write_text(json.dumps(record))
+        return aid
+
+    def test_recovery_events_are_scoped_to_the_owning_project_and_never_steer_a_crashed_hub(self):
+        crash = {"id": "one", "at": iso(5), "status": "checking", "reason": "SIGTERM", "attempts": 1}
+        self.paseo_record(1, "slice", crashRecovery=crash)
+        hub = self.paseo_record(2, "hub")
+        self.paseo_record(3, "hub", repo="other")
+        self.paseo_record(4, "slice", repo="other", archivedAt=iso(1), crashRecovery=crash)
+        self.paseo_record(5, "slice", repo="other")
+        events = json.loads(self.verify("recovery-events").stdout)
+        self.assertEqual([(e["name"], e["hub"], e["reason"]) for e in events], [("a", hub, "SIGTERM")])
+        by = str(self.home / "other-session.jsonl")
+        self.paseo_record(1, "slice", crashRecovery=crash, launchEnv={"VERIFY_SPAWNED_BY": by})
+        side = self.paseo_record(6, "hub-side", persistence={"nativeHandle": by})
+        self.assertEqual(json.loads(self.verify("recovery-events").stdout)[0]["hub"], side)
+        self.paseo_record(6, "hub-side", archivedAt=iso(1), persistence={"nativeHandle": by})
+        self.paseo_record(2, "hub", crashRecovery={**crash, "id": "hub", "status": "exhausted", "attempts": 2})
+        events = json.loads(self.verify("recovery-events").stdout)
+        self.assertEqual({e["id"] for e in events}, {"one", "hub"})
+        self.assertFalse(any(e.get("hub") for e in events))
+
+    def test_paseo_exhaustion_is_visible_but_not_a_hub_retry_and_user_stops_stay_stopped(self):
+        crash = {"id": "one", "at": iso(5), "status": "exhausted", "reason": "SIGTERM", "attempts": 2}
+        owner = {"nativeHandle": str(self.session)}
+        self.paseo_record(1, "slice", persistence=owner, crashRecovery=crash)
+        a = self.ended("sigterm", quiet=1500)
+        self.assertEqual((a["status"], a["recovery"]), ("working", crash))
+        self.assertIn("2 failed restarts", a["note"])
+        self.assertNotIn("reopen", a)
+        self.assertNotIn("closed", a)
+        self.assertFalse(a["stale"])
+        self.assertNotIn("hub_resume", self.verify("hub-digest").stdout)
+        self.env["VERIFY_HUB"] = "demo"
+        for args in [("resume-tab", str(self.session), "--restore"), ("msg", "a", "retry")]:
+            r = self.verify(*args, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("Paseo", r.stderr)
+        self.env.pop("VERIFY_HUB")
+        for attrs in [{"lastStatus": "idle"}, {"lastStatus": "closed"}, {"archivedAt": iso(1)}]:
+            self.paseo_record(1, "slice", persistence=owner, **attrs)
+            a = self.slices()["a"]
+            self.assertFalse(a["stale"])
+            self.assertFalse(set(a).intersection({"reopen", "closed", "stopped", "recovery"}))
+            self.env["VERIFY_HUB"] = "demo"
+            self.assertIn("Paseo", self.verify("msg", "a", "go on", check=False).stderr)
+            self.env.pop("VERIFY_HUB")
+        self.assertEqual(json.loads(self.verify("recovery-events").stdout), [])
+
     def test_a_working_slice_whose_session_was_killed_mid_turn_says_so_at_once_and_is_restored(self):
         a = self.ended("sigterm")
         self.assertTrue(a["stale"], "two minutes after the kill, not twenty")

@@ -565,6 +565,8 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("process_exit"),
       error: z.string(),
+      exitCode: z.number().int().optional(),
+      signal: z.string().optional(),
       stopTimedOut: z.boolean().optional(),
     })
     .passthrough(),

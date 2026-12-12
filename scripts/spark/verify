@@ -1252,6 +1252,7 @@ def cmd_feedback(args) -> None:
     videos = video_clips(args, repo, cwd, args.slice)
     with locked(repo, cwd) as board:
         s = existing_or_branch(board, args.slice)
+        guard_hub_write(repo, s)
         s["feedback"] = args.text or "feedback given"
         if audio is not None:
             s["audio"] = audio
@@ -1711,6 +1712,7 @@ def cmd_resume(args) -> None:
     f = Path(args.session).resolve()
     if not f.is_file():
         die(f"no session file {f}")
+    guard_resume(f)
     if f in live_sessions(f.parent):
         print(f"{f.name} is already open in another pane.")
         return
@@ -4276,7 +4278,7 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
         return slice_owner(sdir, s, lambda: agent_of(s))
 
     def owner_closed(s: dict) -> Path | None:
-        """The slice's owner session when its omp isn't running."""
+        """Legacy terminal owners only. An absent process is not a Paseo crash."""
         owner = owner_of(s)
         if owner and native_slice(repo, s["id"], str(owner)):
             return None
@@ -4346,6 +4348,7 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
         return content_in_main(integ, sha, main)
 
     def finish(v: dict, s: dict) -> dict:
+        managed = paseo_owner(repo, s)
         if s.get("checks"):
             v["checks"] = s["checks"]
         v["updated"] = s.get("updated")
@@ -4382,7 +4385,7 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
             # Only its owner session claims an approval, and that session is
             # closed: the board reopens it (`verify resume`) so it lands the
             # slice, or fixes what the lander stopped on.
-            closed = owner_closed(s)
+            closed = None if managed else owner_closed(s)
             if closed:
                 v["reopen"] = {"session": str(closed), "cwd": integ}
         since = ready_at(s) if v["status"] == "ready" and v.get("worktree") and os.path.isdir(v["worktree"]) else None
@@ -4439,6 +4442,10 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
             calm = bool(quiet) and not v.get("rework") and not v.get("ask")
             if native and lv["busy"]:
                 calm = False
+            if managed and (managed.get("archivedAt") or managed.get("lastStatus") != "running"
+                            or recovery_pending(managed)):
+                # A normal end, cancel or pause must not elicit a "go on" from the hub.
+                calm = False
             # Its agent's session, or the owner session running that agent.
             views = [lv]
             if calm and min(quiet) >= STOPPED_S and owner and owner.is_file() and owner in live():
@@ -4455,7 +4462,7 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
                 if len(views) == 1 and owner and owner.is_file() and owner in live() and not (lv and lv["file"] == str(owner)):
                     views.append(live_view(repo, owner, "session", None, True, session_panes(sdir).get(owner)))
                 v["stale"] = not any(waits_for_jobs(x) for x in views)
-            gone = owner_closed(s)
+            gone = None if managed else owner_closed(s)
             if gone and quiet and min(quiet) >= CLOSED_GRACE_S and not v.get("rework"):
                 # No omp runs the session that builds it: nothing happens
                 # until someone reopens it, so it is flagged at once, not
@@ -4491,6 +4498,20 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
                     v["reopen"] = {"session": str(gone), "cwd": wt if wt and os.path.isdir(wt) else integ,
                                    "restore": True, "key": f"{gone}@{exit_at}",
                                    **({"replace": lost["pane"]} if lost and lost["empty"] else {})}
+        if managed and not v.get("merged"):
+            v["paseo_managed"] = True
+            if not managed.get("archivedAt"):
+                v["owner_pane"] = managed["id"]
+                if recovery := managed.get("crashRecovery"):
+                    v["recovery"] = recovery
+                    if recovery["status"] == "exhausted" and v["status"] == "working":
+                        # Preserve status: older hub extensions nudge any blocked
+                        # or failed card. User attention comes from the recovery field.
+                        v["note"] = (f"Stopped after {recovery['attempts']} failed restarts: {recovery['reason']}. "
+                                     "No automatic action. Only the user may continue it.")
+                    elif recovery["status"] in ("pending", "checking") and v["status"] == "working":
+                        v["note"] = (f"Paseo is recovering the session ({recovery['attempts']}/2 restarts). "
+                                     "Progress not yet confirmed. Do not intervene.")
         land = v.get("landing") or {}
         if not v.get("merged") or land.get("state") == "landed":
             # Open slices too, so the board keeps a session that still owns
@@ -5154,11 +5175,11 @@ def paseo_json(*args: str, timeout: float = 60) -> object:
 
 
 @functools.cache
-def paseo_agents() -> dict[str, dict]:
-    """Every Paseo agent verify started that isn't archived, by id, from the
-    daemon's agent records (PASEO_HOME/agents/<dir>/<id>.json): reading them
-    takes milliseconds, where `paseo ls` takes seconds."""
+def paseo_registry() -> tuple[dict[str, dict], dict[str, dict]]:
+    """Active verify agents by id and OMP owners by transcript. Retain archived
+    owners in the latter only: never re-import one as a crashed terminal."""
     out: dict[str, dict] = {}
+    owners: dict[str, dict] = {}
     for p in (PASEO_HOME / "agents").glob("*/*.json"):
         try:
             text = p.read_text()
@@ -5168,10 +5189,86 @@ def paseo_agents() -> dict[str, dict]:
         except (OSError, ValueError):
             continue
         labels = rec.get("labels") if isinstance(rec, dict) else None
-        if isinstance(labels, dict) and labels.get("verify") == "1" and not rec.get("archivedAt") \
-                and is_agent_id(rec.get("id")):
+        if not isinstance(labels, dict) or labels.get("verify") != "1" or not is_agent_id(rec.get("id")):
+            continue
+        handle = (rec.get("persistence") or {}).get("nativeHandle")
+        if rec.get("provider") == "omp" and isinstance(handle, str) and (not rec.get("archivedAt") or handle not in owners):
+            owners[handle] = rec
+        if not rec.get("archivedAt"):
             out[rec["id"]] = rec
-    return out
+    return out, owners
+
+
+def paseo_agents() -> dict[str, dict]:
+    return paseo_registry()[0]
+
+
+def paseo_owner(repo: str, card: dict) -> dict | None:
+    if backend() != "paseo":
+        return None
+    if session := card.get("session"):
+        return paseo_registry()[1].get(session)
+    # A launch can fail before the spawn worker stamps its transcript.
+    matches = [rec for sid, _, rec in slice_agents(repo) if sid == card["id"] and rec.get("provider") == "omp"]
+    return matches[0] if len(matches) == 1 else None
+
+
+def guard_resume(path: Path) -> None:
+    if rec := paseo_registry()[1].get(str(path)):
+        recovering = (rec.get("crashRecovery") or {}).get("status") in ("pending", "checking")
+        if os.environ.get("VERIFY_HUB") or os.environ.get("PASEO_AGENT_ID") or rec.get("archivedAt") or recovering:
+            die("Paseo owns this session. Do not restart it; only the user may continue it in Paseo.")
+
+
+def recovery_pending(rec: dict) -> bool:
+    return (rec.get("crashRecovery") or {}).get("status") in ("pending", "checking", "exhausted")
+
+
+def guard_hub_write(repo: str, card: dict) -> None:
+    if os.environ.get("VERIFY_HUB") and (rec := paseo_owner(repo, card)):
+        stopped = card.get("status") == "working" and rec.get("lastStatus") in ("closed", "idle", "error")
+        if rec.get("archivedAt") or recovery_pending(rec) or stopped:
+            die(f"{card['id']}: this Paseo agent is stopped or recovering. Leave it to the user.")
+
+
+def cmd_recovery_events(args) -> None:
+    """The server plugin's lightweight scan, independent of board views, git
+    and transcript freshness. An incident is authoritative only on its daemon record."""
+    agents = paseo_agents()
+    events = []
+    for aid, rec in agents.items():
+        incident = rec.get("crashRecovery")
+        if not incident:
+            continue
+        labels = rec["labels"]
+        repo, role = labels.get("verify_repo"), labels.get("verify_role")
+        sid = labels.get("verify_slice")
+        event = {**incident, "agentId": aid, "repo": repo, "name": sid or rec.get("title") or role or aid}
+        events.append(event)
+        if not repo or repo in (".", "..") or "/" in repo or role not in ("slice", "spawn", "resume"):
+            continue  # Never send a hub a prompt about its own crash.
+        board = load(repo)
+        handle = (rec.get("persistence") or {}).get("nativeHandle")
+        card = next((s for s in (board or {}).get("slices", [])
+                     if (sid and s["id"] == sid) or (handle and s.get("session") == handle)), None)
+        if card:
+            if card.get("merged") or (card.get("session") and card["session"] != handle):
+                continue
+            event["name"] = card["id"]
+        by = (card or {}).get("by") or (rec.get("launchEnv") or {}).get("VERIFY_SPAWNED_BY")
+        if not by and role == "spawn":
+            by = next((sp.get("by") for sp in load_list(spawns_path(repo)) if sp.get("pane") == aid), None)
+        hubs = [h for h in agents.values() if h["labels"].get("verify_repo") == repo
+                and h["labels"].get("verify_role") in ("hub", "hub-side")]
+        target = next((h for h in hubs if by and h["labels"]["verify_role"] == "hub-side"
+                       and (h.get("persistence") or {}).get("nativeHandle") == by), None)
+        if not target:
+            pane = load_dict(hub_path(repo)).get("pane")
+            target = max((h for h in hubs if h["labels"]["verify_role"] == "hub"),
+                         key=lambda h: (h["id"] == pane, h.get("createdAt") or ""), default=None)
+        if target and not recovery_pending(target) and target.get("lastStatus") in ("running", "idle"):
+            event["hub"] = target["id"]
+    print(json.dumps(events))
 
 
 def paseo_workspace(cwd: Path, background: bool = True) -> str:
@@ -5250,6 +5347,8 @@ def cmd_hub_models(args) -> None:
         matches = [aid for sid, aid, _ in slice_agents(repo) if sid == args.slice]
         if len(matches) != 1:
             die(f"{repo}/{args.slice}: expected one active Paseo slice agent, found {len(matches)}")
+        if args.provider or args.model or args.thinking or args.prompt:
+            guard_hub_write(repo, {"id": args.slice})
         data = paseo_request(action="sliceSettings", agentId=matches[0], repo=repo, slice=args.slice,
                              provider=args.provider, model=args.model, thinking=args.thinking, prompt=args.prompt)
     print(json.dumps(data, separators=(",", ":")))
@@ -5285,7 +5384,7 @@ def paseo_start(cwd: Path, title: str, prompt: str | None, *, labels: dict, omp_
                 *(a for f in images for a in ("--image", f)), prompt]
         data = paseo_json(*argv)
     aid = agent_id_of(data)
-    paseo_agents.cache_clear()
+    paseo_registry.cache_clear()
     return aid
 
 def agent_id_of(data: object) -> str:
@@ -5304,7 +5403,7 @@ def paseo_close(aid: str) -> None:
                        stdin=subprocess.DEVNULL, env=paseo_env())
     except (OSError, subprocess.TimeoutExpired):
         pass
-    paseo_agents.cache_clear()
+    paseo_registry.cache_clear()
 
 
 def drop_slice_workspaces() -> list[str]:
@@ -5652,6 +5751,8 @@ def cmd_send(args) -> None:
     if not args.text.strip():
         die("the text is empty")
     if is_agent_id(args.pane):
+        if os.environ.get("VERIFY_HUB") and recovery_pending(paseo_agents().get(args.pane) or {}):
+            die("Do not send a turn to bypass Paseo crash recovery.")
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
             fh.write(args.text)
         try:
@@ -5811,6 +5912,8 @@ def cmd_msg(args) -> None:
         die("the message is empty")
     board = load(repo)
     card = find(board, args.slice) if board else None
+    if card:
+        guard_hub_write(repo, card)
     if card and (rec := native_slice(repo, args.slice, card.get("session"))):
         if card.get("notify") == "pending" and (card.get("notify_kind") or "approve") == "approve":
             die(f"{args.slice} has an approval waiting for its owner session; message it after that")
@@ -7185,7 +7288,7 @@ def paseo_hub(repo: str, checkout: Path, side: bool) -> str:
     transcript = hub_transcript(repo)
     if not side and transcript and (aid := archived_hub(repo, checkout, transcript)):
         paseo_cli("agent", "reload", aid, timeout=120)
-        paseo_agents.cache_clear()
+        paseo_registry.cache_clear()
         return aid
     sdir.mkdir(parents=True, exist_ok=True)
     model = last_session_model(transcript) or HUB_MODEL
@@ -7497,6 +7600,7 @@ def cmd_resume_tab(args) -> None:
     f = Path(args.session).expanduser().resolve()
     if not f.is_file() or f.suffix != ".jsonl":
         die(f"no session file {f}")
+    guard_resume(f)
     pane = session_panes(f.parent).get(f)
     if is_agent_id(pane) and f not in live_sessions(f.parent) \
             and (paseo_json("agent", "inspect", pane) or {}).get("Status") not in ("running", "initializing"):
@@ -8249,6 +8353,10 @@ def digest_slice(v: dict, counts: dict | None = None, me: str | None = None) -> 
             out.append("  said: " + clip(" ".join(live["said"].split()), 160))
     elif v.get("agent"):
         out.append(f"  agent: {v['agent']} (no transcript found)")
+    if recovery := v.get("recovery"):
+        out.append(f"  Paseo crash at {recovery['at']}: {recovery['reason']}; "
+                   f"recovery {recovery['status']} ({recovery['attempts']}/2 attempts). "
+                   "Do not restart, message or replace the agent to retry. Only the user may override recovery.")
     if v.get("closed"):
         out.append(f"  session: closed {ago_text(v['closed']['ago'])}; {v['closed']['how']}. "
                    + ("The board is restoring it, and it goes on with that turn." if v.get("reopen")
@@ -10235,6 +10343,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--paseo-board", action="store_true",
                    help="run by Paseo's verify-board plugin, the one tender while Paseo runs (else skipped there)")
     p.set_defaults(fn=cmd_hub_tend)
+
+    p = sub.add_parser("recovery-events", help="Paseo's active verify crash incidents and their orchestrators as JSON")
+    p.set_defaults(fn=cmd_recovery_events)
 
     p = sub.add_parser("resume-tab", help="the board's Resume: `verify resume SESSION` in a background tab, "
                        "or the pane already running it")

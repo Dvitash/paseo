@@ -1125,6 +1125,7 @@ async function assemblePaseoDaemon({
   await agentStorage.initialize();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
+    recoverCrash: (agentId) => agentManager.recoverPendingCrash(agentId),
     settings: () => ({
       enabled: daemonConfigStore.get().resumeOnStartup === true,
       prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",

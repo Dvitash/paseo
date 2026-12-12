@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { BoardsEventSchema, type Board, type BoardsEvent, type Live } from "../shared/board";
 import { BOARD_WAIT, HOME, isRecord, run } from "./exec";
+import { clientSlice } from "./recovery";
 
 // One long poll for every subscriber: the board watcher (`verify board-watch`) answers on its
 // socket when a board changes or after WAIT_S, so an idle board costs one request per WAIT_S.
@@ -100,7 +101,7 @@ function slim(raw: unknown): BoardsEvent | null {
     return {
       ...board,
       merged_total: merged.length,
-      slices: slices.filter((s) => !merged.includes(s) || kept.has(s)),
+      slices: slices.filter((s) => !merged.includes(s) || kept.has(s)).map(clientSlice),
     };
   });
   return BoardsEventSchema.parse({ version: raw.version, at: Date.now() / 1000, boards });

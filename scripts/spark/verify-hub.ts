@@ -969,7 +969,7 @@ export default function (pi) {
       name: "hub_resume",
       label: "Hub resume",
       description:
-        "Reopen a slice's owner omp session in a background tab when it is closed (no agent working, a message or approval waiting on it). One that ended in the middle of a turn goes on with that turn. Does nothing to a session that already runs.",
+        "Open a legacy terminal session for a pending message or approval. Not for Paseo sessions, crashes, pauses or user stops.",
       parameters: z.object({ slice: z.string().describe("slice id") }),
       loadMode: "essential",
       approval: "write",
@@ -977,6 +977,10 @@ export default function (pi) {
         const view = await boardView();
         const s = view?.slices?.find((v) => v.id === params.slice);
         if (!s) throw new Error(`no slice ${params.slice} on the ${REPO} board`);
+        if (s.paseo_managed || s.recovery)
+          throw new Error(
+            "Paseo owns this session. Do not retry or replace it; only the user may continue it.",
+          );
         const session = s.reopen?.session ?? s.session;
         if (!session)
           throw new Error(

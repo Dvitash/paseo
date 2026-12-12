@@ -53,6 +53,7 @@ export default function contribute(server: PluginServerContext) {
       "Changing providers requires --provider ID --model ID --prompt TEXT and starts a turn in the same chat. Respect pauses and approval gates.",
       "Start new slices with verify spawn --slice NAME --provider ID --model ID --thinking ID -- BRIEF.",
       "Honor the exact provider. Verify each result with verify hub-model SLICE. Queued changes are pending.",
+      "Paseo owns crash recovery. Never retry, resume, message or replace a stopped or recovering agent to restart it. Only the user may override a stop.",
     ].join("\n");
     return {
       ...request,
@@ -80,7 +81,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(prChecks, readPrChecks);
   server.handle(ompDefaultModel, readOmpDefaultModel);
   server.handle(ompAgentTitles, readOmpAgentTitles);
-  const stopTending = tendHubs();
+  const stopTending = tendHubs(server);
   return () => {
     stopTending();
     boardWatcher.stop();

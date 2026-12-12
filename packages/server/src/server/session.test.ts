@@ -424,6 +424,8 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
       getAgentBackgroundWorkSummary: () => undefined,
+      hasPendingCrashRecovery: () => false,
+      getPendingCrashRecovery: () => null,
       subscribe: vi.fn(() => () => {}),
       ...options.agentManager,
     }),

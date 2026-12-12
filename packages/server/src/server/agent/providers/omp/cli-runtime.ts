@@ -6,6 +6,7 @@ import { createProviderEnv, type ProviderRuntimeSettings } from "../../provider-
 import {
   JSONL_RPC_NO_TIMEOUT,
   JsonlRpcProcess,
+  JsonlRpcRequestTimeout,
   type JsonlRpcLaunch,
 } from "../jsonl-rpc-process.js";
 import {
@@ -147,6 +148,8 @@ export class OmpCliRuntime implements OmpRuntime {
   }
 }
 
+export class OmpPromptTransportError extends Error {}
+
 class OmpCliRuntimeSession implements OmpRuntimeSession {
   private readonly subscribers = new Set<(event: OmpRuntimeEvent) => void>();
   activeBranchEntryId?: string;
@@ -159,14 +162,15 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
   ) {
     process.onMessage((message) => {
       const event = parseOmpRuntimeEvent(message);
-      if (event) {
-        this.emit(event);
-      }
+      // Only the child-process exit callback can declare a dead runtime.
+      if (event && event.type !== "process_exit") this.emit(event);
     });
-    process.onExit(({ error, stopTimedOut }) => {
+    process.onExit(({ error, code, signal, stopTimedOut }) => {
       this.emit({
         type: "process_exit",
         error: error.message,
+        ...(code !== null ? { exitCode: code } : {}),
+        ...(signal ? { signal } : {}),
         ...(stopTimedOut ? { stopTimedOut } : {}),
       });
     });
@@ -190,7 +194,17 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
       ...(images?.length ? { images } : {}),
       ...(streamingBehavior ? { streamingBehavior: streamingBehavior } : {}),
     });
-    const ack = OmpPromptAckSchema.parse(await promise) ?? {};
+    const response = await promise.catch((error: unknown) => {
+      // A provider rejection is not a transport outage. Keep it terminal.
+      if (error instanceof JsonlRpcRequestTimeout || this.process.closed.aborted) {
+        throw new OmpPromptTransportError(
+          error instanceof Error ? error.message : "OMP transport closed",
+          { cause: error },
+        );
+      }
+      throw error;
+    });
+    const ack = OmpPromptAckSchema.parse(response) ?? {};
     return { requestId, ...ack };
   }
 

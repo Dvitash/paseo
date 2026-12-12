@@ -64,6 +64,15 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
   lastStatus: AgentStatusSchema.default("closed"),
   resumeOnStartup: z.boolean().optional(),
+  crashRecovery: z
+    .object({
+      id: z.string(),
+      at: z.string().datetime(),
+      reason: z.string(),
+      attempts: z.number().int().nonnegative(),
+      status: z.enum(["pending", "checking", "recovered", "exhausted"]),
+    })
+    .optional(),
   lastModeId: z.string().nullable().optional(),
   config: SERIALIZABLE_CONFIG_SCHEMA,
   launchEnv: z.record(z.string(), z.string()).optional(),

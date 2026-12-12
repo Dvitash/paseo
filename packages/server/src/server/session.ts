@@ -2025,18 +2025,19 @@ export class Session {
    */
   private async interruptAgentIfRunning(agentId: string): Promise<void> {
     const snapshot = this.agentManager.getAgent(agentId);
-    if (!snapshot) {
+    const recovering = this.agentManager.hasPendingCrashRecovery(agentId);
+    if (!snapshot && !recovering) {
       this.sessionLogger.trace({ agentId }, "agent.session.interrupt.not_found");
       throw new Error(`Agent ${agentId} not found`);
     }
 
     const hasInFlightRun = this.agentManager.hasInFlightRun(agentId);
-    if (!hasInFlightRun) {
+    if (!hasInFlightRun && !recovering) {
       this.sessionLogger.trace(
         {
           agentId,
-          provider: snapshot.provider,
-          lifecycle: snapshot.lifecycle,
+          provider: snapshot?.provider,
+          lifecycle: snapshot?.lifecycle,
           hasInFlightRun,
         },
         "agent.session.interrupt.skip_not_running",
@@ -2045,7 +2046,7 @@ export class Session {
     }
 
     this.sessionLogger.debug(
-      { agentId, lifecycle: snapshot.lifecycle, hasInFlightRun },
+      { agentId, lifecycle: snapshot?.lifecycle, hasInFlightRun },
       "interruptAgentIfRunning: interrupting",
     );
 

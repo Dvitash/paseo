@@ -13,6 +13,7 @@ export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycl
 export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
+  getPendingCrashRecovery?(agentId: string): LifecycleAgentSnapshot | null;
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
   archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
@@ -62,14 +63,15 @@ async function requestAgentRunCancellation(
   agentId: string,
 ): Promise<RequestedAgentRunCancellation> {
   const { agentManager, logger } = dependencies;
-  const agent = agentManager.getAgent(agentId);
+  const pending = agentManager.getPendingCrashRecovery?.(agentId);
+  const agent = agentManager.getAgent(agentId) ?? pending;
   if (!agent) {
     logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
     throw new Error(`Agent ${agentId} not found`);
   }
 
   const hasInFlightRun = agentManager.hasInFlightRun(agentId);
-  if (!hasInFlightRun) {
+  if (!hasInFlightRun && !pending) {
     logger.trace(
       { agentId, lifecycle: agent.lifecycle, hasInFlightRun },
       "cancelAgentRunCommand: skipping because agent is not running",

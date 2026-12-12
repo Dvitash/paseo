@@ -2,6 +2,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type {
   boardAct,
   diffMeta,
@@ -13,6 +14,7 @@ import type {
 } from "../shared/rpc";
 import { isRecord, HOME, parseJson, run, verify } from "./exec";
 import { pastedFile } from "./media";
+import { reportRecoveries } from "./recovery";
 
 const PATCH_LIMIT = 120_000;
 
@@ -197,10 +199,43 @@ export async function act({ repo, action }: RpcInput<typeof boardAct>) {
 // server, so this is the one tender while Paseo runs (verify skips hub-tend without --paseo-board).
 const TEND_MS = 30_000;
 
-export function tendHubs(): () => void {
+export function tendHubs(server: PluginServerContext): () => void {
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
+  let crashTimer: NodeJS.Timeout | undefined;
+  let reporting = false;
+  const receipts = join(
+    process.env.PASEO_HOME || join(HOME, ".paseo"),
+    "verify-board",
+    "recovery.json",
+  );
+  // A failure hook may precede persistence. Coalesce bursts and reconcile again
+  // on each regular tick, even if hub-tend fails or no client has the board open.
+  function scan(delay: number) {
+    if (stopped || crashTimer) return;
+    crashTimer = setTimeout(async () => {
+      crashTimer = undefined;
+      if (reporting) return scan(1000);
+      reporting = true;
+      try {
+        const events = JSON.parse(await verify(null, ["recovery-events"]));
+        if (!stopped)
+          await reportRecoveries(events, receipts, server.notifications, async (agent, text) => {
+            await verify(null, ["send", "--json", agent, "--", text]);
+          });
+      } catch (error) {
+        console.error("verify-board: recovery scan failed", error);
+      } finally {
+        reporting = false;
+      }
+    }, delay);
+  }
+  const unhook = server.addHook("agent.turn.after", async ({ agent, outcome }) => {
+    if (agent.provider === "omp" && outcome.kind === "failed") scan(500);
+  });
+  scan(0);
   const tick = async () => {
+    scan(0);
     try {
       await verify(null, ["hub-tend", "--paseo-board", "--json"], { timeoutMs: 60_000 });
     } catch (error) {
@@ -211,6 +246,8 @@ export function tendHubs(): () => void {
   timer = setTimeout(() => void tick(), TEND_MS);
   return () => {
     stopped = true;
+    unhook();
+    clearTimeout(crashTimer);
     clearTimeout(timer);
   };
 }

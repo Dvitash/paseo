@@ -92,7 +92,7 @@ import { ompSkillPromptUserText, shouldDisplayOmpCustomMessage } from "./custom-
 import { getUserMessageText } from "./message-history.js";
 import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
-import { OmpCliRuntime } from "./cli-runtime.js";
+import { OmpCliRuntime, OmpPromptTransportError } from "./cli-runtime.js";
 import { createOmpInstallation } from "./installation.js";
 import { listOmpImportableSessions, readOmpImportSessionConfig } from "./session-descriptor.js";
 import {
@@ -1067,30 +1067,34 @@ export class OmpAgentSession implements AgentSession {
           return;
         }
       } catch (error) {
-        if (this.activeTurnId !== turnId) {
-          return;
-        }
-        this.usagePoller.stopTurn();
-        this.resetActiveTurn({ terminalizeWork: true });
-        if (isOmpRequestAbortError(error)) {
-          this.emit({
-            type: "turn_canceled",
-            provider: this.provider,
-            turnId,
-            reason: toDiagnosticErrorMessage(error),
-          });
-          return;
-        }
-        this.emit({
-          type: "turn_failed",
-          provider: this.provider,
-          turnId,
-          error: toDiagnosticErrorMessage(error),
-        });
+        this.handlePromptFailure(turnId, error);
       }
     })();
 
     return { turnId };
+  }
+
+  private handlePromptFailure(turnId: string, error: unknown): void {
+    if (this.activeTurnId !== turnId) return;
+    this.usagePoller.stopTurn();
+    this.resetActiveTurn({ terminalizeWork: true });
+    const transport = error instanceof OmpPromptTransportError;
+    if (!transport && isOmpRequestAbortError(error)) {
+      this.emit({
+        type: "turn_canceled",
+        provider: this.provider,
+        turnId,
+        reason: toDiagnosticErrorMessage(error),
+      });
+      return;
+    }
+    this.emit({
+      type: "turn_failed",
+      provider: this.provider,
+      turnId,
+      ...(transport ? { code: "omp_prompt_transport" } : {}),
+      error: toDiagnosticErrorMessage(error),
+    });
   }
 
   async steerActiveTurn(
@@ -2294,7 +2298,7 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     if (isProcessExitEvent(event)) {
-      this.handleProcessExit(event.error, event.stopTimedOut === true);
+      this.handleProcessExit(event);
       return;
     }
     if (event.type === "command_output") {
@@ -2344,7 +2348,19 @@ export class OmpAgentSession implements AgentSession {
     this.logger.debug({ event }, "Dropped unknown OMP runtime event");
   }
 
-  private handleProcessExit(error: string, stopped = false): void {
+  private handleProcessExit(event: Extract<OmpRuntimeEvent, { type: "process_exit" }>): void {
+    const stopped = event.stopTimedOut === true || this.closed || !!this.replacingRuntime;
+    // Autonomous turns have no provider turn id. The manager knows whether a
+    // live turn owned this exit; never classify it from arbitrary stderr.
+    const failure = {
+      type: "turn_failed",
+      provider: this.provider,
+      error: event.error,
+      code: "omp_process_exit",
+      diagnostic:
+        event.signal ??
+        (event.exitCode !== undefined ? `exit ${event.exitCode}` : "process exited"),
+    } as const;
     this.runtimeDead = true;
     void this.hostTools?.close();
     this.usagePoller.stopTurn();
@@ -2355,7 +2371,7 @@ export class OmpAgentSession implements AgentSession {
       this.activeAssistantMessageId = null;
       this.terminalizeActiveWork();
       this.subagentIndex.clear(this.runtimeSession);
-      if (!stopped) this.emit({ type: "turn_failed", provider: this.provider, error });
+      if (!stopped) this.emit(failure);
       return;
     }
     const turnId = this.activeTurnId;
@@ -2364,7 +2380,7 @@ export class OmpAgentSession implements AgentSession {
     this.emit(
       stopped
         ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
-        : { type: "turn_failed", provider: this.provider, turnId, error },
+        : { ...failure, turnId },
     );
   }
 

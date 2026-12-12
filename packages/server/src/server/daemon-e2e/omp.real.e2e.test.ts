@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -390,6 +390,53 @@ async function contextWindowUsedTokens(client: DaemonClient, agentId: string) {
 }
 
 describe("daemon E2E (real OMP)", () => {
+  test.skipIf(process.platform === "win32")(
+    "resumes the same OMP session after SIGTERM during a tool call",
+    async (context) => {
+      await skipUnlessOmpSendsForms(context);
+      const script: { askHtml?: string } = { askHtml: COLOR_FORM };
+      const model = await startScriptedModel(script);
+      const ompHome = createOfflineOmpHome({ baseUrl: model.baseUrl });
+      const extensions = path.join(ompHome, ".omp", "agent", "extensions");
+      mkdirSync(extensions, { recursive: true });
+      const pidFile = path.join(ompHome, "tool.pid");
+      writeFileSync(
+        path.join(extensions, "tool-pid.ts"),
+        `import { writeFileSync } from "node:fs";
+         export default (pi) => pi.on("tool_call", () => {
+           writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+         });`,
+      );
+      const harness = await createHarness({ ompHome });
+      try {
+        const { agentId } = await askWithForm(harness);
+        const { agentManager, agentStorage } = harness.daemon.daemon;
+        const sessionId = agentManager.getAgent(agentId)?.persistence?.sessionId;
+        expect(sessionId).toBeTruthy();
+        const pid = Number(readFileSync(pidFile, "utf8"));
+        expect(pid).toBeGreaterThan(1);
+        expect(pid).not.toBe(process.pid);
+        delete script.askHtml;
+        process.kill(pid, "SIGTERM");
+        await expect
+          .poll(async () => (await agentStorage.get(agentId))?.crashRecovery, { timeout: 45_000 })
+          .toMatchObject({ attempts: 1, status: "recovered" });
+        await waitForTimelineItem(
+          harness.client,
+          agentId,
+          (item) => item.type === "assistant_message" && item.text.includes("ASK_RESULT"),
+        );
+        expect(agentManager.getAgent(agentId)?.persistence?.sessionId).toBe(sessionId);
+        expect(agentManager.getAgent(agentId)?.cwd).toBe(harness.cwd);
+        expect((await harness.client.fetchAgent(agentId))?.agent.pendingPermissions).toEqual([]);
+      } finally {
+        await closeHarness(harness);
+        await model.close();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
   test(
     "appends Paseo instructions to the discovered OMP workspace prompt",
     async () => {

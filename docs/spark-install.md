@@ -75,6 +75,16 @@ From a project checkout, run `verify hub-digest` to see its open slices and `ver
 the live provider catalog. Use `verify hub-model SLICE` to check a chat's settings. A provider
 switch starts a turn and requires a continuation prompt.
 
+The Spark launcher needs `cc` to build its Linux signal guard on first use. New OMP sessions
+block accidental `kill` and `pkill` commands against the agent, its parents and peer agents.
+Use the job handle to stop a child. This is not a sandbox: static binaries and programs that
+bypass the preloaded library can still send signals.
+
+If an OMP process dies mid-turn, Paseo reopens its session in the same working directory.
+It checks for new activity, not just a successful launch. The board alerts the project's
+orchestrator and notifies you if two attempts fail. Stop or archive cancels recovery.
+An idle session stays idle.
+
 ## Build from a separate checkout
 
 To build a commit while the main checkout holds someone's uncommitted work, use a git worktree

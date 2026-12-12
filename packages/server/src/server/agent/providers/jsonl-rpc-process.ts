@@ -18,7 +18,7 @@ export const JSONL_RPC_NO_TIMEOUT = null;
 // inside the manager's 15-second interruption budget.
 const STOP_WORK_TIMEOUT_MS = 5_000;
 
-class JsonlRpcRequestTimeout extends Error {}
+export class JsonlRpcRequestTimeout extends Error {}
 
 const STDERR_BUFFER_LIMIT = 8192;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;

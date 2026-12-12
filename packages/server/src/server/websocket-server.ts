@@ -941,7 +941,8 @@ export class VoiceAssistantWebSocketServer {
           },
           onAccepted,
         ),
-      isRunning: (agentId) => agentManager.hasInFlightRun(agentId),
+      isRunning: (agentId) =>
+        agentManager.hasInFlightRun(agentId) || agentManager.hasPendingCrashRecovery(agentId),
       canSteer: (agentId) => agentManager.canSteer(agentId),
       hasPendingPermission: (agentId) => agentManager.hasPendingPermissions(agentId),
       subscribe: (notify) =>
