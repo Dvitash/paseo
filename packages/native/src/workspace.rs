@@ -4,6 +4,7 @@ mod meters;
 mod navigation;
 mod projects;
 mod sidebar;
+mod tracks;
 mod views;
 
 use crate::{
@@ -93,6 +94,7 @@ fn folder(cwd: &str) -> &str {
 struct Conversation {
     composer: Entity<Composer>,
     chat: Option<Entity<Chat>>,
+    tracks: tracks::Tracks,
 }
 
 enum Page {
@@ -118,6 +120,7 @@ pub struct Workspace {
     error: Option<String>,
     confirm_archive: Option<String>,
     plugins: Entity<Plugins>,
+    pub(crate) viewer: Option<Entity<crate::preview::Viewer>>,
     board_visible: bool,
     watching: Vec<String>,
     stats: Value,
@@ -132,6 +135,8 @@ pub struct Workspace {
     adhoc_spawning: bool,
     pty_tabs: HashMap<String, String>,
     agents: HashMap<String, Value>,
+    children: HashMap<String, Vec<usize>>,
+    track_panel: Option<tracks::Panel>,
     order: Vec<String>,
     folders: Vec<(String, String)>,
     models: Value,
@@ -214,6 +219,7 @@ impl Workspace {
             sender,
             focus,
             plugins,
+            viewer: None,
             search,
             path,
             nav: Navigation::default(),
@@ -238,6 +244,8 @@ impl Workspace {
             adhoc_spawning: false,
             pty_tabs: HashMap::new(),
             agents: HashMap::new(),
+            children: HashMap::new(),
+            track_panel: None,
             order: Vec::new(),
             folders: Vec::new(),
             models: Value::Null,
@@ -278,6 +286,32 @@ impl Workspace {
                 self.directory(event, window, cx);
             }
             "usage" => self.usage = event,
+            "subagents" | "background" => {
+                let Some(Tab {
+                    page: Page::Conversation(view),
+                    ..
+                }) = self.tabs.get_mut(id)
+                else {
+                    return;
+                };
+                let children = kind == "subagents";
+                let Value::Array(items) = event["items"].take() else {
+                    return;
+                };
+                if children {
+                    view.tracks.subagents = items;
+                } else {
+                    view.tracks.background = items;
+                }
+            }
+            "subagent.detail" => {
+                if self.nav.active() == Some(id)
+                    && let Some(tracks::Panel::Detail(child, text)) = &mut self.track_panel
+                    && child.as_str() == string(&event, "subagentId")
+                {
+                    *text = Some(string(&event, "text").to_owned());
+                }
+            }
             "voice.state" => {
                 if let Some(Tab {
                     page: Page::Conversation(v),
@@ -472,7 +506,11 @@ impl Workspace {
         });
         Tab {
             cwd: cwd.into(),
-            page: Page::Conversation(Conversation { composer, chat }),
+            page: Page::Conversation(Conversation {
+                composer,
+                chat,
+                tracks: Default::default(),
+            }),
         }
     }
 
@@ -564,6 +602,13 @@ impl Workspace {
         for id in &self.watching {
             if !next.contains(id) {
                 self.sender.send(json!({"type":"close","id":id}));
+                if let Some(Tab {
+                    page: Page::Conversation(view),
+                    ..
+                }) = self.tabs.get_mut(id)
+                {
+                    view.tracks = Default::default();
+                }
             }
         }
         for id in &next {
@@ -582,6 +627,7 @@ impl Workspace {
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.track_panel = None;
         self.clear_panel(window, cx);
         self.confirm_archive = None;
         self.path_for_terminal = None;

@@ -62,7 +62,11 @@ impl Overview {
                         } else {
                             3
                         };
-                        shots.iter().take(limit).map(|shot| &shot["path"])
+                        shots
+                            .iter()
+                            .take(limit)
+                            .map(|shot| &shot["path"])
+                            .chain(list(&s["videos"]).iter().map(|v| &v["poster"]))
                     }),
             )
             .filter_map(Value::as_str)
@@ -110,11 +114,13 @@ impl Overview {
         }
     }
 
+    pub(super) fn thumbnail_asset(&self, path: &str) -> Option<Arc<Image>> {
+        self.thumbnails.get(path)?.clone()
+    }
+
     pub(super) fn thumbnail(&self, path: &str) -> Option<Img> {
-        self.thumbnails
-            .get(path)?
-            .as_ref()
-            .map(|image| img(image.clone()).size_full())
+        self.thumbnail_asset(path)
+            .map(|image| img(image).size_full())
     }
 
     pub(super) fn logo(&self, project: &Value) -> Div {
@@ -291,7 +297,7 @@ impl Plugins {
                     )
                     .child(meta)
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.navigate("board", Some(repo.clone()), cx);
+                        s.navigate("board", Some(repo.clone()));
                         cx.notify();
                     })),
             );

@@ -324,6 +324,7 @@ impl Workspace {
                 cx.listener(move |s, _, _, c| {
                     if s.nav.pane != index {
                         s.nav.pane = index;
+                        s.track_panel = None;
                         let tab = &s.tabs[&s.nav.visible[index]];
                         if !tab.cwd.is_empty() {
                             s.cwd.clone_from(&tab.cwd);
@@ -347,6 +348,7 @@ impl Workspace {
                 let timeline = div().w_full().flex_1().min_h_0();
                 let body = if let Some(chat) = &view.chat {
                     body.child(timeline.child(chat.clone()))
+                        .children(self.composer_tracks(id, &view.tracks, cx))
                 } else {
                     body.child(timeline).child(
                         h_flex()
@@ -529,6 +531,7 @@ impl Render for Workspace {
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.key == "escape"
                     && (s.sidebar_panel.is_some()
+                        || s.track_panel.is_some()
                         || s.path_for_terminal.is_some()
                         || s.confirm_archive.is_some())
                 {
@@ -576,5 +579,6 @@ impl Render for Workspace {
                     .filter(|p| !matches!(*p, "history" | "schedules")),
                 |s, p| s.child(self.overlay(p, cx)),
             )
+            .children(self.viewer.clone())
     }
 }

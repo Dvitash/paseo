@@ -161,6 +161,27 @@ function content(item) {
   }
 }
 
+// Provider children are not addressable Paseo chats. Read their projected tail only
+// on inspection, without streaming their tool output or attachments into the parent.
+export async function subagentActivity(core, parentId, id) {
+  const { rows } = await core.fetchProviderSubagentTimeline(parentId, id, {
+    direction: "tail",
+    limit: 12,
+  });
+  const lines = [];
+  for (const { item } of rows) {
+    if (item.type === "tool_call") {
+      const { summary, displayName, errorText } = buildToolCallDisplayModel(item);
+      lines.push(`${item.status} · ${errorText || summary || displayName}`);
+    } else if (item.type === "assistant_message") {
+      lines.push(item.text);
+    } else if (item.type === "notification" || item.type === "error") {
+      lines.push(item.message);
+    }
+  }
+  return lines.join("\n\n").slice(-6000);
+}
+
 // Use the daemon's projection for both history and live chunks. Its seqStart is
 // the stable display anchor even for interleaved, multi-update tool calls.
 export class AgentTimeline {

@@ -55,7 +55,7 @@ impl Status {
         }
     }
 
-    fn mark(self) -> Div {
+    pub(super) fn mark(self) -> Div {
         let dot = div().size(px(6.)).rounded_full().flex_none();
         match self {
             Self::Waiting => h_flex()
@@ -143,6 +143,7 @@ impl Workspace {
             }
         }
         self.order.clear();
+        self.children.clear();
         let mut agents = HashMap::new();
         if let Value::Array(entries) = event["agents"].take() {
             for mut agent in entries {
@@ -167,6 +168,12 @@ impl Workspace {
                 {
                     view.composer
                         .update(cx, |v, cx| v.event(&agent, window, cx));
+                }
+                if let Some(parent) = agent["parentId"].as_str() {
+                    self.children
+                        .entry(parent.into())
+                        .or_default()
+                        .push(self.order.len());
                 }
                 self.order.push(id.clone());
                 agents.insert(id, agent);

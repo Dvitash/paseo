@@ -15,7 +15,7 @@ import {
   FILE_UPLOAD_MAX_BYTES,
   IMAGE_UPLOAD_MAX_BYTES,
 } from "../app/src/attachments/upload-limit.ts";
-import { AgentTimeline } from "./agent-timeline.mjs";
+import { AgentTimeline, subagentActivity } from "./agent-timeline.mjs";
 import { installHistoryFiles, withHistoryFiles } from "./history-files.mjs";
 import { featuresFromControls } from "../protocol/src/option-controls.ts";
 import { installVoice } from "./voice.mjs";
@@ -117,6 +117,7 @@ const projects = new Map();
 let cwd;
 let directoryTimer;
 let directorySource;
+let trackFeed;
 
 function publishDirectory() {
   clearTimeout(directoryTimer);
@@ -322,14 +323,124 @@ async function watchModels(signal) {
   }
 }
 
+// The two feeds are host-wide, not part of the parent's chat timeline. Subscribe once,
+// then hydrate only visible parents. In particular, an OMP task card describes just
+// its first child; provider descriptors carry every child and its actual lifecycle.
+async function watchTracks(signal) {
+  const features = core.getLastServerInfoMessage()?.features;
+  const events = [];
+  if (features?.providerSubagents) events.push("agent.provider_subagents.update");
+  if (features?.agentBackgroundWork) events.push("agent.background_work.update");
+  if (!events.length) return;
+  const parents = new Map();
+  const subscription = core.observeEvents(events, { signal });
+
+  function publish(id, state) {
+    emit({ type: "subagents", id, items: [...state.children.values()] });
+  }
+
+  function background(id, items) {
+    emit({
+      type: "background",
+      id,
+      items: items.map(({ id, kind, description, command, startedAt }) => ({
+        id,
+        kind,
+        description,
+        command,
+        startedAt,
+      })),
+    });
+  }
+
+  function open(id) {
+    const state = { children: new Map(), pending: new Set(), hasBackground: false };
+    parents.set(id, state);
+    const current = () => !signal.aborted && parents.get(id) === state;
+    if (features.providerSubagents) {
+      core
+        .listProviderSubagents(id)
+        .then(({ subagents }) => {
+          if (!current()) return;
+          // A push racing this list (including a removal) wins for that child.
+          for (const child of subagents) {
+            if (!state.pending.has(child.id)) state.children.set(child.id, child);
+          }
+          state.pending = null;
+          publish(id, state);
+        })
+        .catch((cause) => {
+          if (!current()) return;
+          state.pending = null;
+          error(cause, { id, type: "subagents" });
+        });
+    }
+    if (features.agentBackgroundWork) {
+      core
+        .listAgentBackgroundWork(id)
+        .then((items) => {
+          if (current() && !state.hasBackground) background(id, items);
+        })
+        .catch((cause) => {
+          if (current() && !state.hasBackground) error(cause, { id, type: "background" });
+        });
+    }
+  }
+
+  subscription.subscribe({
+    snapshot() {},
+    update({ type, payload }) {
+      if (signal.aborted) return;
+      if (type === "agent.background_work.update") {
+        const state = parents.get(payload.agentId);
+        if (state) {
+          state.hasBackground = true;
+          background(payload.agentId, payload.items);
+        }
+        return;
+      }
+      if (type !== "agent.provider_subagents.update" || payload.kind === "timeline") return;
+      const next = payload.subagent;
+      const id = next?.parentAgentId ?? payload.parentAgentId;
+      const state = parents.get(id);
+      if (!state) return;
+      const key = next?.id ?? payload.subagentId;
+      state.pending?.add(key);
+      if (next) {
+        const old = state.children.get(key);
+        state.children.set(key, next);
+        // OMP sends progress upserts even when only the timestamp changed.
+        if (
+          old &&
+          old.status === next.status &&
+          old.title === next.title &&
+          old.description === next.description &&
+          old.subtitle === next.subtitle &&
+          old.parentSubagentId === next.parentSubagentId
+        )
+          return;
+      } else {
+        state.children.delete(key);
+      }
+      publish(id, state);
+    },
+  });
+  await subscription.ready;
+  if (signal.aborted) return;
+  trackFeed = { open, close: (id) => parents.delete(id) };
+  for (const id of chats.keys()) open(id);
+}
+
 function refreshDirectory() {
   directorySource?.abort();
+  trackFeed = null;
   directorySource = new AbortController();
   const { signal } = directorySource;
   for (const job of [
     watchDirectory(signal, "agent_update"),
     watchDirectory(signal, "workspace_update"),
     watchModels(signal),
+    watchTracks(signal),
   ]) {
     job.catch((cause) => {
       if (!signal.aborted) error(cause, { type: "refresh" });
@@ -444,9 +555,13 @@ async function handle(command) {
       for (const chat of chats.values()) chat.refresh();
       return;
     case "open":
-      if (!chats.has(id)) chats.set(id, new AgentTimeline(id, client, emit, error));
+      if (!chats.has(id)) {
+        chats.set(id, new AgentTimeline(id, client, emit, error));
+        trackFeed?.open(id);
+      }
       return;
     case "close":
+      trackFeed?.close(id);
       chats.get(id)?.close();
       chats.delete(id);
       return;
@@ -455,6 +570,16 @@ async function handle(command) {
   }
   if (!core.isConnected) throw new Error("Not connected to Paseo");
   switch (type) {
+    case "subagent.inspect": {
+      const { subagentId } = command;
+      const chat = chats.get(id);
+      if (!chat) return;
+      const text = await subagentActivity(core, id, subagentId).catch(
+        (cause) => `Could not load activity: ${cause.message}`,
+      );
+      if (chats.get(id) === chat) emit({ type: "subagent.detail", id, subagentId, text });
+      return;
+    }
     case "usage": {
       const { providers } = await core.listProviderUsage();
       emit({ type: "usage", providers });
@@ -563,6 +688,7 @@ core.subscribeConnectionStatus(({ status, reason }) => {
   const connected = status === "connected";
   if (!connected) {
     directorySource?.abort();
+    trackFeed = null;
     voice.close();
   }
   if (status === "idle" || closing) return;

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# stage ICON.png publishes a local build. sync [legion|daniel-pc] never starts the client.
+set -euo pipefail
+
+state="$HOME/.local/share/paseo-native-sync"
+app=opt/paseo-native
+files=("$app"/{node,NODE-LICENSE,bridge.mjs,paseo-native} bin/paseo-native
+       share/icons/paseo.png share/applications/paseo.desktop)
+ssh=(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes
+     -o ForwardAgent=no -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2)
+
+usage() {
+  echo "Usage: $0 stage ICON.png | sync [legion|daniel-pc]" >&2
+  exit 2
+}
+
+stage() (
+  dist="$(dirname "$(realpath "$0")")/../../packages/native/dist/x86_64-unknown-linux-gnu"
+  next=$(mktemp -d "$state/release.XXXXXXXX")
+  trap 'rm -rf -- "$next"' EXIT
+  install -m 755 -D -t "$next/$app" "$dist/node" "$dist/paseo-native"
+  install -m 644 "$dist/NODE-LICENSE" "$next/$app/"
+  install -m 600 "$dist/bridge.mjs" "$next/$app/"
+  install -m 644 -D "$1" "$next/share/icons/paseo.png"
+  install -m 755 -D /dev/stdin "$next/bin/paseo-native" <<'LAUNCHER'
+#!/bin/sh
+export PASEO_URL="${PASEO_URL:-wss://dgx-spark.taild1bcdf.ts.net:6443/ws}"
+exec "$HOME/.local/opt/paseo-native/paseo-native" "$@"
+LAUNCHER
+  install -m 644 -D /dev/stdin "$next/share/applications/paseo.desktop" <<DESKTOP
+[Desktop Entry]
+Name=Paseo
+Comment=Native Rust desktop for Paseo
+Exec=$HOME/.local/bin/paseo-native
+TryExec=$HOME/.local/bin/paseo-native
+Icon=$HOME/.local/share/icons/paseo.png
+Type=Application
+Terminal=false
+StartupWMClass=paseo-native
+Categories=Development;
+DESKTOP
+  # Publish the manifest and the exact bytes it describes in one rename.
+  (cd "$next" && sha256sum "${files[@]}" > SHA256SUMS)
+  old=$(readlink "$state/ready" || true)
+  ln -sfn "${next##*/}" "$state/.next"
+  trap - EXIT
+  mv -Tf "$state/.next" "$state/ready"
+  if [[ $old =~ ^release\.[[:alnum:]]{8}$ ]]; then rm -rf -- "$state/$old"; fi
+  sha256sum "$state/ready/SHA256SUMS"
+)
+
+sync_host() {
+  local host=$1 receipt="$state/$1.verified" snapshot current
+  # Remember a verified release on Spark, not on the device. Inode, mode, size and
+  # nanosecond ctime let us notice local changes without rehashing Node every minute.
+  snapshot="stat -c '%i %f %s %z' ${files[*]}"
+  if ! current=$("${ssh[@]}" -n "$host" "cd .local 2>/dev/null && $snapshot 2>/dev/null || echo incomplete"); then
+    echo "$host: unreachable; will retry on the next tick" >&2
+    return 0
+  fi
+  if [[ -f $receipt && $(<"$receipt") == "$version $current" ]]; then return 0; fi
+
+  # Only the allowlist below the .local root travels. Don't touch parent directory
+  # permissions or replace live executables until all changed files have arrived.
+  printf '%s\n' "${files[@]}" | rsync -e "${ssh[*]}" --files-from=- --no-implied-dirs \
+    --checksum --perms --delay-updates --timeout=90 ./ "$host:.local/" || return 1
+  current=$("${ssh[@]}" "$host" "cd .local && $snapshot && sha256sum --quiet -c -" < SHA256SUMS) || return 1
+  printf '%s %s\n' "$version" "$current" > "$receipt.tmp" || return 1
+  mv -f "$receipt.tmp" "$receipt" || return 1
+  echo "$host: verified $version"
+}
+
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock 9
+case ${1-} in
+  stage)
+    [[ $# == 2 ]] || usage
+    stage "$2" ;;
+  sync)
+    shift
+    if [[ $# == 0 ]]; then
+      set -- legion daniel-pc
+    elif [[ $# != 1 || ( $1 != legion && $1 != daniel-pc ) ]]; then
+      usage
+    fi
+    cd "$state/ready"
+    version=$(sha256sum SHA256SUMS)
+    version=${version%% *}
+    failed=0
+    for host in "$@"; do sync_host "$host" || failed=1; done
+    exit "$failed" ;;
+  *) usage ;;
+esac

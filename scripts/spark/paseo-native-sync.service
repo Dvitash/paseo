@@ -1,0 +1,9 @@
+[Unit]
+Description=Sync the staged native Paseo client to the desktops
+ConditionPathExists=%h/.local/share/paseo-native-sync/ready/SHA256SUMS
+
+[Service]
+Type=oneshot
+ExecStart=%h/Projects/paseo-own/scripts/spark/paseo-native-sync sync
+TimeoutStartSec=15min
+Nice=10

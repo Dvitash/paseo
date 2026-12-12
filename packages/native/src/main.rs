@@ -7,6 +7,7 @@ mod preview;
 mod schedules;
 mod style;
 mod terminal;
+mod video;
 mod workspace;
 
 use gpui::*;

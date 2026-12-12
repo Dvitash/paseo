@@ -1,5 +1,6 @@
 mod projects;
 use crate::bridge::Sender;
+use crate::preview::Viewer;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -34,14 +35,6 @@ struct Request {
     input: Value,
 }
 
-struct Lightbox {
-    path: String,
-    label: SharedString,
-    image: Option<Arc<Image>>,
-    focus: FocusHandle,
-    previous: Option<FocusHandle>,
-}
-
 pub struct Plugins {
     sender: Sender,
     catalog: Value,
@@ -59,7 +52,7 @@ pub struct Plugins {
     expanded: Option<String>,
     form: Option<Form>,
     inspect: Option<(&'static str, Value, Value)>,
-    lightbox: Option<Lightbox>,
+    image_request: Option<WeakEntity<Viewer>>,
     token: u64,
     pending: Option<Request>,
 }
@@ -209,7 +202,7 @@ impl Plugins {
             expanded: None,
             form: None,
             inspect: None,
-            lightbox: None,
+            image_request: None,
             token: 0,
             pending: None,
         }
@@ -231,7 +224,7 @@ impl Plugins {
                     self.projects.clear_images(cx);
                     self.errors.remove(BOARD);
                     if self.page == "board" {
-                        self.clear_dialog(cx);
+                        self.clear_dialog();
                     }
                 }
                 if !self.enabled(STATS) {
@@ -267,27 +260,32 @@ impl Plugins {
             "plugin.result" if e["token"]["thumb"].is_string() => {
                 self.projects.receive(e, &self.sender);
             }
+            "plugin.result" if e["token"]["preview"].is_number() => {
+                if let Some(request) = &self.image_request
+                    && request.entity_id().as_u64() == count(&e["token"]["preview"])
+                    && let Some(viewer) = request.upgrade()
+                {
+                    viewer.update(cx, |v, cx| {
+                        v.receive_image(
+                            projects::decode_image(&e["output"]),
+                            e["error"].as_str(),
+                            cx,
+                        )
+                    });
+                }
+                return;
+            }
             "plugin.result" if count(&e["token"]) == self.token => {
                 let Some(req) = self.pending.take() else {
                     return;
                 };
-                if req.method == "media.image" {
-                    if let Some(view) = &mut self.lightbox {
-                        view.image = projects::decode_image(&e["output"]);
-                        if view.image.is_none() {
-                            self.errors.insert(
-                                "request".into(),
-                                e["error"].as_str().unwrap_or("Invalid image data").into(),
-                            );
-                        }
-                    }
-                } else if let Some(error) = e["error"].as_str() {
+                if let Some(error) = e["error"].as_str() {
                     self.errors.insert("request".into(), error.into());
                 } else {
                     let out = &e["output"];
                     match req.method {
                         "board.act" | "notes.write" | "stats.refresh" => {
-                            self.clear_dialog(cx);
+                            self.clear_dialog();
                             self.message = match req.method {
                                 "notes.write" => "Saved notes".into(),
                                 "stats.refresh" => "Sample refreshed".into(),
@@ -310,13 +308,12 @@ impl Plugins {
         cx.notify();
     }
 
-    fn clear_dialog(&mut self, cx: &mut Context<Self>) {
+    fn clear_dialog(&mut self) {
         self.pending = None;
         self.form = None;
         self.inspect = None;
         self.message.clear();
         self.errors.remove("request");
-        self.drop_lightbox(cx);
     }
 
     pub fn show(
@@ -327,12 +324,12 @@ impl Plugins {
         cx: &mut Context<Self>,
     ) {
         self.needs_only = needs;
-        self.navigate(page, repo, cx);
+        self.navigate(page, repo);
         cx.notify();
     }
 
-    fn navigate(&mut self, page: &'static str, repo: Option<String>, cx: &mut Context<Self>) {
-        self.clear_dialog(cx);
+    fn navigate(&mut self, page: &'static str, repo: Option<String>) {
+        self.clear_dialog();
         self.expanded = None;
         self.projects.gallery = None;
         self.merged = false;
@@ -369,7 +366,7 @@ impl Plugins {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.clear_dialog(cx);
+        self.clear_dialog();
         let editor = initial.map(|initial| {
             let state = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -572,7 +569,7 @@ impl Plugins {
     fn project(&self, cx: &Context<Self>) -> Div {
         let b = &self.board;
         let mut head = row().child(
-            button(cx, "All projects", |s, _, cx| s.navigate("board", None, cx))
+            button(cx, "All projects", |s, _, _| s.navigate("board", None))
                 .child(Icon::new(IconName::ArrowLeft)),
         );
         if b.is_null() || yes(&b["missing"]) {
@@ -1013,23 +1010,87 @@ impl Plugins {
         if let Some(sheet) = sl["sheet"].as_str() {
             media = media.child(Self::image_button(cx, "Contact sheet", sheet));
         }
-        for (i, preview) in list(&sl["previews"])
-            .iter()
-            .chain(list(&sl["videos"]))
-            .enumerate()
-        {
-            let label = preview["name"]
+        for (i, video) in list(&sl["videos"]).iter().enumerate() {
+            let label = video["label"].as_str().unwrap_or("Video");
+            let poster = text(&video["poster"]);
+            if let Some(url) = video["url"]
                 .as_str()
-                .or_else(|| preview["label"].as_str())
-                .unwrap_or("Preview");
-            if let Some(button) = link(cx, label, text(&preview["url"])) {
-                media = media.child(div().id(("preview", i)).child(button));
-            } else if let Some(poster) = preview["poster"].as_str() {
+                .filter(|url| url.starts_with("https://"))
+            {
+                let label: SharedString = label.to_owned().into();
+                let url = url.to_owned();
+                let tile = col()
+                    .id(("video", i))
+                    .w(px(164.))
+                    .max_w_full()
+                    .gap_1()
+                    .p_1()
+                    .cursor_pointer()
+                    .rounded_md()
+                    .bg(rgb(style::SELECTED))
+                    .hover(|d| d.bg(rgb(style::BUBBLE)))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(88.))
+                            .relative()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(rgb(style::SIDE))
+                            .when_some(self.projects.thumbnail(poster), |d, image| {
+                                d.child(image.object_fit(ObjectFit::Contain))
+                            })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .rounded_full()
+                                            .size(px(34.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(rgba(0x000000bb))
+                                            .child(style::icon("play", 18.)),
+                                    ),
+                            )
+                            .when_some(video["duration"].as_f64(), |d, duration| {
+                                let secs = duration.round() as u64;
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_1()
+                                        .right_1()
+                                        .rounded_sm()
+                                        .px_1()
+                                        .bg(rgba(0x000000cc))
+                                        .text_size(px(11.))
+                                        .child(format!("{}:{:02}", secs / 60, secs % 60)),
+                                )
+                            }),
+                    )
+                    .child(hint(label.clone()).truncate().px_1())
+                    .on_click(move |_, window, cx| {
+                        Viewer::video(label.clone(), url.clone(), window, cx)
+                    });
+                media = media.child(tile);
+            } else if !poster.is_empty() {
                 media = media.child(
                     div()
                         .id(("poster", i))
                         .child(Self::image_button(cx, label, poster)),
                 );
+            }
+        }
+        for (i, preview) in list(&sl["previews"]).iter().enumerate() {
+            let label = preview["name"].as_str().unwrap_or("Preview");
+            let url = text(&preview["url"]);
+            if let Some(button) = link(cx, label, url) {
+                media = media.child(div().id(("preview", i)).child(button));
             }
         }
         if let Some(pr) = link(cx, "Pull request", text(&sl["pr"])) {
@@ -1056,146 +1117,14 @@ impl Plugins {
     }
 
     fn open_image(&mut self, label: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() || self.lightbox.is_some() {
-            return;
-        }
-        let previous = window.focused(cx);
-        let focus = cx.focus_handle();
-        focus.focus(window);
-        self.lightbox = Some(Lightbox {
-            path: path.into(),
-            label: label.to_owned().into(),
-            image: None,
-            focus,
-            previous,
-        });
-        self.rpc("media.image", json!({"path":path, "size":"full"}));
-        cx.notify();
-    }
-
-    fn drop_lightbox(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.lightbox.take() {
-            if let Some(image) = view.image {
-                image.remove_asset(cx);
-            }
-            // A late reply must not reopen a dismissed preview.
-            self.pending = None;
-            self.errors.remove("request");
-        }
-    }
-
-    fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(previous) = self.lightbox.as_ref().and_then(|v| v.previous.as_ref()) {
-            previous.focus(window);
-        }
-        self.drop_lightbox(cx);
-        cx.notify();
-    }
-
-    fn image_overlay(
-        &self,
-        view: &Lightbox,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let bounds = window.viewport_size();
-        let loaded = view
-            .image
-            .clone()
-            .and_then(|image| image.use_render_image(window, cx));
-        let ratio = loaded
-            .as_ref()
-            .map(|image| {
-                let size = image.size(0);
-                size.width.0 as f32 / size.height.0 as f32
-            })
-            .unwrap_or(16. / 9.);
-        let height = (bounds.height * 0.78).min(bounds.width * 0.84 / ratio);
-        let width = (height * ratio).max(px(240.));
-        let mut canvas = div()
-            .w_full()
-            .h(height)
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(style::SIDE));
-        if let Some(error) = self.errors.get("request") {
-            canvas = canvas.child(hint(error.clone()).text_color(rgb(RED)).p_3());
-        } else if let Some(image) = loaded {
-            canvas = canvas.child(img(image).size_full().object_fit(ObjectFit::Contain));
-        } else if let Some(thumb) = self.projects.thumbnail(&view.path) {
-            canvas = canvas.child(thumb.object_fit(ObjectFit::Contain));
-        } else {
-            canvas = canvas.child(hint("Loading image…"));
-        }
-        let panel = col()
-            .w(width)
-            .gap_0()
-            .rounded_lg()
-            .overflow_hidden()
-            .shadow_lg()
-            .occlude()
-            .border_1()
-            .border_color(rgb(style::BORDER))
-            .bg(rgb(style::PANEL))
-            .child(
-                row()
-                    .flex_nowrap()
-                    .h(px(40.))
-                    .pl_3()
-                    .pr_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(13.))
-                            .child(view.label.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("close-image")
-                            .size(px(32.))
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(rgb(style::BUBBLE)))
-                            .child(Icon::new(IconName::Close))
-                            .on_click(cx.listener(|s, _, w, c| s.close_image(w, c))),
-                    ),
-            )
-            .child(canvas);
-        deferred(
-            anchored().position(point(px(0.), px(0.))).child(
-                div()
-                    .w(bounds.width)
-                    .h(bounds.height)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .track_focus(&view.focus)
-                    .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
-                        if e.keystroke.key == "escape" {
-                            c.stop_propagation();
-                            s.close_image(w, c);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .id("image-backdrop")
-                            .bg(rgba(0x000000a8))
-                            .occlude()
-                            .on_click(cx.listener(|s, _, w, c| {
-                                c.stop_propagation();
-                                s.close_image(w, c);
-                            })),
-                    )
-                    .child(panel),
-            ),
-        )
+        let request = Viewer::board(
+            label.to_owned().into(),
+            self.projects.thumbnail_asset(path),
+            window,
+            cx,
+        );
+        self.sender.send(json!({"type":"plugin.rpc", "token":{"preview":request.entity_id().as_u64()}, "method":"media.image", "input":{"path":path,"size":"full"}}));
+        self.image_request = Some(request);
     }
 
     fn machine(&self, cx: &Context<Self>) -> Div {
@@ -1403,7 +1332,7 @@ impl Plugins {
             view = view.child(
                 row()
                     .child(button(cx, submit, |s, _, cx| s.submit(cx)).text_color(rgb(GREEN)))
-                    .child(button(cx, "Cancel", |s, _, cx| s.clear_dialog(cx))),
+                    .child(button(cx, "Cancel", |s, _, _| s.clear_dialog())),
             );
         }
         view
@@ -1412,7 +1341,7 @@ impl Plugins {
     fn inspect(&self, method: &str, input: &Value, out: &Value, cx: &Context<Self>) -> Div {
         let mut view = card().child(
             row()
-                .child(button(cx, "Back", |s, _, cx| s.clear_dialog(cx)))
+                .child(button(cx, "Back", |s, _, _| s.clear_dialog()))
                 .child(title(text(&input["id"]).to_owned())),
         );
         match method {
@@ -1503,7 +1432,7 @@ impl Plugins {
 }
 
 impl Render for Plugins {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let source = if self.page == "machine" { STATS } else { BOARD };
         let mut root = col()
             .size_full()
@@ -1517,8 +1446,8 @@ impl Render for Plugins {
                 .px_3()
                 .py_2()
                 .flex_none()
-                .child(button(cx, "Back to projects", |s, _, cx| {
-                    s.navigate("board", None, cx)
+                .child(button(cx, "Back to projects", |s, _, _| {
+                    s.navigate("board", None)
                 }))
                 .child(title(if self.page == "machine" && self.enabled(STATS) {
                     "Machine"
@@ -1534,16 +1463,14 @@ impl Render for Plugins {
         }
         for (key, message) in &self.errors {
             if key == source
-                || (key == "request" && self.lightbox.is_none())
+                || key == "request"
                 || key == "catalog"
                 || (key == "usage" && self.page == "machine")
             {
                 root = root.child(hint(message.clone()).text_color(rgb(RED)).px_3().py_1());
             }
         }
-        if let Some(req) = &self.pending
-            && self.lightbox.is_none()
-        {
+        if let Some(req) = &self.pending {
             root = root.child(
                 hint(format!("{}…", req.method))
                     .px_3()
@@ -1589,8 +1516,5 @@ impl Render for Plugins {
                 .p_3()
                 .child(body),
         )
-        .when_some(self.lightbox.as_ref(), |root, view| {
-            root.child(self.image_overlay(view, window, cx))
-        })
     }
 }

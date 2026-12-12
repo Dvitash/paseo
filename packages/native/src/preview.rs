@@ -15,6 +15,7 @@ use gpui_component::{
 };
 
 use crate::style::{ACCENT, BG, BORDER, BUBBLE, FG, HOVER, PANEL, SELECTED, SOFT, icon};
+use crate::{video::Video, workspace::Workspace};
 
 const TEXT_LIMIT: usize = 128 * 1024;
 pub const IMAGE_LIMIT: u64 = 50 * 1024 * 1024;
@@ -29,6 +30,8 @@ pub struct Preview {
 
 enum Content {
     Loading,
+    Poster(Arc<Image>),
+    Video(Entity<Video>),
     Image(Arc<RenderImage>),
     Text(SharedString),
     Notice(SharedString),
@@ -198,20 +201,29 @@ impl Preview {
                 });
             })
             .detach();
-            cx.on_release(|this, cx| {
-                if let Content::Image(image) = &this.content {
-                    cx.drop_image(image.clone(), None);
-                }
-            })
-            .detach();
-            Self {
-                name,
-                subtitle: kind.into(),
-                source: None,
-                content: Content::Loading,
-                inline: false,
+            Self::new_content(name, kind.into(), Content::Loading, cx)
+        })
+    }
+
+    fn new_content(
+        name: SharedString,
+        subtitle: SharedString,
+        content: Content,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.on_release(|this, cx| {
+            if let Content::Image(image) = &this.content {
+                cx.drop_image(image.clone(), None);
             }
         })
+        .detach();
+        Self {
+            name,
+            subtitle,
+            content,
+            source: None,
+            inline: false,
+        }
     }
 }
 
@@ -277,8 +289,9 @@ impl Render for Preview {
     }
 }
 
-struct Viewer {
+pub(crate) struct Viewer {
     preview: Entity<Preview>,
+    previous: Option<FocusHandle>,
     editor: Option<Entity<InputState>>,
     focus: FocusHandle,
     zoom: f32,
@@ -286,38 +299,117 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn open(preview: Entity<Preview>, parent: &Window, cx: &mut App) {
-        let bounds = Bounds::centered(
-            parent.display(cx).map(|display| display.id()),
-            size(px(960.), px(680.)),
-            cx,
-        );
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(preview.read(cx).name.clone()),
-                ..Default::default()
-            }),
-            app_id: Some("paseo-native".into()),
-            ..Default::default()
-        };
-        if let Err(error) = cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| {
-                let focus = cx.focus_handle();
-                focus.focus(window);
-                cx.observe(&preview, |_, _, cx| cx.notify()).detach();
-                Self {
-                    preview,
-                    focus,
-                    zoom: 1.,
-                    editor: None,
-                    scroll: ScrollHandle::default(),
-                }
+    fn mount(viewer: Option<Entity<Self>>, window: &Window, cx: &mut App) {
+        let workspace = Root::read(window, cx)
+            .view()
+            .clone()
+            .downcast::<Workspace>()
+            .expect("Paseo workspace");
+        workspace.update(cx, |s, cx| {
+            s.viewer = viewer;
+            cx.notify();
+        });
+    }
+
+    fn open(preview: Entity<Preview>, window: &mut Window, cx: &mut App) -> WeakEntity<Self> {
+        let viewer = cx.new(|cx| {
+            let previous = window.focused(cx);
+            let focus = cx.focus_handle();
+            focus.focus(window);
+            cx.observe(&preview, |_, _, cx| cx.notify()).detach();
+            if let Content::Video(video) = &preview.read(cx).content {
+                let video = video.clone();
+                let mut ratio = video.read(cx).aspect_ratio();
+                cx.observe(&video, move |_, player, cx| {
+                    let next = player.read(cx).aspect_ratio();
+                    if next != ratio {
+                        ratio = next;
+                        cx.notify();
+                    }
+                })
+                .detach();
+            }
+            Self {
+                preview,
+                previous,
+                focus,
+                zoom: 1.,
+                editor: None,
+                scroll: ScrollHandle::default(),
+            }
+        });
+        let weak = viewer.downgrade();
+        Self::mount(Some(viewer), window, cx);
+        weak
+    }
+
+    pub fn board(
+        name: SharedString,
+        thumb: Option<Arc<Image>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> WeakEntity<Self> {
+        let preview = cx.new(|cx| {
+            Preview::new_content(
+                name,
+                "Loading image…".into(),
+                thumb.map_or(Content::Loading, Content::Poster),
+                cx,
+            )
+        });
+        Self::open(preview, window, cx)
+    }
+
+    pub fn receive_image(
+        &self,
+        image: Option<Arc<Image>>,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(image) = image else {
+            self.preview.update(cx, |p, cx| {
+                p.subtitle = "Preview unavailable".into();
+                p.content =
+                    Content::Notice(error.unwrap_or("Invalid image data").to_owned().into());
+                cx.notify();
             });
-            cx.new(|cx| Root::new(view, window, cx))
-        }) {
-            eprintln!("Could not open attachment preview: {error}");
+            return;
+        };
+        let renderer = cx.svg_renderer();
+        let decode = cx
+            .background_executor()
+            .spawn(async move { image.to_image_data(renderer).ok() });
+        cx.spawn(async move |viewer, cx| {
+            let image = decode.await;
+            let _ = viewer.update(cx, |v, cx| {
+                v.preview.update(cx, |p, cx| {
+                    if let Some(image) = image.filter(|image| image.frame_count() > 0) {
+                        let size = image.size(0);
+                        p.subtitle = format!("{} × {}", size.width.0, size.height.0).into();
+                        p.content = Content::Image(image);
+                    } else {
+                        p.subtitle = "Preview unavailable".into();
+                        p.content = Content::Notice("Could not decode this image".into());
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
+    pub fn video(name: SharedString, url: String, window: &mut Window, cx: &mut App) {
+        let player = Video::new(url, window, cx);
+        let preview =
+            cx.new(|cx| Preview::new_content(name, "Video".into(), Content::Video(player), cx));
+        Self::open(preview, window, cx);
+    }
+
+    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(previous) = &self.previous {
+            previous.focus(window);
         }
+        Self::mount(None, window, cx);
     }
 }
 
@@ -341,7 +433,8 @@ impl Render for Viewer {
             .w_full()
             .flex_none()
             .gap(px(8.))
-            .p(px(10.))
+            .h(px(48.))
+            .px_3()
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
@@ -369,7 +462,27 @@ impl Render for Viewer {
                     .on_click(move |_, _, cx| cx.open_with_system(&path)),
             );
         }
+        let viewport = window.viewport_size();
+        let (ratio, min_width, extra) = match &preview.content {
+            Content::Video(video) => (
+                video.read(cx).aspect_ratio(),
+                350.,
+                crate::video::CONTROLS_HEIGHT,
+            ),
+            Content::Image(image) => {
+                let size = image.size(0);
+                (size.width.0 as f32 / size.height.0 as f32, 330., 0.)
+            }
+            _ => (16. / 9., 330., 0.),
+        };
+        let frame_height = (viewport.height * 0.78 - px(extra)).min(viewport.width * 0.84 / ratio);
+        let width = (frame_height * ratio).max(px(min_width));
         let body = match &preview.content {
+            Content::Video(video) => video.clone().into_any_element(),
+            Content::Poster(image) => img(image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
             Content::Image(image) => {
                 for (glyph, hint, factor) in [
                     ("minus", "Zoom out", 0.5),
@@ -438,27 +551,58 @@ impl Render for Viewer {
                     .into_any_element()
             }
         };
-        v_flex()
-            .size_full()
-            .track_focus(&self.focus)
+        let panel = v_flex()
+            .w(width)
             .bg(rgb(BG))
             .text_color(rgb(FG))
-            .capture_key_down(|event, window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    window.remove_window();
-                }
-            })
-            .child(header.child(
-                button("x", "Close preview · Esc").on_click(|_, window, _| window.remove_window()),
-            ))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded_lg()
+            .shadow_lg()
+            .overflow_hidden()
+            .occlude()
+            .child(
+                header.child(
+                    button("x", "Close preview · Esc")
+                        .on_click(cx.listener(|s, _, w, c| s.close(w, c))),
+                ),
+            )
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
                     .w_full()
+                    .h(frame_height + px(extra))
                     .overflow_hidden()
                     .child(body),
-            )
+            );
+        deferred(
+            anchored().position(point(px(0.), px(0.))).child(
+                div()
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .track_focus(&self.focus)
+                    .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
+                        if event.keystroke.key == "escape" {
+                            c.stop_propagation();
+                            s.close(w, c);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .id("media-backdrop")
+                            .bg(rgba(0x000000a8))
+                            .occlude()
+                            .on_click(cx.listener(|s, _, w, c| {
+                                c.stop_propagation();
+                                s.close(w, c);
+                            })),
+                    )
+                    .child(panel),
+            ),
+        )
     }
 }

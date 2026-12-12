@@ -33,6 +33,7 @@ impl Workspace {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.track_panel = None;
         self.clear_panel(window, cx);
         self.confirm_archive = None;
         self.path_for_terminal = None;
