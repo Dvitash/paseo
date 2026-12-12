@@ -2,7 +2,6 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RetainedPanel } from "@/components/retained-panel";
-import { RetainedChatContent as DesktopChat } from "@/panels/retained-chat-content.electron";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
@@ -126,7 +125,7 @@ type OlderHistoryInput = Pick<
 >;
 
 interface MountTimelineOptions {
-  desktopPanel?: boolean;
+  retainedPanel?: boolean;
   olderHistory?: OlderHistoryInput;
   isMobileBreakpoint?: boolean;
   historyVirtualized?: StreamItem[];
@@ -141,7 +140,7 @@ interface MountTimelineOptions {
 function mountTimeline(
   historyMounted: StreamItem[],
   {
-    desktopPanel,
+    retainedPanel,
     olderHistory,
     isMobileBreakpoint = true,
     historyVirtualized = [],
@@ -190,11 +189,7 @@ function mountTimeline(
     ...olderHistory,
   };
   const show = (active: boolean) =>
-    root.render(
-      <RetainedPanel active={active}>
-        <DesktopChat>{strategy.render(currentInput)}</DesktopChat>
-      </RetainedPanel>,
-    );
+    root.render(<RetainedPanel active={active}>{strategy.render(currentInput)}</RetainedPanel>);
   const render = (
     segments: Partial<StreamRenderInput["segments"]>,
     overrides: Partial<Omit<StreamRenderInput, "segments">> = {},
@@ -210,7 +205,7 @@ function mountTimeline(
         hasLiveHead: nextSegments.liveHead.length > 0,
       },
     };
-    if (desktopPanel) show(true);
+    if (retainedPanel) show(true);
     else root.render(strategy.render(currentInput));
   };
   act(() => render({}));
@@ -262,13 +257,13 @@ function mountTimeline(
   };
 }
 
-it("restores a desktop reader without jumping to the newest message", async () => {
+it("keeps the reading position when a retained panel becomes active again", async () => {
   host.style.position = "relative";
   const timeline = mountTimeline(
     Array.from({ length: 80 }, (_, index) => row(index)),
     {
       isMobileBreakpoint: false,
-      desktopPanel: true,
+      retainedPanel: true,
     },
   );
   await timeline.settle();

@@ -355,17 +355,17 @@ Gotchas:
 
 When backporting a Unistyles web fix, patch the TypeScript source and both
 shipped JavaScript builds. Native Metro resolves the package's `react-native`
-export to `src`, but browser and Electron Metro resolve its `browser` export to
+export to `src`, but web Metro resolves its `browser` export to
 `lib/module`; CommonJS consumers use `lib/commonjs`. A source-only patch leaves
-Electron running the old code.
+browsers running the old code.
 
 The adaptive-theme patch keeps `colorScheme` reads off the media-query lists
 owned by Unistyles' change listeners. Chromium defers their events while a window
 is hidden; reading `matches` on those same lists can consume the pending change.
 CSS variables then follow the OS theme while `withUnistyles` props retain the old
 colors. Keep this patch until upstream reads the scheme through separate lists.
-The desktop browser E2E checks both transition directions in an isolated Electron
-process, because Playwright's focus emulation prevents real hidden-page behavior.
+Test both transition directions in a genuinely hidden browser window; Playwright's focus
+emulation prevents real hidden-page behavior.
 
 The stylesheet patch backports upstream PR #1354 (3.8.0). Unistyles 3.2.4 rewrote
 the whole text of `#unistyles-web` whenever a class was added or removed, and

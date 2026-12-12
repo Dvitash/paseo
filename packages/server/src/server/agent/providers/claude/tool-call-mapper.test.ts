@@ -404,7 +404,7 @@ describe("claude tool-call mapper", () => {
         name: "Grep",
         input: {
           pattern: '\\\\\\"cli\\\\\\""',
-          path: "/workspaces/paseo/packages/desktop/src",
+          path: "/workspaces/paseo/packages/app/src",
           output_mode: "content",
           "-n": true,
         },

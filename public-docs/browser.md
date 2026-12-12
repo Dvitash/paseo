@@ -1,6 +1,6 @@
 ---
 title: Browser automation
-description: Give agents a real browser inside Paseo to open pages, click, type, and verify their work.
+description: How Paseo routes agent browser tools to a connected browser host.
 nav: Overview
 order: 35
 category: Browser
@@ -8,7 +8,7 @@ category: Browser
 
 # Browser automation
 
-Agents in Paseo can drive real browser tabs — the same tabs you see in the Paseo desktop app. An agent can open your dev server, read the page, click through a flow, fill a form, and take a screenshot, all without leaving your machine.
+Paseo agents can drive browser tabs through a connected browser host. The Rust/GPUI client does not provide one. Call `browser_list_hosts` to check availability before asking an agent to test a page.
 
 This closes the loop on frontend work: instead of telling you "the change should work," an agent opens the page and checks.
 
@@ -45,9 +45,9 @@ The tools are part of the [Paseo toolset](/docs/mcp). Start a new agent or reloa
 
 > Browser tools let agents access and control Paseo browser tabs, including logged-in browser state. Only enable this for agents you trust.
 
-## Desktop only, for now
+## Browser host required
 
-Browser tabs are hosted by the Paseo desktop app. The daemon itself doesn't run a browser — it routes tool calls to a connected desktop app, and returns an error when none is connected. The wire contract is host-neutral, so other hosts can carry the same tools later.
+The daemon routes tool calls; it does not run a browser. Enabling the tools alone does not open tabs. Without a compatible host, calls that need a tab return `browser_no_host`.
 
 ## How an agent sees a page
 
@@ -68,7 +68,7 @@ For anything the tree can't capture, agents fall back to `browser_screenshot`, a
 ## Architecture
 
 ```
-agent ──MCP──▶ daemon (broker) ──▶ browser host (desktop app) ──▶ webview
+agent ──MCP──▶ daemon (broker) ──▶ browser host ──▶ webview
 ```
 
 - **Workspace-scoped tabs.** An agent only sees and controls tabs in its own workspace. New tabs open in the background without stealing your focus.

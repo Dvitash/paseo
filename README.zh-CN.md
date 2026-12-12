@@ -78,19 +78,17 @@ Paseo 会运行一个名为 daemon 的本地服务，用来管理你的 coding a
 - [OpenCode](https://github.com/anomalyco/opencode)
 - [Pi](https://pi.dev)
 
-### 桌面 app（推荐）
+### 原生桌面应用（Rust/GPUI）
 
-从 [paseo.sh/download](https://paseo.sh/zh-CN/download) 或 [GitHub releases 页面](https://github.com/getpaseo/paseo/releases)下载。打开 app 后 daemon 会自动启动，不需要再安装其他东西。
-
-如果要从手机连接，在 Settings 中扫描显示的二维码。
+先单独启动 daemon，再用 `packages/native/build.sh` 构建。将 `PASEO_URL` 设为 daemon 的 WebSocket 地址，运行 `paseo-native`。请参阅[开发指南](docs/development.md#native-desktop)或 [Spark 同步说明](docs/spark-install.md#native-desktop)。
 
 ### CLI / 无头模式
 
 安装 CLI 并启动 Paseo：
 
 ```bash
-npm install -g @getpaseo/cli
-paseo
+scripts/spark/install.sh
+~/.local/opt/paseo-own/bin/paseo
 ```
 
 Paseo 启动后会询问是否启用端到端加密中继以进行设备配对。如果拒绝，可以通过 TCP、Tailscale 或其他 VPN 直接连接。这个方式适合服务器和远程机器。
@@ -139,7 +137,7 @@ Monorepo 包结构速览：
 - `packages/server`：Paseo daemon（agent 进程编排、WebSocket API、MCP server）
 - `packages/app`：Expo 客户端（iOS、Android、Web）
 - `packages/cli`：用于 daemon 和 agent 工作流的 `paseo` CLI
-- `packages/desktop`：Electron 桌面 app
+- `packages/native`：Rust/GPUI 桌面应用
 - `packages/relay`：daemon 和客户端使用的中继传输与端到端加密包
 - `packages/website`：营销站点和文档（`paseo.sh`）
 
@@ -152,9 +150,8 @@ npm run dev
 # 单独运行某个界面
 npm run dev:server
 npm run dev:app
-npm run dev:desktop
+packages/native/build.sh
 npm run dev:website
-
 # 构建 server stack
 npm run build:server
 

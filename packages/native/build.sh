@@ -12,6 +12,7 @@ if [[ ! -e ../client/dist/index.js ]]; then
 fi
 mkdir -p "$output"
 ../../node_modules/.bin/esbuild bridge.mjs --bundle --platform=node --format=esm --target=node22 \
+  --loader:.ogg=base64 \
   --banner:js='import {createRequire as nodeRequire} from "node:module"; const require = nodeRequire(import.meta.url);' \
   --outfile="$output/bridge.mjs"
 args=()

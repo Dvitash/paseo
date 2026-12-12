@@ -47,7 +47,7 @@ If your change touches a hot path such as the terminal, the message list, or git
 
 ## Every platform it affects
 
-Your code does not only run on the platform you tested it on. The same app ships to iOS, Android, browser web, and Electron on macOS, Windows, and Linux, and the daemon runs on all three desktop operating systems plus Docker.
+The Expo app ships to iOS, Android and browser web. The Rust/GPUI desktop is a separate client. The daemon runs on macOS, Windows, Linux and Docker.
 
 You aren't expected to own every device. You are expected to say what you covered:
 
@@ -56,9 +56,7 @@ You aren't expected to own every device. You are expected to say what you covere
 | iOS             |        |       |
 | Android         |        |       |
 | Web             |        |       |
-| Desktop macOS   |        |       |
-| Desktop Windows |        |       |
-| Desktop Linux   |        |       |
+| Rust/GPUI Linux |        |       |
 
 Install what you reasonably can. An iOS simulator and an Android emulator cover most of the gap on a single machine, see [development.md](development.md) and [android.md](android.md).
 
@@ -77,4 +75,4 @@ Tests are evidence only when they exercise the real thing.
 
 Tests that mock away the behavior, assert on internals, or pass against the broken code claim coverage that isn't there.
 
-[testing.md](testing.md) is the standard, including how to run suites without freezing your machine. For driving a real daemon in a test, see [ad-hoc-daemon-testing.md](ad-hoc-daemon-testing.md). For mobile flows, [mobile-testing.md](mobile-testing.md). For Electron screenshots, [browser-capture-harness.md](browser-capture-harness.md).
+[testing.md](testing.md) is the standard, including how to run suites without freezing your machine. For driving a real daemon in a test, see [ad-hoc-daemon-testing.md](ad-hoc-daemon-testing.md). For mobile flows, [mobile-testing.md](mobile-testing.md). For the native desktop, [development.md](development.md#native-desktop).

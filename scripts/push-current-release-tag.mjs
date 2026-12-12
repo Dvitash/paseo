@@ -101,12 +101,12 @@ export function pushCurrentReleaseTag(argv = process.argv.slice(2), deps = {}) {
   const headCommit = runQuiet("git", ["rev-parse", "HEAD"]);
 
   // Require HEAD to match origin/<branchRef> so release:ship never publishes or
-  // tags an unpushed commit whose release-branch CI and Desktop Packages have not run.
+  // tags an unpushed commit whose release-branch CI has not run.
   const remoteBranchCommit = getRemoteRefCommit(`refs/heads/${branchRef}`, runQuiet);
   if (remoteBranchCommit !== headCommit) {
     throw new Error(
       `HEAD (${headCommit.slice(0, 9)}) does not match origin/${branchRef} (${remoteBranchCommit ? remoteBranchCommit.slice(0, 9) : "not pushed"}). ` +
-        `Push ${branchRef} and confirm CI and Desktop Packages pass before shipping.`,
+        `Push ${branchRef} and confirm CI passes before shipping.`,
     );
   }
 

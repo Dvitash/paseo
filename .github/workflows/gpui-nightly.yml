@@ -383,11 +383,9 @@ jobs:
           fi
 
           {
-            echo "This build is the native desktop app for Paseo. It runs on GPUI instead of Electron."
+            echo "This build is the experimental React Native GPUI app for Paseo."
             echo ""
             echo "It is under heavy development and is not ready for daily use. It is not a Paseo beta."
-            echo ""
-            echo "If you want to use Paseo normally, download the [latest release](https://github.com/getpaseo/paseo/releases/latest)."
             echo ""
             echo "This app connects to a running Paseo daemon. It does not bundle the daemon."
             echo ""

@@ -6,13 +6,13 @@ nav: 为什么选择 Paseo？
 
 # 为什么选择 Paseo？ {#why-paseo}
 
-Paseo 是一个完整的 Agent 开发环境。你可以运行编程 Agent、编辑文件、审查 diff 和 PR，并用终端和内置的桌面浏览器测试你的应用。对于由 Agent 驱动的开发，Paseo 可以替代你的 IDE：在一个应用里把任务从第一条提示词一路推进到审查和测试。
+Paseo 是一个完整的 Agent 开发环境。你可以运行编程 Agent、编辑文件、审查 diff 和 PR，并用终端和你自己的浏览器测试你的应用。对于由 Agent 驱动的开发，Paseo 可以替代你的 IDE：在一个应用里把任务从第一条提示词一路推进到审查和测试。
 
 ## 在一个工作区中开发 {#develop-in-one-workspace}
 
-打开桌面应用，选择一个项目和一个 Agent，然后开始工作。对话、编辑器、终端、diff 和浏览器以分栏的形式放在一起。运行你的应用、检查结果、让 Agent 修改，都不用离开工作区。
+启动 daemon，连接客户端，选择项目和 Agent。运行应用，检查结果，再让 Agent 修改。
 
-桌面应用支持 macOS、Windows 和 Linux。它会自动启动和管理本地 daemon。
+[Rust/GPUI 桌面应用](/docs#native-desktop)通过 WebSocket 连接 daemon。
 
 ## 并行运行任务 {#run-tasks-in-parallel}
 
@@ -30,7 +30,7 @@ Paseo 运行你已经在用的编程 Agent，沿用你的订阅、凭据、配�
 
 daemon 持有正在运行的 Agent 和工作区。桌面应用在本地连接它；移动端、网页端和 CLI 客户端连接到同一个环境。这种分离让你可以在另一台设备上继续工作，或者把环境运行在服务器上。
 
-你可以完全在笔记本电脑上使用 Paseo，也可以在需要时连接另一台机器。原生的 iOS 和 Android 应用让你在手机上使用 Agent、文件、终端和 diff。内置浏览器在桌面应用中运行。你可以直接[连接你的设备](/docs/connectivity)，也可以通过可选的端到端加密中继连接。
+你可以完全在笔记本电脑上使用 Paseo，也可以在需要时连接另一台机器。原生的 iOS 和 Android 应用让你在手机上使用 Agent、文件、终端和 diff。你可以直接[连接你的设备](/docs/connectivity)，也可以通过可选的端到端加密中继连接。
 
 ## 自动化并扩展你的工作流 {#automate-and-extend-your-workflow}
 

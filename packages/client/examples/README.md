@@ -7,8 +7,8 @@ import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
 ```
 
 Each example takes the daemon WebSocket URL as an argument. In worktree dev, read it
-from the portless banner or `portless get daemon`; for the desktop-managed daemon,
-use the URL for that daemon.
+from the portless banner or `portless get daemon`; for a default local daemon,
+use `ws://127.0.0.1:6767/ws`.
 
 - `quickstart.ts` runs one agent and prints its reply. It is a standalone script with the URL at the top; the rest export functions.
 - `workspaces.ts` covers creating a fresh workspace, opening by directory, refreshing, and archiving.

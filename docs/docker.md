@@ -210,7 +210,7 @@ Stable `vX.Y.Z` tag pushes publish `ghcr.io/getpaseo/paseo:X.Y.Z` and
 `ghcr.io/getpaseo/paseo:latest`. Beta tags publish only the exact prerelease tag, such as
 `ghcr.io/getpaseo/paseo:0.1.102-beta.1`, and do not update `latest`.
 
-To replace a Docker image in place without rebuilding desktop, APK, or EAS
+To replace a Docker image in place without rebuilding APK or EAS
 mobile release artifacts, dispatch the Docker workflow manually instead of
 pushing a `v*` release tag:
 

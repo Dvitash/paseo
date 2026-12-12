@@ -68,15 +68,15 @@ node assets/brand/build.mjs
 
 ## App icons
 
-`build-app-icons.mjs` renders every desktop and mobile app icon from `marks/paseo-white.svg`: the white butterfly on a black tile, and a blueprint tile for desktop development builds. Regenerate them after changing the butterfly:
+`build-app-icons.mjs` renders the mobile, web and GPUI icons from `marks/paseo-white.svg`: the white butterfly on a black tile. Regenerate them after changing the butterfly:
 
 ```sh
 node assets/brand/build-app-icons.mjs
 ```
 
-The icons that ship are flat. Each platform masks and lights its own icons, so lit artwork ends up lit twice. `app-icons/` keeps a lit version of the two desktop icons, a baked approximation of macOS Liquid Glass. Nothing uses them.
+The icons that ship are flat. Each platform masks and lights its own icons, so lit artwork ends up lit twice. `app-icons/` keeps reference previews of the black and blueprint tiles with baked lighting. The [native desktop sync](../../docs/spark-install.md#native-desktop) can use `packages/app/gpui/assets/icon.png` for the Linux launcher.
 
-The packaged Mac app (`packages/desktop/assets/icon.icon`) and the iOS app (`packages/app/assets/images/Paseo.icon`) take their icons from Icon Composer documents the script writes. Xcode's `actool` (26 or later) compiles them into live Liquid Glass layers plus dark, tinted, clear, and pre-26 fallback assets. iOS builds use only `Paseo.icon`; `packages/app/assets/images/icon.png` serves the root Expo `icon` field and Android legacy icons, and the Nix desktop build uses `icon.icns` because it has no Xcode.
+The React Native GPUI experiment (`packages/app/gpui/assets/icon.icon`) and iOS app (`packages/app/assets/images/Paseo.icon`) take their icons from Icon Composer documents the script writes. Xcode's `actool` (26 or later) compiles them into live Liquid Glass layers plus dark, tinted, clear, and pre-26 fallback assets. iOS builds use only `Paseo.icon`; `packages/app/assets/images/icon.png` serves the root Expo `icon` field and Android legacy icons.
 
 Android uses separate `android-icon-foreground.png` and `android-icon-monochrome.png` layers sized to keep the butterfly inside the `66 dp` circular safe zone on a `108 dp` adaptive canvas, plus a full-bleed opaque `512 × 512` store icon at `fastlane/metadata/android/en-US/images/icon.png` for Google Play and F-Droid. The web manifest splits rounded `purpose: "any"` icons from full-bleed opaque `purpose: "maskable"` icons sized inside the central `80%` safe circle.
 

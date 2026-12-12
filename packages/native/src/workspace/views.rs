@@ -487,8 +487,12 @@ impl Workspace {
             )
     }
 
-    fn escape_board_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board_chat.is_some()
+    fn escape_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.meters_open {
+            self.meters_open = false;
+            cx.stop_propagation();
+            cx.notify();
+        } else if self.board_chat.is_some()
             && self.viewer.is_none()
             && self.sidebar_panel.is_none()
             && self.track_panel.is_none()
@@ -676,6 +680,15 @@ impl Render for Workspace {
             720.
         };
         let left = !self.sidebar_hidden && width >= px(min_width);
+        if self.meters_open
+            && (!left
+                || self.viewer.is_some()
+                || self.board_chat.is_some()
+                || !matches!(self.sidebar_panel, None | Some("history" | "schedules"))
+                || !self.has_meters())
+        {
+            self.meters_open = false;
+        }
         let mut area = h_flex().size_full();
         let content = self.content(cx);
         if left || right {
@@ -721,11 +734,11 @@ impl Render for Workspace {
             .text_size(px(14.))
             .line_height(px(20.))
             .capture_action(cx.listener(|s, _: &gpui_component::input::Escape, w, c| {
-                s.escape_board_chat(w, c);
+                s.escape_overlay(w, c);
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.key == "escape" {
-                    s.escape_board_chat(w, c);
+                    s.escape_overlay(w, c);
                 }
             }))
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
@@ -790,6 +803,9 @@ impl Render for Workspace {
                     .filter(|p| !matches!(*p, "history" | "schedules")),
                 |s, p| s.child(self.overlay(p, cx)),
             )
+            .when(self.board_visible, |s| {
+                s.children(self.slice_prompt.clone())
+            })
             .children(self.viewer.clone())
     }
 }

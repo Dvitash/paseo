@@ -4,17 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// electron-builder packs node_modules by walking declared production
-// `dependencies` only. A package that imports something it lists as a peer
-// dependency resolves fine in this hoisted workspace and then throws
-// ERR_MODULE_NOT_FOUND inside app.asar, taking the desktop daemon down at
-// startup. That shipped twice from @replit/codemirror-lang-* grammars, which
-// are editor extensions published as if they were bare parsers.
-//
-// This replicates the packer's traversal statically: build the closure of
-// declared dependencies reachable from @getpaseo/highlight, walk each package's
-// real entry points, and assert every bare specifier they reach lands inside
-// the closure.
+// Workspace hoisting can mask undeclared imports, including peer dependencies
+// of editor grammars. Check real entry points against the production dependency
+// closure so a standalone installation can resolve them too.
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const repoRoot = path.resolve(packageRoot, "../..");
@@ -177,7 +169,7 @@ describe("packaged dependency closure", () => {
 
     expect(
       undeclared,
-      `${name} imports packages it does not declare as dependencies; electron-builder omits those from app.asar`,
+      `${name} imports packages outside the production dependency closure`,
     ).toEqual([]);
   });
 });

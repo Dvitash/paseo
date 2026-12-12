@@ -6,7 +6,7 @@ nav: 连接
 
 # 连接 {#connectivity}
 
-你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Paseo 桌面端和 CLI 可以通过 SSH 隧道连接。移动客户端可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
+你的 Paseo 应用连接的是运行在你电脑或服务器上的 daemon。Rust/GPUI 客户端使用 `PASEO_URL` 中的 WebSocket 地址。CLI 可以通过 SSH 隧道连接。移动客户端可以通过 Paseo 中继连接，或者用 Tailscale 直接连接。
 
 这里说的是客户端到 daemon 的传输。如果你要找的是由 GitHub、Slack 和 Discord 事件启动 Agent 的服务，那是 [Hub](/docs/hub)。
 
@@ -43,17 +43,13 @@ paseo --host 'ssh://user@host?daemonPort=7777' ls -a
 
 请把 `--host` 放在命令之前。`paseo daemon status` 查看的是默认的本地 home；要查询远程 daemon，请使用 `paseo --host ssh://user@host daemon status`。`paseo --host ssh://user@host run --cwd /path/on/remote ...` 需要一个在远程主机上存在的工作目录。
 
-在 Paseo 桌面端中，打开 **设置 → 添加主机 → 远程 SSH**，输入同样的 `ssh://` 目标地址；如果端口与默认值不同，请带上 `:port` 或 `?daemonPort=`。
-
-如果远程 daemon 设置了密码，请在 **守护进程密码** 中输入；它会随主机一起保存，并在每次连接时发送，与直连的密码一样。SSH 登录本身仍然基于密钥，Paseo 从不提示输入 SSH 密码。
-
 ## Paseo 中继 {#paseo-relay}
 
 中继无需 Tailscale、端口转发或网络配置即可工作。流量经过[端到端加密](/docs/security)。
 
 在你启用之前，中继是关闭的。
 
-### 在 Paseo 桌面端启用中继 {#enable-relay-from-paseo-desktop}
+### 在网页应用启用中继 {#enable-relay-from-the-web-app}
 
 1. 打开 **设置 → 你的主机 → 设备 → 中继**。
 2. 选择 **启用中继**。
@@ -84,7 +80,6 @@ paseo daemon pair
 
 - **SSH 认证失败**：在终端中运行 `ssh user@host`，在那里修复密钥、agent、主机密钥或 `~/.ssh/config` 条目。Paseo 不会提示输入 SSH 密码。
 - **SSH 能连上但 Paseo 被拒绝**：在远程主机上运行 `paseo daemon status`。SSH 传输不会启动 daemon。
-- **SSH 能连上但 Paseo 报告 “Password required”**：远程 daemon 受密码保护。从主机中移除这个 SSH 连接并重新添加，这次在 **守护进程密码** 中输入 daemon 密码。
 - **连接超时**：检查两台设备上的 Tailscale 是否都已连接，以及你使用的是否是 daemon 机器的 Tailscale IP。
 - **连接被拒绝**：运行 `paseo daemon status`，确认 daemon 正在配置的 IP 和端口上运行。
 - **配置修改没有生效**：运行 `paseo reload`。如果命令报告主监听地址发生变化，请重启。

@@ -22,7 +22,7 @@ You can change the home directory by setting `PASEO_HOME` or selecting `--home` 
 
 ## Precedence
 
-Managed `start` and Desktop use defaults, then `config.json`. Inherited daemon-setting environment variables are removed from their launches.
+Managed `start` uses defaults, then `config.json`. Inherited daemon-setting environment variables are removed from its launch.
 
 Foreground `paseo daemon run`, Docker, and direct supervisor launches apply environment variables after the file. Existing legacy supervisor flags retain their precedence across worker restart. Changing deployment overrides requires stopping and relaunching that deployment. Lists append across sources, including hostnames and CORS origins.
 
@@ -135,7 +135,7 @@ For voice philosophy, architecture, and complete local/OpenAI setup examples, se
 
 ## Bundled web UI
 
-The daemon can serve the browser web client from the same HTTP server. This is enabled in the official Docker image and disabled by default for normal CLI and desktop-managed daemons.
+The daemon can serve the browser web client from the same HTTP server. This is enabled in the official Docker image and disabled by default for normal CLI daemons.
 
 Enable it from the CLI:
 

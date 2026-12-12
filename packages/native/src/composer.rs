@@ -1,3 +1,6 @@
+mod files;
+mod pills;
+pub(crate) use files::FileInput;
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -23,7 +26,7 @@ use url::Url;
 use crate::bridge::Sender;
 use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
-    ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SOFT, icon,
+    ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SIDE, SOFT, icon,
     provider_icon, px,
 };
 
@@ -193,6 +196,35 @@ enum Paste {
     Text(String),
 }
 
+async fn read_paste(cx: &mut gpui::AsyncWindowContext) -> io::Result<Option<Paste>> {
+    #[cfg(target_os = "linux")]
+    if let Some(data) = cx
+        .background_executor()
+        .spawn(async { linux_clipboard() })
+        .await?
+    {
+        return Ok(Some(data));
+    }
+    let entries = cx.update(|_, cx| cx.read_from_clipboard()).ok().flatten();
+    let mut text = None;
+    for entry in entries.into_iter().flat_map(|item| item.into_entries()) {
+        match entry {
+            ClipboardEntry::Image(image) => {
+                return cx
+                    .background_executor()
+                    .spawn(async move {
+                        Attachment::image(image.format, image.bytes.as_slice())
+                            .map(Paste::Image)
+                            .map(Some)
+                    })
+                    .await;
+            }
+            ClipboardEntry::String(s) => text = Some(s.into_text()),
+        }
+    }
+    Ok(text.map(Paste::text))
+}
+
 impl Paste {
     fn text(text: String) -> Self {
         match file_uris(&text) {
@@ -317,7 +349,7 @@ fn provider_name(id: &str) -> &str {
     }
 }
 
-fn display_effort(effort: &str) -> String {
+pub(crate) fn display_effort(effort: &str) -> String {
     if matches!(effort, "xhigh" | "extra_high" | "extra-high") {
         return "Extra high".into();
     }
@@ -338,11 +370,9 @@ pub struct Composer {
     agent: Agent,
     providers: Vec<Provider>,
     picker: Option<Picker>,
-    files: Vec<(Attachment, Entity<Preview>)>,
-    attachment_scroll: ScrollHandle,
+    files: Entity<FileInput>,
     context: Option<Value>,
     width: f32,
-    staging: usize,
     pending: Option<&'static str>,
     notice: Option<SharedString>,
     audio: String,
@@ -382,6 +412,7 @@ impl Composer {
             cwd,
             draft,
             sender,
+            files: FileInput::new(&input, cx),
             input,
             search,
             agent: Agent {
@@ -390,11 +421,8 @@ impl Composer {
             },
             providers: Vec::new(),
             picker: None,
-            files: Vec::new(),
-            attachment_scroll: ScrollHandle::default(),
             context: None,
             width: MAX_WIDTH,
-            staging: 0,
             pending: None,
             notice: None,
             audio: "idle".into(),
@@ -493,7 +521,7 @@ impl Composer {
                 self.staged = None;
                 self.pending = None;
                 self.notice = None;
-                self.files.clear();
+                self.files = FileInput::new(&self.input, cx);
                 self.context = None;
                 self.input
                     .update(cx, |input, cx| input.set_value("", window, cx));
@@ -743,19 +771,15 @@ impl Composer {
         self.close_picker(window, cx);
     }
 
-    fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
-            return;
+    fn attach(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_none() {
+            self.files.update(cx, |f, cx| f.attach(paths, window, cx));
         }
-        for path in paths {
-            if path.to_str().is_none() {
-                self.notice = Some("Cannot attach a file with a non-UTF-8 path".into());
-            } else if !self.files.iter().any(|(file, _)| file.path() == path) {
-                let preview = Preview::draft(&path, cx);
-                self.files.push((Attachment::File(path), preview));
-            }
-        }
-        cx.notify();
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -772,7 +796,7 @@ impl Composer {
             let result = dialog.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Ok(Some(paths))) => this.attach(paths, cx),
+                    Ok(Ok(Some(paths))) => this.attach(paths, window, cx),
                     Ok(Ok(None)) => (),
                     _ => {
                         this.notice =
@@ -786,80 +810,11 @@ impl Composer {
         .detach();
     }
 
-    fn paste(&mut self, _: &input::Paste, window: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        if self.pending.is_some() {
-            return;
-        }
-        self.staging += 1;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            #[cfg(target_os = "linux")]
-            let paste = cx
-                .background_executor()
-                .spawn(async { linux_clipboard() })
-                .await;
-            #[cfg(not(target_os = "linux"))]
-            let paste: io::Result<Option<Paste>> = Ok(None);
-            let result = match paste {
-                Ok(None) => {
-                    let entries = cx.update(|_, cx| cx.read_from_clipboard()).ok().flatten();
-                    let mut text = None;
-                    let mut image = None;
-                    for entry in entries.into_iter().flat_map(|item| item.into_entries()) {
-                        match entry {
-                            ClipboardEntry::Image(data) => {
-                                image = Some(data);
-                                break;
-                            }
-                            ClipboardEntry::String(s) => text = Some(s.into_text()),
-                        }
-                    }
-                    if let Some(image) = image {
-                        cx.background_executor()
-                            .spawn(async move {
-                                Attachment::image(image.format, image.bytes.as_slice())
-                                    .map(Paste::Image)
-                                    .map(Some)
-                            })
-                            .await
-                    } else {
-                        Ok(text.map(Paste::text))
-                    }
-                }
-                result => result,
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.staging -= 1;
-                this.notice = None;
-                match result {
-                    Ok(Some(Paste::Files(paths))) => this.attach(paths, cx),
-                    Ok(Some(Paste::Image(file))) => {
-                        let preview = Preview::draft(file.path(), cx);
-                        this.files.push((file, preview));
-                    }
-                    Ok(Some(Paste::Text(text))) => {
-                        this.input
-                            .update(cx, |input, cx| input.replace(text, window, cx));
-                    }
-                    Ok(None) => {
-                        this.notice =
-                            Some("No supported clipboard data. Try dropping files here.".into())
-                    }
-                    Err(error) => this.notice = Some(format!("Could not paste: {error}").into()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn ready(&self, cx: &App) -> bool {
         self.pending.is_none()
             && self.audio == "idle"
-            && self.staging == 0
+            && !self.files.read(cx).staging()
             && (self.context.is_some()
-                || !self.files.is_empty()
                 || self
                     .input
                     .read(cx)
@@ -880,7 +835,7 @@ impl Composer {
         } else if queue && session_command {
             self.notice = Some("Use Enter to run a session command".into());
         } else if session_command {
-            if !self.files.is_empty() || self.context.is_some() {
+            if self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
             } else if command == "/resume" {
                 self.open_picker(Menu::Resume, window, cx);
@@ -892,9 +847,8 @@ impl Composer {
             }
         } else {
             let kind = if self.draft { "create" } else { "send" };
-            let files: Vec<_> = self.files.iter().map(|(file, _)| file.path()).collect();
-            let mut request =
-                json!({"type":kind, "id":self.id, "text":text.as_str(), "files":files});
+            let mut request = json!({"type":kind, "id":self.id});
+            self.files.read(cx).encode(&text, &mut request, "text");
             if queue {
                 request["queue"] = Value::Bool(true);
             }
@@ -1402,94 +1356,24 @@ impl Composer {
                 )
             })
     }
+}
 
-    fn attachments(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut chips = div()
-            .id("attachment-row")
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .track_scroll(&self.attachment_scroll)
-            .overflow_x_scroll()
-            .w_full();
-        if let Some(context) = &self.context {
-            let title = context["title"].as_str().unwrap_or("Conversation context");
-            chips = chips.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(8.))
-                    .bg(rgb(SELECTED))
-                    .px(px(12.))
-                    .h(px(64.))
-                    .max_w(px(210.))
-                    .child(icon("message-square", 18.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .child(title.to_owned()),
-                    )
-                    .when(self.pending.is_none(), |el| {
-                        el.child(self.remove_button(None, cx))
-                    }),
-            );
-        }
-        for (ix, (_, preview)) in self.files.iter().enumerate() {
-            chips = chips.child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .pt(px(6.))
-                    .pl(px(6.))
-                    .child(preview.clone())
-                    .when(self.pending.is_none(), |el| {
-                        el.child(self.remove_button(Some(ix), cx).absolute().top_0().left_0())
-                    }),
-            );
-        }
-        div()
-            .id("attachments")
-            .relative()
-            .w_full()
-            .pb(px(5.))
-            .child(chips.when(self.staging > 0, |el| el.child("Preparing files…")))
-            .horizontal_scrollbar(&self.attachment_scroll)
-    }
-
-    fn remove_button(&self, ix: Option<usize>, cx: &Context<Self>) -> Stateful<Div> {
-        div()
-            .id(("remove-attachment", ix.map_or(0, |i| i + 1)))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(22.))
-            .rounded_full()
-            .bg(rgb(SELECTED))
-            .border_1()
-            .border_color(rgb(BUBBLE))
-            .cursor_pointer()
-            .hover(|el| el.bg(rgb(BUBBLE)))
-            .child(icon("x", 12.).text_color(rgb(FG)))
-            .tooltip(|window, cx| Tooltip::new("Remove attachment").build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                if this.pending.is_none() {
-                    if let Some(ix) = ix {
-                        this.files.remove(ix);
-                    } else {
-                        this.context = None;
-                    }
-                    this.notice = None;
-                    this.focus(window, cx);
-                    cx.notify();
-                }
-            }))
-    }
+fn remove_button(ix: usize) -> Stateful<Div> {
+    div()
+        .id(("remove-attachment", ix))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(22.))
+        .rounded_full()
+        .bg(rgb(SELECTED))
+        .border_1()
+        .border_color(rgb(BUBBLE))
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(BUBBLE)))
+        .child(icon("x", 12.).text_color(rgb(FG)))
+        .tooltip(|window, cx| Tooltip::new("Remove attachment").build(window, cx))
 }
 
 fn control(id: &'static str, hint: &'static str) -> Stateful<Div> {
@@ -1583,7 +1467,6 @@ impl Render for Composer {
             .relative()
             .text_size(px(TEXT_SIZE))
             .line_height(px(22.))
-            .capture_action(cx.listener(Self::paste))
             .capture_action(cx.listener(|this, action: &input::Enter, window, cx| {
                 if !this.input.update(cx, |input, cx| {
                     input.marked_text_range(window, cx).is_some()
@@ -1609,13 +1492,8 @@ impl Render for Composer {
                 }
             }))
             .child(
-                Input::new(&self.input)
-                    .disabled(self.pending.is_some())
-                    .appearance(false)
-                    .p_0()
-                    .text_size(px(TEXT_SIZE))
-                    .line_height(px(22.))
-                    .text_color(rgb(FG)),
+                self.files
+                    .update(cx, |files, c| files.field(self.pending.is_some(), c)),
             );
         if len == 0 {
             // The stock placeholder is shaped as one unwrapped line. A separate
@@ -1677,8 +1555,7 @@ impl Render for Composer {
             .text_color(rgb(FG))
             .drag_over::<ExternalPaths>(|el, _, _, _| el.bg(rgb(HOVER)).border_color(rgb(ACCENT)))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                this.attach(files.paths().iter().cloned(), cx);
-                this.focus(window, cx);
+                this.attach(files.paths().iter().cloned(), window, cx);
             }));
         if self.picker.is_none() && focused && (1..=7).contains(&len) && self.pending.is_none() {
             let text = self.input.read(cx).value();
@@ -1706,8 +1583,29 @@ impl Render for Composer {
                 body = body.child(commands);
             }
         }
-        if !self.files.is_empty() || self.context.is_some() || self.staging > 0 {
-            body = body.child(self.attachments(cx));
+        if let Some(context) = &self.context {
+            let title = context["title"]
+                .as_str()
+                .unwrap_or("Conversation context")
+                .to_owned();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .bg(rgb(SELECTED))
+                    .p_2()
+                    .child(icon("message-square", 18.))
+                    .child(div().min_w_0().truncate().text_size(px(14.)).child(title))
+                    .when(self.pending.is_none(), |d| {
+                        d.child(remove_button(0).on_click(cx.listener(|s, _, w, c| {
+                            s.context = None;
+                            s.focus(w, c);
+                            c.notify();
+                        })))
+                    }),
+            );
         }
         if let Some(staged) = &self.staged {
             let hint = format!("Switch to {} on send", provider_name(&staged.provider));

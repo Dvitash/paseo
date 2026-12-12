@@ -8,19 +8,17 @@ nav: 快速上手
 
 Paseo 是一个 Agent 开发环境，用于运行编程 Agent、编辑文件、审查改动和测试你的工作。Agent 运行在你的机器上；桌面端、移动端、网页端和 CLI 客户端让你随时随地工作。在下面选择安装方式。
 
-## 桌面应用（推荐） {#desktop-app-recommended}
+## 原生桌面应用 {#native-desktop}
 
-从 [paseo.sh/download](https://paseo.sh/download) 或 [GitHub releases 页面](https://github.com/getpaseo/paseo/releases)下载。打开即可使用。
-
-桌面应用自带 daemon 并会自动启动它，无需单独安装。首次启动时你会看到一个简短的启动画面，之后在手机上通过 **设置 → 你的主机 → 配对设备** 连接。
+这个分支使用 `packages/native` 中的 Rust/GPUI 客户端。先单独启动 daemon，然后按[桌面构建说明](https://github.com/Dvitash/paseo/blob/main/docs/development.md#native-desktop)执行 `packages/native/build.sh` 并启动 `paseo-native`。将 `PASEO_URL` 设为 daemon 的 WebSocket 地址，例如本机的 `ws://127.0.0.1:6767/ws`。从 Spark 分发 Linux 构建时，请参阅[原生客户端同步说明](https://github.com/Dvitash/paseo/blob/main/docs/spark-install.md#native-desktop)。
 
 ## 服务器 / CLI {#server--cli}
 
-适用于无界面的机器、开发机，或任何你想在没有桌面界面的情况下运行 daemon 的场景：
+在仓库根目录安装并启动这个分支的 daemon：
 
 ```bash
-npm install -g @getpaseo/cli
-paseo
+scripts/spark/install.sh
+~/.local/opt/paseo-own/bin/paseo
 ```
 
 Paseo 会在本地启动 daemon，然后询问是否启用端到端加密中继并打印配对二维码。如果你拒绝，可以通过 TCP、Tailscale 或其他 VPN 手动输入 daemon 地址。

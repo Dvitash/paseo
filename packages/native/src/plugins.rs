@@ -1,13 +1,19 @@
 mod projects;
+mod spawn;
+mod trace;
 use crate::bridge::Sender;
+use crate::chat::{WorkingDots, duration};
+use crate::composer::FileInput;
 use crate::preview::Viewer;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Icon, IconName,
     input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
 };
 use serde_json::{Value, json};
+pub(crate) use spawn::NewSlice;
 use std::{collections::HashMap, sync::Arc};
 
 const BOARD: &str = "verify-board";
@@ -27,6 +33,7 @@ struct Form {
     title: String,
     action: Value,
     editor: Option<Entity<InputState>>,
+    files: Option<Entity<FileInput>>,
     marks: HashMap<String, bool>,
 }
 
@@ -41,6 +48,10 @@ pub struct Plugins {
     page: &'static str,
     repo: Option<String>,
     board: Value,
+    timelines: trace::Timelines,
+    model_labels: HashMap<String, SharedString>,
+    quick_runs: HashMap<String, Entity<WorkingDots>>,
+    quick_choice: Option<String>,
     projects: projects::Overview,
     pub(crate) preferences: Value,
     pub(crate) preference_error: String,
@@ -53,6 +64,7 @@ pub struct Plugins {
     show_memory: bool,
     expanded: Option<String>,
     form: Option<Form>,
+    pub(crate) slice_prompt: Option<Entity<spawn::NewSlice>>,
     inspect: Option<(&'static str, Value, Value)>,
     image_request: Option<WeakEntity<Viewer>>,
     token: u64,
@@ -136,14 +148,9 @@ fn progress(todo: &Value) -> Option<Div> {
     )
 }
 
-fn button(
-    cx: &Context<Plugins>,
-    label: impl Into<SharedString>,
-    click: impl Fn(&mut Plugins, &mut Window, &mut Context<Plugins>) + 'static,
-) -> Stateful<Div> {
-    let label = label.into();
+fn button_face(id: SharedString, label: SharedString) -> Stateful<Div> {
     div()
-        .id(label.clone())
+        .id(id)
         .flex()
         .items_center()
         .gap_1()
@@ -151,9 +158,18 @@ fn button(
         .py_1()
         .px_2()
         .bg(rgb(style::SELECTED))
+        .child(label)
+}
+
+fn button(
+    cx: &Context<Plugins>,
+    label: impl Into<SharedString>,
+    click: impl Fn(&mut Plugins, &mut Window, &mut Context<Plugins>) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    button_face(label.clone(), label)
         .hover(|s| s.bg(rgb(style::BUBBLE)))
         .cursor_pointer()
-        .child(label)
         .on_click(cx.listener(move |this, _, window, cx| {
             click(this, window, cx);
             cx.notify();
@@ -185,6 +201,21 @@ fn gauge(ratio: f64, color: u32) -> Div {
         )
 }
 
+fn quick_actions(board: &Value) -> impl Iterator<Item = &Value> {
+    list(&board["actions"]).iter().chain(
+        list(&board["groups"])
+            .iter()
+            .flat_map(|group| list(&group["slices"]))
+            .flat_map(|slice| list(&slice["actions"])),
+    )
+}
+
+fn quick_run<'a>(board: &'a Value, id: &str) -> Option<&'a Value> {
+    quick_actions(board)
+        .find(|a| a["id"] == id)
+        .map(|a| &a["run"])
+}
+
 impl Plugins {
     pub fn new(sender: Sender, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
@@ -193,6 +224,10 @@ impl Plugins {
             catalog: Value::Null,
             repo: None,
             board: Value::Null,
+            timelines: trace::Timelines::new(cx),
+            model_labels: HashMap::new(),
+            quick_runs: HashMap::new(),
+            quick_choice: None,
             projects: projects::Overview::new(window, cx),
             preferences: Value::Null,
             preference_error: String::new(),
@@ -205,6 +240,7 @@ impl Plugins {
             show_memory: false,
             expanded: None,
             form: None,
+            slice_prompt: None,
             inspect: None,
             image_request: None,
             token: 0,
@@ -216,6 +252,44 @@ impl Plugins {
         list(&self.catalog)
             .iter()
             .any(|p| p["id"] == plugin && yes(&p["allowed"]) && p["status"] == "running")
+    }
+
+    pub(crate) fn update_models(
+        &mut self,
+        agents: &HashMap<String, Value>,
+        models: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for (id, agent) in agents {
+            let Some(model) = agent["model"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let spec = list(&models["providers"])
+                .iter()
+                .find(|p| p["id"] == agent["provider"])
+                .and_then(|p| list(&p["models"]).iter().find(|m| m["id"] == model));
+            let name = spec
+                .and_then(|m| m["name"].as_str())
+                .unwrap_or_else(|| model.rsplit('/').next().unwrap_or(model));
+            let effort = agent["thinking"]
+                .as_str()
+                .or_else(|| spec.and_then(|m| m["defaultThinking"].as_str()))
+                .unwrap_or("default");
+            let mut label = format!("{name} · {}", crate::composer::display_effort(effort));
+            if effort == "auto"
+                && let Some(actual) = agent["autoThinking"].as_str()
+            {
+                label.push_str(&format!(" ({})", crate::composer::display_effort(actual)));
+            }
+            if self.model_labels.get(id).map(|s| s.as_str()) != Some(label.as_str()) {
+                self.model_labels.insert(id.clone(), label.into());
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     pub fn event(&mut self, e: &Value, cx: &mut Context<Self>) {
@@ -232,6 +306,8 @@ impl Plugins {
                 self.catalog = e["plugins"].clone();
                 if !self.enabled(BOARD) {
                     self.board = Value::Null;
+                    self.timelines.clear();
+                    self.quick_runs.clear();
                     self.projects.clear_images(cx);
                     self.errors.remove(BOARD);
                     if self.page == "board" {
@@ -250,7 +326,8 @@ impl Plugins {
             }
             "plugin.board" if e["focus"].as_str() == self.repo.as_deref() => {
                 self.errors.remove(BOARD);
-                self.board = e.clone();
+                self.sync_quick_runs(e, cx);
+                self.board = self.timelines.project_data(e, cx);
                 self.projects.load_images(e, &self.sender, cx);
             }
             "plugin.stats" => {
@@ -267,6 +344,26 @@ impl Plugins {
             "plugin.error" => {
                 self.errors
                     .insert(text(&e["source"]).into(), text(&e["message"]).into());
+            }
+            "plugin.result" if e["token"]["spawn"].is_number() => {
+                self.finish_spawn(e, cx);
+            }
+            "plugin.result" if e["token"]["quick"].is_string() => {
+                // The RPC acknowledges launch, not completion. The board owns the outcome.
+                let id = text(&e["token"]["quick"]);
+                let Some(error) = e["error"].as_str() else {
+                    return;
+                };
+                if !self
+                    .quick_runs
+                    .get(id)
+                    .is_some_and(|timer| timer.entity_id().as_u64() == count(&e["token"]["timer"]))
+                {
+                    return;
+                }
+                self.quick_runs.remove(id);
+                self.errors
+                    .insert("request".into(), format!("{id}: {error}"));
             }
             "plugin.result" if e["token"]["thumb"].is_string() => {
                 self.projects.receive(e, &self.sender);
@@ -322,6 +419,8 @@ impl Plugins {
     fn clear_dialog(&mut self) {
         self.pending = None;
         self.form = None;
+        self.slice_prompt = None;
+        self.quick_choice = None;
         self.inspect = None;
         self.message.clear();
         self.errors.remove("request");
@@ -352,6 +451,8 @@ impl Plugins {
         self.merged = false;
         if self.repo != repo {
             self.board = Value::Null;
+            self.timelines.clear();
+            self.quick_runs.clear();
         }
         self.repo = repo;
         self.page = page;
@@ -393,15 +494,20 @@ impl Plugins {
             state.update(cx, |state, cx| state.focus(window, cx));
             state
         });
+        let files = editor
+            .as_ref()
+            .filter(|_| action["op"] != "notes.write")
+            .map(|i| FileInput::new(i, cx));
         self.form = Some(Form {
             title,
+            files,
             action,
             editor,
             marks: HashMap::new(),
         });
     }
 
-    fn submit(&mut self, cx: &Context<Self>) {
+    fn submit(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.form else { return };
         let mut action = form.action.clone();
         let input = form
@@ -410,7 +516,7 @@ impl Plugins {
             .map(|field| field.read(cx).value())
             .unwrap_or_default();
         let message = input.trim();
-        let op = text(&action["op"]);
+        let op = text(&form.action["op"]);
         if op == "notes.write" {
             self.rpc(
                 "notes.write",
@@ -418,35 +524,31 @@ impl Plugins {
             );
             return;
         }
-        if matches!(op, "spawn" | "feedback" | "chat") && message.is_empty() {
+        if matches!(op, "feedback" | "chat") && message.is_empty() {
             self.errors
                 .insert("request".into(), "Enter a message first.".into());
             return;
         }
-        match op {
-            "spawn" | "chat" => action["text"] = json!(message),
-            "feedback" => action["note"] = json!(message),
-            "action-run" => {
-                if !list(&action["choices"]).is_empty() && action["choice"].is_null() {
-                    self.errors
-                        .insert("request".into(), "Select an option first.".into());
-                    return;
-                }
-                action = json!({"op":"action-run", "id":action["id"], "choice":action["choice"]});
+        if op == "pick-answer" {
+            let (picks, rejects): (Vec<_>, Vec<_>) =
+                form.marks.keys().partition(|id| form.marks[*id]);
+            if picks.is_empty() && message.is_empty() {
+                self.errors.insert(
+                    "request".into(),
+                    "Choose an option or describe what you want instead.".into(),
+                );
+                return;
             }
-            "pick-answer" => {
-                let (picks, rejects): (Vec<_>, Vec<_>) =
-                    form.marks.keys().partition(|id| form.marks[*id]);
-                if picks.is_empty() && message.is_empty() {
-                    self.errors.insert(
-                        "request".into(),
-                        "Choose an option or describe what you want instead.".into(),
-                    );
-                    return;
-                }
-                action = json!({"op":"pick-answer", "id":action["id"], "picks":picks, "rejects":rejects, "note":message});
+            action =
+                json!({"op":"pick-answer", "id":action["id"], "picks":picks, "rejects":rejects});
+        }
+        if let Some(files) = &form.files {
+            let files = files.read(cx);
+            if files.staging() {
+                return;
             }
-            _ => {}
+            let field = if op == "chat" { "text" } else { "note" };
+            files.encode(message, &mut action, field);
         }
         self.act(action);
     }
@@ -565,118 +667,282 @@ impl Plugins {
                 )
             })
             .when_some(progress(&worker["todo"]), |d, bar| d.child(bar))
+            .children(self.timelines.slot(worker, cx))
+            .when_some(self.model_labels.get(text(&worker["agent"])), |d, label| {
+                d.child(hint(label.clone()).ml_auto())
+            })
+    }
+
+    fn project_control(
+        cx: &Context<Self>,
+        icon: Svg,
+        label: impl Into<SharedString>,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        div()
+            .id(label.clone())
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .max_w_full()
+            .h(px(28.))
+            .px(px(6.))
+            .rounded_md()
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(style::SELECTED)).text_color(rgb(style::FG)))
+            .child(icon)
+            .child(div().min_w_0().truncate().child(label))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                click(this, w, cx);
+                cx.notify();
+            }))
+    }
+
+    fn sync_quick_runs(&mut self, board: &Value, cx: &mut Context<Self>) {
+        // Preserve a local launch through unrelated pushes (including a previous
+        // result). A very short command may go straight to a new terminal result.
+        self.quick_runs.retain(|id, _| {
+            let Some(run) = quick_run(board, id) else {
+                return false;
+            };
+            let Some(old) = quick_run(&self.board, id) else {
+                return false;
+            };
+            run["started"] == old["started"] && run["status"] == old["status"]
+        });
+        for action in quick_actions(board) {
+            let run = &action["run"];
+            let id = text(&action["id"]);
+            if run["status"] == "running" && !self.quick_runs.contains_key(id) {
+                let elapsed = run["elapsed"].as_f64().unwrap_or_default();
+                self.quick_runs
+                    .insert(id.into(), cx.new(|_| WorkingDots::timed(elapsed)));
+            }
+        }
+    }
+
+    fn run_quick(&mut self, id: &str, choice: Option<&str>, cx: &mut Context<Self>) {
+        self.quick_choice = None;
+        self.message.clear();
+        self.errors.remove("request");
+        if self.quick_runs.contains_key(id) || quick_run(&self.board, id).is_none() {
+            return;
+        }
+        let timer = cx.new(|_| WorkingDots::timed(0.));
+        self.sender.send(json!({
+            "type":"plugin.rpc", "method":"board.act",
+            "token":{"quick":id, "timer":timer.entity_id().as_u64()},
+            "input":{"repo":self.repo, "action":{"op":"action-run","id":id,"choice":choice}}
+        }));
+        self.quick_runs.insert(id.into(), timer);
+    }
+
+    fn quick_button(&self, action: &Value, cx: &Context<Self>) -> Stateful<Div> {
+        let id = text(&action["id"]);
+        let face = button_face(
+            format!("quick:{id}").into(),
+            SharedString::new(text(&action["label"])),
+        );
+        if let Some(timer) = self.quick_runs.get(id) {
+            return face.child(timer.clone()).text_color(rgb(BLUE));
+        }
+
+        let choices = list(&action["choices"]);
+        let expanded = self.quick_choice.as_deref() == Some(id);
+        let mut item = face;
+        if !choices.is_empty() {
+            item = item.child(style::icon(
+                if expanded {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
+                14.,
+            ));
+            if expanded {
+                for choice in choices {
+                    let value = text(choice).to_owned();
+                    let key = id.to_owned();
+                    item = item.child(
+                        button(cx, value.clone(), move |s, _, cx| {
+                            cx.stop_propagation();
+                            s.run_quick(&key, Some(&value), cx);
+                        })
+                        .bg(rgb(style::SIDE)),
+                    );
+                }
+            }
+        }
+        let id = id.to_owned();
+        let needs_choice = !choices.is_empty();
+        item = item
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(style::BUBBLE)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if needs_choice {
+                    this.quick_choice = (!expanded).then(|| id.clone());
+                } else {
+                    this.run_quick(&id, None, cx);
+                }
+                cx.notify();
+            }));
+        let run = &action["run"];
+        let (glyph, color) = match text(&run["status"]) {
+            "ok" => ("check", GREEN),
+            "failed" => ("x", RED),
+            _ => return item,
+        };
+        item = item
+            .text_color(rgb(color))
+            .child(style::icon(glyph, 15.).text_color(rgb(color)));
+        if color == GREEN {
+            item = item.bg(rgb(0x20382d));
+        }
+        if let Some(seconds) = run["runtime"]
+            .as_f64()
+            .or_else(|| Some(run["ended"].as_f64()? - run["started"].as_f64()?))
+        {
+            item = item.child(hint(duration(seconds.max(0.) * 1000.)).text_color(rgb(color)));
+        }
+        if color == RED {
+            let mut detail = run["exit"].as_i64().map_or_else(
+                || "Run interrupted".to_owned(),
+                |code| format!("Failed (exit {code})"),
+            );
+            if let Some(tail) = run["tail"].as_str().filter(|s| !s.is_empty()) {
+                detail.push('\n');
+                detail.push_str(tail);
+            }
+            item = item.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx));
+        }
+        item
     }
 
     fn project(&self, cx: &Context<Self>) -> Div {
         let b = &self.board;
-        let mut head = row().child(
-            button(cx, "All projects", |s, _, _| s.navigate("board", None))
-                .child(Icon::new(IconName::ArrowLeft)),
-        );
+        let nav = row()
+            .flex_none()
+            .justify_between()
+            .gap_1()
+            .child(Self::project_control(
+                cx,
+                style::icon("arrow-left", 14.),
+                "All projects",
+                |s, _, _| s.navigate("board", None),
+            ));
         if b.is_null() || yes(&b["missing"]) {
-            return col().child(head).child(hint(if b.is_null() {
+            return col().child(nav).child(hint(if b.is_null() {
                 "Opening project…"
             } else {
                 "Project no longer on this board."
             }));
         }
-        head = head
-            .child(div().flex_1())
-            .child(
-                button(cx, "New slice", |s, w, cx| {
-                    s.prompt(
-                        "New slice · describe the work".into(),
-                        json!({"op":"spawn", "model":"", "thinking":"", "files":[]}),
-                        Some(String::new()),
-                        w,
-                        cx,
-                    );
-                })
-                .text_color(rgb(GREEN)),
-            )
-            .child(button(cx, "Notes", |s, _, _| {
-                s.rpc("notes.read", json!({"repo":s.repo}))
-            }));
+
+        let mut links = row().gap_1().child(Self::project_control(
+            cx,
+            style::icon("file-text", 14.),
+            "Notes",
+            |s, _, _| s.rpc("notes.read", json!({"repo":s.repo})),
+        ));
         if let Some(cwd) = b["cwd"].as_str() {
             let cwd = cwd.to_owned();
-            head = head.child(button(cx, "New chat", move |_, _, cx| {
-                cx.emit(PluginAction::NewChat(cwd.clone()))
-            }));
+            links = links.child(Self::project_control(
+                cx,
+                style::icon("message-square", 14.),
+                "New chat",
+                move |_, _, cx| cx.emit(PluginAction::NewChat(cwd.clone())),
+            ));
         }
-        let overview = div()
+
+        let metadata = row()
+            .gap_y_0()
+            .child(projects::status(b))
+            .child(hint(format!("{} open", count(&b["open"]))))
+            .when(count(&b["attention"]) > 0, |d| {
+                d.child(hint(format!("{} waiting", count(&b["attention"]))).text_color(rgb(AMBER)))
+            });
+        let identity = div()
             .flex()
+            .flex_1()
+            .min_w(px(160.))
             .items_center()
-            .flex_none()
             .gap_3()
             .child(self.projects.logo(b))
             .child(
                 col()
                     .flex_1()
-                    .gap_1()
-                    .child(title(text(&b["name"]).to_owned()).text_size(px(20.)))
+                    .gap_0()
                     .child(
-                        row()
-                            .child(projects::status(b))
-                            .child(hint(format!("{} open", count(&b["open"]))))
-                            .when(count(&b["attention"]) > 0, |d| {
-                                d.child(
-                                    hint(format!("{} waiting", count(&b["attention"])))
-                                        .text_color(rgb(AMBER)),
-                                )
-                            })
-                            .child(hint(format!("{} merged", count(&b["merged"])))),
-                    ),
+                        title(text(&b["name"]).to_owned())
+                            .text_size(px(20.))
+                            .truncate(),
+                    )
+                    .child(metadata),
             );
-        let mut view = col().gap_3().child(head.flex_none()).child(overview);
-        for (i, worker) in list(&b["sides"])
-            .iter()
-            .chain(list(&b["spawns"]))
-            .enumerate()
-        {
-            view = view.child(card().child(self.worker(worker, cx).id(("worker", i))));
-        }
+        let new_slice = Self::project_control(
+            cx,
+            style::icon("plus", 16.).text_color(rgb(style::SIDE)),
+            "New slice",
+            |s, w, cx| s.open_slice(w, cx),
+        )
+        .flex_none()
+        .h(px(32.))
+        .px_3()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(rgb(GREEN))
+        .text_color(rgb(style::SIDE))
+        .hover(|s| s.bg(rgb(0x94d6b1)).text_color(rgb(style::SIDE)));
+        let mut view = col()
+            .gap_3()
+            .child(nav.child(links))
+            .child(row().flex_none().child(identity).child(new_slice));
         let mut shortcuts = row();
-        for (i, a) in list(&b["actions"]).iter().enumerate() {
-            let status = text(&a["run"]["status"]);
-            let label = text(&a["label"]);
-            let mut item = row().id(("quick", i));
-            if status == "running" {
-                item = item.child(hint(label.to_owned()));
-            } else {
-                let action_id = text(&a["id"]).to_owned();
-                item = item.child(button(cx, label.to_owned(), move |s, w, cx| {
-                    let Some(a) = list(&s.board["actions"]).iter().find(|a| a["id"] == action_id) else { return; };
-                    let title = format!("Run {}?\n{}\n{}", text(&a["label"]), text(&a["confirm"]), text(&a["command"]));
-                    let action = json!({"op":"action-run", "id":a["id"], "choices":a["choices"], "choice":null});
-                    s.prompt(title, action, None, w, cx);
-                }));
-            }
-            if !status.is_empty() {
-                item = item.child(badge(status));
-            }
-            shortcuts = shortcuts.child(item);
+        for action in list(&b["actions"]) {
+            shortcuts = shortcuts.child(self.quick_button(action, cx));
         }
+        let has_actions = !list(&b["actions"]).is_empty();
+        let mut tools = card().p_2();
+        if has_actions {
+            tools = tools
+                .child(
+                    hint("Quick actions")
+                        .px_1()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(shortcuts);
+        }
+
+        let mut utilities = row().gap_1();
         for (i, copy) in list(&b["copies"]).iter().enumerate() {
             let copy_id = text(&copy["id"]).to_owned();
-            shortcuts = shortcuts.child(div().id(("copy", i)).child(button(
-                cx,
-                format!("Copy {}", text(&copy["label"])),
-                move |s, _, cx| {
-                    let Some(copy) = list(&s.board["copies"]).iter().find(|a| a["id"] == copy_id)
-                    else {
-                        return;
-                    };
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        text(&copy["text"]).to_owned(),
-                    ));
-                    s.message = "Copied".into();
-                },
-            )));
+            utilities = utilities.child(div().id(("copy", i)).max_w_full().child(
+                Self::project_control(
+                    cx,
+                    style::icon("copy", 14.),
+                    format!("Copy {}", text(&copy["label"])),
+                    move |s, _, cx| {
+                        let Some(copy) =
+                            list(&s.board["copies"]).iter().find(|a| a["id"] == copy_id)
+                        else {
+                            return;
+                        };
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            text(&copy["text"]).to_owned(),
+                        ));
+                        s.message = "Copied".into();
+                    },
+                ),
+            ));
         }
         let unreleased = &b["unreleased"];
         if !unreleased.is_null() {
-            shortcuts = shortcuts.child(button(
+            utilities = utilities.child(Self::project_control(
                 cx,
+                style::icon("git-commit-horizontal", 14.),
                 format!("Unreleased · {}", count(&unreleased["count"])),
                 |s, _, _| {
                     s.inspect = Some(("unreleased", Value::Null, s.board["unreleased"].clone()));
@@ -685,37 +951,89 @@ impl Plugins {
         }
         let has_hub = !text(&b["hub"]["pane"]).is_empty();
         if has_hub {
-            shortcuts = shortcuts.child(button(cx, "Restart orchestrator", |s, w, cx| {
-                s.prompt(
-                    "Restart this orchestrator?".into(),
-                    json!({"op":"hub-restart"}),
-                    None,
-                    w,
-                    cx,
-                )
-            }));
+            utilities = utilities.child(Self::project_control(
+                cx,
+                style::icon("rotate-ccw", 14.),
+                "Restart orchestrator",
+                |s, w, cx| {
+                    s.prompt(
+                        "Restart this orchestrator?".into(),
+                        json!({"op":"hub-restart"}),
+                        None,
+                        w,
+                        cx,
+                    )
+                },
+            ));
         }
-        if !list(&b["actions"]).is_empty()
-            || !list(&b["copies"]).is_empty()
-            || !unreleased.is_null()
-            || has_hub
+        let has_utilities = !list(&b["copies"]).is_empty() || !unreleased.is_null() || has_hub;
+        if has_utilities {
+            tools = tools
+                .when(has_actions, |d| {
+                    d.child(div().h(px(1.)).bg(rgb(style::BORDER)))
+                })
+                .child(utilities);
+        }
+        if has_actions || has_utilities {
+            view = view.child(tools);
+        }
+        for (i, worker) in list(&b["sides"])
+            .iter()
+            .chain(list(&b["spawns"]))
+            .enumerate()
         {
-            view = view.child(shortcuts);
+            view = view.child(card().child(self.worker(worker, cx).id(("worker", i))));
         }
-        if list(&b["groups"]).is_empty() {
-            view = view.child(hint("No slices yet."));
+
+        let groups = list(&b["groups"]);
+        let mut active = groups.iter().filter(|g| g["id"] != "merged").peekable();
+        if b["status"] == "idle" && active.peek().is_none() {
+            view = view.child(
+                col()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .py_3()
+                    .child(
+                        row()
+                            .child(style::icon("layers", 16.))
+                            .child(title("No active slices").text_size(px(14.))),
+                    )
+                    .child(hint("Choose New slice to describe your next task.").text_center()),
+            );
         }
-        for group in list(&b["groups"]) {
+        let history = groups.iter().find(|g| g["id"] == "merged");
+        for group in active.chain(history) {
             if group["id"] == "merged" {
-                view = view.child(button(
-                    cx,
-                    format!(
-                        "{} merged · {}",
-                        count(&b["merged"]),
-                        if self.merged { "Hide" } else { "Show recent" }
-                    ),
-                    |s, _, _| s.merged = !s.merged,
-                ));
+                let recent = list(&group["slices"]).len() as u64;
+                let total = count(&b["merged"]).max(recent);
+                let arrow = if self.merged {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                };
+                view = view.child(
+                    Self::project_control(
+                        cx,
+                        style::icon(arrow, 15.),
+                        "Merged history",
+                        |s, _, _| s.merged = !s.merged,
+                    )
+                    .flex_none()
+                    .h(px(36.))
+                    .px_2()
+                    .gap_2()
+                    .bg(rgb(style::PANEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.))
+                    .text_color(rgb(style::FG))
+                    .child(div().flex_1())
+                    .child(hint(if recent < total {
+                        format!("Latest {recent} of {total}")
+                    } else {
+                        total.to_string()
+                    })),
+                );
                 if !self.merged {
                     continue;
                 }
@@ -864,6 +1182,9 @@ impl Plugins {
             }
         }
         let mut buttons = row().pt_3().border_t_1().border_color(rgb(style::BORDER));
+        for action in list(&sl["actions"]) {
+            buttons = buttons.child(self.quick_button(action, cx));
+        }
         if let Some(agent) = sl["agent"].as_str() {
             let agent = agent.to_owned();
             buttons = buttons.child(
@@ -1114,7 +1435,10 @@ impl Plugins {
         {
             item = item.child(media);
         }
-        item.child(buttons)
+        if let Some(label) = self.model_labels.get(text(&sl["agent"])) {
+            buttons = buttons.child(hint(label.clone()).ml_auto().flex_none());
+        }
+        item.children(self.timelines.slot(sl, cx)).child(buttons)
     }
 
     fn image_button(cx: &Context<Self>, label: &str, path: &str) -> Stateful<Div> {
@@ -1245,47 +1569,9 @@ impl Plugins {
         view
     }
 
-    fn form(&self, form: &Form, cx: &Context<Self>) -> Div {
+    fn form(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let mut view = card().gap_3().child(title(form.title.clone()));
         let a = &form.action;
-        if a["op"] == "spawn" {
-            for (label, key, choices) in [
-                ("Model", "model", "models"),
-                ("Thinking", "thinking", "thinking"),
-            ] {
-                let mut menu = row().id(key).child(hint(label));
-                for choice in list(&self.board[choices]) {
-                    let id = text(&choice["id"]).to_owned();
-                    let selected = a[key] == id;
-                    menu = menu.child(
-                        button(cx, text(&choice["label"]).to_owned(), move |s, _, _| {
-                            if let Some(form) = &mut s.form {
-                                form.action[key] = json!(id);
-                            }
-                        })
-                        .when(selected, |d| {
-                            d.bg(rgb(style::SELECTED)).text_color(rgb(style::FG))
-                        }),
-                    );
-                }
-                view = view.child(menu);
-            }
-        }
-        if a["op"] == "action-run" {
-            let mut choices = row();
-            for choice in list(&a["choices"]) {
-                let val = text(choice).to_owned();
-                choices = choices.child(
-                    button(cx, val.clone(), move |s, _, _| {
-                        if let Some(form) = &mut s.form {
-                            form.action["choice"] = json!(val);
-                        }
-                    })
-                    .when(a["choice"] == *choice, |d| d.text_color(rgb(BLUE))),
-                );
-            }
-            view = view.child(choices);
-        }
         if a["op"] == "pick-answer" {
             let multi = yes(&a["pick"]["multi"]);
             for (i, option) in list(&a["pick"]["options"]).iter().enumerate() {
@@ -1328,13 +1614,19 @@ impl Plugins {
             }
             view = view.child(hint("Optional note"));
         }
-        if let Some(editor) = &form.editor {
+        if let Some(files) = &form.files {
+            view = view.child(
+                div()
+                    .bg(rgb(style::BG))
+                    .rounded_md()
+                    .p_3()
+                    .child(files.update(cx, |f, c| f.field(self.pending.is_some(), c))),
+            );
+        } else if let Some(editor) = &form.editor {
             view = view.child(Input::new(editor));
         }
         let submit = match text(&a["op"]) {
             "notes.write" => "Save notes",
-            "spawn" => "Start slice",
-            "action-run" => "Run",
             "feedback" | "chat" | "pick-answer" => "Send",
             _ => "Confirm",
         };
@@ -1504,7 +1796,7 @@ impl Render for Plugins {
         } else if self.page == "machine" {
             ("machine", self.machine(cx))
         } else if self.repo.is_some() {
-            ("project", self.project(cx))
+            return root.child(self.timelines.project());
         } else if self.board.is_null() {
             (
                 "loading",
@@ -1516,11 +1808,7 @@ impl Render for Plugins {
         };
         root.child(
             div()
-                .id(if key == "project" {
-                    SharedString::from(format!("project:{}", text(&self.board["focus"])))
-                } else {
-                    key.into()
-                })
+                .id(key)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

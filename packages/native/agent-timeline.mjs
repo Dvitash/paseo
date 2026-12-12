@@ -20,7 +20,131 @@ function editDiff(detail) {
   return lines.join("\n");
 }
 
+function findText(value) {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value?.content)) {
+    const text = value.content
+      .map((part) => part?.text)
+      .filter((s) => typeof s === "string")
+      .join("\n");
+    if (text) return text;
+  }
+  return (
+    [value?.content, value?.text, value?.message, value?.output].find(
+      (s) => typeof s === "string" && s.trim(),
+    ) ?? ""
+  );
+}
+
+function findOutput(output, result, error) {
+  const hits = Array.isArray(result?.hits)
+    ? result.hits.filter((h) => typeof h?.rel === "string" && h.rel)
+    : [];
+  const unavailable = result?.coverage === "unavailable";
+  if (!hits.length) {
+    // Provider prose explains timeouts, disabled judges and incomplete coverage.
+    const plain = findText(output);
+    if (plain) return plain;
+    if (!unavailable && (error || !Array.isArray(result?.hits))) return error;
+  }
+  const count = hits.length ? `${hits.length} hit(s)` : "no hits";
+  const summary = [unavailable ? "find unavailable" : count];
+  if (Number.isFinite(result.threshold)) summary.push(`τ ${result.threshold.toFixed(2)}`);
+  if (hits.length) summary.push("strongest first");
+  const lines = [summary.join(" · ")];
+  findWarnings(lines, result);
+  for (const hit of hits) appendHit(lines, hit);
+  findFooter(lines, result, error);
+  return lines.join("\n");
+}
+
+function findWarnings(lines, result) {
+  const stats = result.stats;
+  if (result.timeout) lines.push("partial: timed out");
+  if (result.coverage === "partial") {
+    if (Number.isFinite(stats?.failed) && stats.failed > 0 && Number.isFinite(stats.requests)) {
+      lines.push(`partial: ${stats.failed} of ${stats.requests} judge requests failed`);
+    } else if (!result.timeout) lines.push("partial results");
+  }
+}
+
+function appendHit(lines, hit) {
+  const score = hit.contentScore;
+  let prefix = "";
+  if (Number.isFinite(score)) {
+    const bars = Math.round(Math.max(0, Math.min(1, score)) * 6);
+    prefix = `${"━".repeat(bars)}${"─".repeat(6 - bars)} ${score.toFixed(2)}  `;
+  }
+  const judged = Number.isFinite(hit.linesSeen) ? `  ${hit.linesSeen} lines judged` : "";
+  lines.push(`${prefix}${hit.rel}${judged}${hit.truncated ? ", partial" : ""}`);
+  if (!Array.isArray(hit.ranges)) return;
+  for (const range of hit.ranges.slice(0, 3)) {
+    if (!Number.isInteger(range?.start)) continue;
+    const span =
+      Number.isInteger(range.end) && range.start !== range.end
+        ? `${range.start}-${range.end}`
+        : range.start;
+    const p = Number.isFinite(range.p) ? `${range.p.toFixed(2)}  ` : "";
+    lines.push(`  └─ ${hit.rel}:${span}  ${p}${findText(range.snippet)}`);
+  }
+}
+
+function findFooter(lines, result, error) {
+  const stats = result.stats;
+  if (
+    result.coverage === "unavailable" &&
+    Array.isArray(result.lexicalFallback) &&
+    result.lexicalFallback.length
+  ) {
+    lines.push("unranked literal keyword matches (not semantically judged):");
+    for (const hit of result.lexicalFallback) {
+      if (typeof hit?.rel === "string" && Number.isInteger(hit.line))
+        lines.push(`  ${hit.rel}:${hit.line}  ${findText(hit.snippet)}`);
+    }
+  }
+  const footer = [
+    Number.isFinite(stats?.filesRead) && `${stats.filesRead} files read`,
+    Number.isFinite(stats?.windowsJudged) && `${stats.windowsJudged} passages verified`,
+    Number.isFinite(result.elapsedMs) && `${Math.round(result.elapsedMs)} ms`,
+  ].filter(Boolean);
+  if (footer.length) lines.push(footer.join(" · "));
+  if (Array.isArray(stats?.failures)) {
+    for (const failure of stats.failures) {
+      const text = findText(failure);
+      if (text) lines.push(text);
+    }
+  }
+  if (error && !lines.includes(error)) lines.push(error);
+}
+
+function findRow(item) {
+  const { input, output, query, content: body } = item.detail ?? {};
+  const result = output?.details;
+  const title =
+    findText(input?.query) ||
+    findText(result?.query) ||
+    findText(query) ||
+    findText(item.metadata?.intent);
+  const path = findText(input?.path) || findText(result?.scopePath);
+  const keywords = Array.isArray(input?.grep_keywords)
+    ? input.grep_keywords.filter((s) => typeof s === "string").join(" · ")
+    : "";
+  return {
+    kind: "tool",
+    tool: item.name,
+    toolType: item.detail?.type,
+    displayName: "Find",
+    callId: item.callId,
+    title: title || "Find",
+    intent: title,
+    status: item.status,
+    detail: [path, keywords].filter(Boolean).join("\n"),
+    text: findOutput(output ?? body, result, findText(item.error)),
+  };
+}
+
 function toolRow(item) {
+  if (item.name === "find") return findRow(item);
   const { summary, displayName, errorText } = buildToolCallDisplayModel(item);
   const d = item.detail;
   const row = {
@@ -182,6 +306,24 @@ export async function subagentActivity(core, parentId, id) {
   return lines.join("\n\n").slice(-6000);
 }
 
+function incompleteTail(page, previousMax) {
+  const { maxSeq } = page.window;
+  if (page.hasNewer || (maxSeq && page.endCursor?.seq !== maxSeq)) return true;
+  if (previousMax != null && maxSeq < previousMax) return true;
+  if (page.entries.length) return page.entries[0].seqStart !== page.startCursor?.seq;
+  return page.hasOlder || (maxSeq && !page.retirements?.length);
+}
+
+function hasGap(buffer, page) {
+  let through = page.window.maxSeq;
+  for (const { event, epoch, seq } of buffer) {
+    if (event.type !== "timeline") continue;
+    if (epoch !== page.epoch || seq == null || seq > through + 1) return true;
+    through = Math.max(through, seq);
+  }
+  return false;
+}
+
 // Use the daemon's projection for both history and live chunks. Its seqStart is
 // the stable display anchor even for interleaved, multi-update tool calls.
 export class AgentTimeline {
@@ -194,8 +336,9 @@ export class AgentTimeline {
   hasMore = false;
   revision = 0;
 
-  constructor(id, client, emit, error) {
+  constructor(id, client, emit, error, resume) {
     this.id = id;
+    this.resume = resume;
     this.emit = (event) => emit({ id, ...event });
     this.error = (cause, command = "open") => error(cause, { type: command, id });
     this.timeline = client.agents.ref(id).timeline;
@@ -205,6 +348,42 @@ export class AgentTimeline {
   subscribe() {
     this.subscription = this.timeline.subscribe((message) => this.receive(message));
     this.refresh();
+  }
+
+  async before(cursor) {
+    const page = await this.timeline.refetch({
+      direction: "before",
+      cursor,
+      projection: "projected",
+      limit: PAGE_SIZE,
+    });
+    if (page.reset || page.epoch !== cursor.epoch) return null;
+    if (
+      !page.startCursor ||
+      page.entries[0]?.seqStart !== page.startCursor.seq ||
+      page.startCursor.seq >= cursor.seq ||
+      page.endCursor?.seq !== cursor.seq - 1
+    ) {
+      throw new Error("Incomplete earlier conversation history");
+    }
+    return page;
+  }
+
+  async restoredWindow(page, revision) {
+    const resume = this.resume?.epoch === page.epoch ? this.resume : null;
+    if (incompleteTail(page, resume && (this.bounds?.maxSeq ?? resume.maxSeq))) {
+      throw new Error("Incomplete conversation history");
+    }
+    let first = page;
+    const pages = [page.entries];
+    const oldest = resume?.seq ?? Infinity;
+    while (first.hasOlder && first.startCursor.seq > oldest) {
+      const earlier = await this.before(first.startCursor);
+      if (this.revision !== revision || !earlier) return null;
+      pages.push(earlier.entries);
+      first = earlier;
+    }
+    return { first, entries: pages.length === 1 ? page.entries : pages.toReversed().flat() };
   }
 
   async refresh() {
@@ -221,11 +400,22 @@ export class AgentTimeline {
         limit: Math.max(PAGE_SIZE, this.projection.size),
       });
       if (this.revision !== revision) return;
-      this.projection = new TimelineProjection(page.entries);
+      // Limits count projected rows, not source events. Even an uncapped tail of
+      // the previous size drops the reader's anchor when the hidden chat grows.
+      const restored = await this.restoredWindow(page, revision);
+      if (this.revision !== revision) return;
+      if (!restored) return this.refresh();
+      const { first, entries } = restored;
+      // Check for a missed event before installing any new state. In particular,
+      // replay must not queue deltas against a snapshot the tab never received.
+      if (hasGap(this.buffer, page)) return this.refresh();
+      // Publish one contiguous snapshot. A rewind can legitimately remove the
+      // old anchor without changing the epoch, including retiring every row.
+      this.projection = new TimelineProjection(entries);
       this.epoch = page.epoch;
       this.bounds = page.window;
-      this.cursor = page.startCursor;
-      this.hasMore = page.hasOlder;
+      this.cursor = first.startCursor;
+      this.hasMore = first.hasOlder;
       this.setTurn(page.agent?.activeTurn);
       this.setPermissions(page.agent?.pendingPermissions ?? []);
       const buffer = this.buffer;
@@ -236,11 +426,18 @@ export class AgentTimeline {
       }
       this.history();
     } catch (cause) {
-      if (this.revision === revision) this.error(cause);
+      if (this.revision === revision) {
+        this.olderRequested = false;
+        this.error(cause, this.resume ? "refresh" : "open");
+      }
     } finally {
       if (this.revision === revision) {
         this.buffer = null;
         this.loading = false;
+        if (this.olderRequested) {
+          this.olderRequested = false;
+          this.older();
+        }
       }
     }
   }
@@ -250,18 +447,22 @@ export class AgentTimeline {
   }
 
   async older() {
+    // A retained history button is clickable while a tab is resubscribing.
+    if (this.buffer) {
+      this.olderRequested = true;
+      return;
+    }
+    if (!this.bounds && this.resume) {
+      this.olderRequested = true;
+      return this.refresh();
+    }
     if (this.loading || !this.hasMore || !this.cursor) return;
     const revision = this.revision;
     this.loading = true;
     try {
-      const page = await this.timeline.refetch({
-        direction: "before",
-        cursor: this.cursor,
-        projection: "projected",
-        limit: PAGE_SIZE,
-      });
+      const page = await this.before(this.cursor);
       if (revision !== this.revision) return;
-      if (page.reset || page.epoch !== this.epoch) return this.refresh();
+      if (!page) return this.refresh();
       // Read the current tail *after* the await so in-flight deltas survive pagination.
       this.projection = new TimelineProjection(page.entries.concat(this.entries()));
       this.cursor = page.startCursor;
@@ -303,6 +504,7 @@ export class AgentTimeline {
         }
         if (seq <= this.bounds.maxSeq) return;
         this.bounds.maxSeq = seq;
+        this.cursor ??= { epoch, seq };
         this.queue(this.projection.append({ ...event, seq, timestamp }));
         break;
       }
@@ -405,15 +607,23 @@ export class AgentTimeline {
   }
 
   publish(type, entries) {
+    // The native tab owns this small checkpoint for exactly as long as it
+    // retains the rendered rows. Hidden tabs keep no subscription or JS cache.
+    const checkpoint = type === "history" || this.pending.size > 0;
+    const resume = checkpoint
+      ? this.cursor && { ...this.cursor, maxSeq: this.bounds.maxSeq }
+      : undefined;
     this.emit({
       type,
       epoch: this.epoch,
+      resume,
       rows: Array.from(entries, (entry) => this.row(entry)),
       hasMore: this.hasMore,
       running: Boolean(this.active),
       turnId: this.active?.turnId,
       elapsed: this.startedAt == null ? undefined : formatDuration(Date.now() - this.startedAt),
     });
+    if (checkpoint) this.resume = resume;
   }
 
   history() {

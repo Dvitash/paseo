@@ -31,6 +31,7 @@ import {
 import { reloadRetry } from "../../scripts/spark/verify-board/client/reload.ts";
 import { installAdhoc } from "./adhoc.mjs";
 import { desktopSettings } from "./desktop.mjs";
+import { withBoardFiles } from "./history-files.mjs";
 
 const BOARD = "verify-board",
   STATS = "machine-stats",
@@ -96,6 +97,10 @@ function projectTitle(name) {
     .join(" ");
 }
 
+function activity(live, question) {
+  return plainText(question || live?.todo?.current || live?.intent || live?.said, 320);
+}
+
 function busyAgents(board) {
   const active = new Set();
   for (const worker of [board.hub, ...board.hub.sides, ...board.spawns, ...board.slices]) {
@@ -105,8 +110,8 @@ function busyAgents(board) {
   return active.size;
 }
 
-// Only send the list or the selected project's display data, never the tool traces.
-function boardEvent({ boards }, focus) {
+// Only the focused project's active cards need a timeline.
+function boardEvent({ boards, now }, focus) {
   if (focus == null) {
     const projects = boards.map((b) => ({
       repo: b.repo,
@@ -124,16 +129,35 @@ function boardEvent({ boards }, focus) {
   }
   const b = boards.find((board) => board.repo === focus);
   if (!b) return { type: "plugin.board", focus, missing: true };
-  const worker = (item, title) => ({
+  const traces = {};
+  function sliceTrace(slice) {
+    if (slice.status === "working" && !slice.merged)
+      return timeline(`slice:${slice.id}`, slice.trace);
+  }
+  function timeline(key, trace) {
+    if (!trace || (!trace.calls.length && !trace.user.length)) return;
+    traces[key] = {
+      calls: trace.calls.map(({ at, d, kind, ok, think, tool, text }) => ({
+        at,
+        d,
+        kind,
+        ok,
+        think,
+        label: `${tool || kind} ${oneLine(text, 200)}`.trimEnd(),
+      })),
+      user: trace.user.map(({ at }) => at),
+      ends: trace.ends,
+    };
+    return key;
+  }
+  const worker = (item, title, key) => ({
+    trace: key && timeline(key, item.live?.trace),
     id: item.id,
     title,
     pane: item.pane || item.live?.pane,
     agent: agent(item.pane || item.live?.pane),
     busy: !!item.live?.busy,
-    activity: plainText(
-      item.live?.ask?.text || item.live?.todo?.current || item.live?.intent || item.live?.said,
-      320,
-    ),
+    activity: activity(item.live, item.live?.ask?.text),
     elapsed: item.live?.busy && item.live.turn_s != null ? short(item.live.turn_s) : null,
     todo: item.live?.todo && { done: item.live.todo.done, total: item.live.todo.total },
   });
@@ -142,6 +166,7 @@ function boardEvent({ boards }, focus) {
     title: SECTION_TITLES[group.id],
     slices: group.slices.map((s) => ({
       id: s.id,
+      actions: s.actions,
       title: s.title || s.id,
       status: s.landing?.state || s.status,
       worktree: s.worktree,
@@ -153,8 +178,9 @@ function boardEvent({ boards }, focus) {
       merged: s.merged,
       ready: s.status === "ready",
       working: s.status === "working",
+      trace: sliceTrace(s),
       ask: s.ask?.body || s.ask?.text || s.live?.ask?.body || s.live?.ask?.text,
-      activity: plainText(s.live?.todo?.current || s.live?.intent || s.live?.said, 320),
+      activity: activity(s.live),
       updated: ago(s.updated_ago),
       todo: s.live?.todo,
       where: s.where,
@@ -175,12 +201,16 @@ function boardEvent({ boards }, focus) {
   return {
     type: "plugin.board",
     focus,
+    now,
+    traces,
     ...projectInfo(b),
     cwd: gameDir(b),
     groups,
     hub: worker({ ...b.hub, pane: hubPane(b) }, "Orchestrator"),
-    sides: b.hub.sides.map((side, i) => worker(side, `Side agent ${i + 1}`)),
-    spawns: b.spawns.map((sp) => worker(sp, sp.title || sp.id)),
+    sides: b.hub.sides.map((side, i) =>
+      worker(side, `Side agent ${i + 1}`, `side:${side.pane || side.live?.pane || i}`),
+    ),
+    spawns: b.spawns.map((sp) => worker(sp, sp.title || sp.id, `spawn:${sp.id}`)),
     actions: b.actions.filter((a) => !HIDDEN_ACTIONS[a.id]),
     copies: b.copies,
     unreleased: b.unreleased,
@@ -198,7 +228,7 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
     gpu: s.gpu,
     net: s.net,
   };
-  if (!detail || !s) return { type: "plugin.stats", sample, error };
+  if (!s) return { type: "plugin.stats", sample, error };
   const metrics = [
     ["CPU", pct(s.cpu), `${s.ncpu} cores`, s.cpu],
     [
@@ -228,12 +258,10 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
       ["Upload", mb(tx), iface, speed && tx / speed],
     );
   }
+  const event = { type: "plugin.stats", sample, error, host: s.host, metrics };
+  if (!detail) return event;
   return {
-    type: "plugin.stats",
-    sample,
-    error,
-    host: s.host,
-    metrics,
+    ...event,
     cores: s.cores,
     cpu: procs?.groupsByCpu,
     memory: procs?.groupsByMem,
@@ -241,7 +269,7 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
   };
 }
 
-export function install(_client, emit, core) {
+export function install(_client, emit, core, upload) {
   let visible = false,
     page = "board",
     focus = null;
@@ -590,6 +618,17 @@ export function install(_client, emit, core) {
           await startHub(op);
           output = { message: "" };
         } else {
+          // Only native composer commands supply local paths. Never derive
+          // uploads from plugin responses, action payload text or references.
+          if (
+            ["spawn", "chat", "feedback", "pick-answer"].includes(op) &&
+            input.action.files?.length
+          ) {
+            const files = await upload(input.action.files);
+            signal.throwIfAborted();
+            if (!allowed(id)) throw new Error("Project access was revoked.");
+            input.action = withBoardFiles(input.action, files);
+          }
           output = await core.invokePluginRpc(id, method, input);
           if (op) {
             output = {

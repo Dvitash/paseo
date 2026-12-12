@@ -239,9 +239,8 @@ describe("workspace navigation", () => {
     });
   });
 
-  // Desktop cold-starts at "/" (packages/desktop/src/main.ts) and restores the
-  // remembered workspace, so a workspace is mounted while the pathname carries
-  // no workspace at all. Anything that identifies the active workspace from the
+  // A cold start at "/" can restore the remembered workspace even when the
+  // pathname carries no workspace. Anything that identifies the active workspace from the
   // pathname alone silently gets nothing there — and reports that workspace's
   // panes as closed.
   it("resolves a workspace the pathname alone cannot identify", () => {

@@ -39,7 +39,7 @@
   <img src="https://paseo.sh/mobile-mockup.png" alt="Paseo mobile app" width="100%">
 </p>
 
-Paseo is an open source agentic development environment for desktop, mobile, web, and CLI. Open the desktop app and work: agents, editor, terminals, diffs, pull requests, and a browser in one window. Run many agents at once, each in its own worktree, on one machine or several. The mobile app is the full app, native on iOS and Android.
+Paseo is an open source agentic development environment for desktop, mobile, web, and CLI. The Rust/GPUI desktop connects to the same daemon as your other clients. Run many agents at once, each in its own worktree, on one machine or several. The mobile app is the full app, native on iOS and Android.
 
 - **Parallel agents:** Run many agents at once, each in its own worktree.
 - **Built-in orchestration:** Agents in Paseo can create worktrees, launch other agents, and talk to them, across providers.
@@ -50,7 +50,7 @@ Paseo is an open source agentic development environment for desktop, mobile, web
 - **Cross-device:** iOS, Android, desktop, web, and CLI. Start work at your desk, check in from your phone, script it from the terminal.
 - **Privacy-first:** No telemetry, tracking, or forced login. Remote access uses an optional end-to-end encrypted relay.
 
-[Run parallel tasks in Paseo](https://paseo.sh/docs/parallel-development): start agents in separate worktrees, review their diffs, run each app, and check it in the built-in browser.
+[Run parallel tasks in Paseo](https://paseo.sh/docs/parallel-development): start agents in separate worktrees, review their diffs, run each app, and check it in your browser.
 
 ## Sponsors
 
@@ -65,8 +65,7 @@ Paseo is an open source agentic development environment for desktop, mobile, web
 
 ## Plugins
 
-Plugins run on the daemon and show up in every client you connect, with the same UI on desktop, web,
-iOS, and Android. Write a plugin once and it is on your phone.
+Plugins run on the daemon and can provide shared UI for web, iOS, and Android. Write a plugin once and it is on your phone.
 
 - **UI:** screens, sidebar items, workspace panels, Command Center items, slash commands, composer pills, attachment sources, timeline items, themes.
 - **Agent lifecycle:** change configuration, environment, and MCP servers, answer permissions, follow up when a turn ends.
@@ -98,19 +97,17 @@ You need at least one agent CLI installed and configured with your credentials:
 
 Paseo also runs Cursor, Gemini CLI, and many other agents. See [Supported providers](https://paseo.sh/docs/supported-providers) for the full list and setup steps.
 
-### Desktop app (recommended)
+### Native desktop (Rust/GPUI)
 
-Download it from [paseo.sh/download](https://paseo.sh/download) or the [GitHub releases page](https://github.com/getpaseo/paseo/releases). Open the app and the daemon starts automatically. Nothing else to install.
-
-To connect from your phone, open **Settings → your host → Pair Device**.
+The desktop client connects to a running daemon. Start one using the [server instructions](#server), then build [packages/native](packages/native) from this checkout with `packages/native/build.sh`. Set `PASEO_URL` to the daemon's WebSocket URL when launching `paseo-native`. See [Development](docs/development.md#native-desktop) for a local example or [Spark sync](docs/spark-install.md#native-desktop) for Linux delivery.
 
 ### Server
 
-For a server, a VM, or any machine without the desktop app. Install the CLI and start the daemon:
+Install this fork and start the daemon:
 
 ```bash
-npm install -g @getpaseo/cli
-paseo
+scripts/spark/install.sh
+~/.local/opt/paseo-own/bin/paseo
 ```
 
 Paseo starts, then asks whether to enable the end-to-end encrypted relay for device pairing. If you decline, connect directly over TCP, Tailscale, or another VPN. The desktop, mobile, and web apps connect to this daemon like any other host.
@@ -199,20 +196,20 @@ Quick monorepo package map:
 - `packages/server`: Paseo daemon (agent process orchestration, WebSocket API, MCP server)
 - `packages/app`: Expo client (iOS, Android, web)
 - `packages/cli`: `paseo` CLI for daemon and agent workflows
-- `packages/desktop`: Electron desktop app
+- `packages/native`: Rust/GPUI desktop client
 - `packages/relay`: Relay transport and encryption used by the daemon and clients
 - `packages/website`: Marketing site and documentation (`paseo.sh`)
 
 Common commands:
 
 ```bash
-# run all local dev services
+# run the dev daemon
 npm run dev
 
 # run individual surfaces
 npm run dev:server
 npm run dev:app
-npm run dev:desktop
+packages/native/build.sh
 npm run dev:website
 
 # build the server stack

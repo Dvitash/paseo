@@ -190,71 +190,82 @@ impl Patch {
     }
 
     pub(super) fn render(&self, doc: &Document) -> Div {
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .children(self.rows.iter().map(|line| {
-                let (sign, tone) = match line.kind {
+        div().w_full().min_w_0().flex().flex_col().children(
+            self.rows.chunk_by(|a, b| a.kind == b.kind).map(|run| {
+                let (sign, tone) = match run[0].kind {
                     Kind::Added => ("+", GREEN),
                     Kind::Removed => ("−", RED),
                     Kind::Context => (" ", MUTED),
                     Kind::Cut => ("", RED),
                     _ => ("", MUTED),
                 };
-                let mut text = StyledText::new(line.text.clone());
-                if !sign.is_empty()
-                    && let Some(Block::Code { body, .. }) = doc.blocks.get(line.block)
-                {
-                    let end = line.start + line.text.len();
-                    let first = body.spans.partition_point(|(r, _)| r.end <= line.start);
-                    text = text.with_highlights(
-                        body.spans[first..]
-                            .iter()
-                            .take_while(|(r, _)| r.start < end)
-                            .map(|(r, style)| {
-                                (
-                                    r.start.saturating_sub(line.start)..r.end.min(end) - line.start,
-                                    *style,
-                                )
-                            }),
-                    );
-                }
+                // Paint the whole run once. Rounding adjacent translucent rows
+                // separately leaves gaps or overlaps at fractional scale.
                 div()
                     .flex()
+                    .flex_col()
                     .w_full()
                     .min_w_0()
-                    .min_h(px(18.))
-                    .when(matches!(line.kind, Kind::Added | Kind::Removed), |el| {
+                    .when(matches!(run[0].kind, Kind::Added | Kind::Removed), |el| {
                         el.bg(gpui::rgba((tone << 8) | 0x20))
                     })
-                    .when(self.digits > 0, |el| {
-                        el.child(div().flex_none().text_color(rgb(MUTED)).child(format!(
-                            "{:>width$} ",
-                            line.number.map(|n| n.to_string()).unwrap_or_default(),
-                            width = self.digits
-                        )))
-                    })
-                    .when(!sign.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .mr(px(7.))
-                                .text_color(rgb(tone))
-                                .child(sign),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(rgb(if sign.is_empty() { tone } else { INK }))
-                            .when(line.kind == Kind::Header, |el| {
-                                el.font_weight(FontWeight::SEMIBOLD)
-                            })
-                            .child(text),
+                    .children(
+                        run.iter()
+                            .map(|line| self.render_line(doc, line, sign, tone)),
                     )
-            }))
+            }),
+        )
+    }
+
+    fn render_line(&self, doc: &Document, line: &Line, sign: &'static str, tone: u32) -> Div {
+        let mut text = StyledText::new(line.text.clone());
+        if !sign.is_empty()
+            && let Some(Block::Code { body, .. }) = doc.blocks.get(line.block)
+        {
+            let end = line.start + line.text.len();
+            let first = body.spans.partition_point(|(r, _)| r.end <= line.start);
+            text = text.with_highlights(
+                body.spans[first..]
+                    .iter()
+                    .take_while(|(r, _)| r.start < end)
+                    .map(|(r, style)| {
+                        (
+                            r.start.saturating_sub(line.start)..r.end.min(end) - line.start,
+                            *style,
+                        )
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .min_h(px(18.))
+            .when(self.digits > 0, |el| {
+                el.child(div().flex_none().text_color(rgb(MUTED)).child(format!(
+                    "{:>width$} ",
+                    line.number.map(|n| n.to_string()).unwrap_or_default(),
+                    width = self.digits
+                )))
+            })
+            .when(!sign.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .mr(px(7.))
+                        .text_color(rgb(tone))
+                        .child(sign),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(rgb(if sign.is_empty() { tone } else { INK }))
+                    .when(line.kind == Kind::Header, |el| {
+                        el.font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(text),
+            )
     }
 }

@@ -39,8 +39,18 @@ impl Media<'_> {
 }
 
 #[derive(Default)]
-pub(super) struct WorkingDots {
+pub(crate) struct WorkingDots {
     tick: Option<Task<()>>,
+    timer: Option<(Instant, f64)>,
+}
+
+impl WorkingDots {
+    pub(crate) fn timed(elapsed: f64) -> Self {
+        Self {
+            timer: Some((Instant::now(), elapsed)),
+            ..Self::default()
+        }
+    }
 }
 
 impl Render for WorkingDots {
@@ -57,7 +67,7 @@ impl Render for WorkingDots {
                 .await;
             let _ = this.update(cx, |_, cx| cx.notify());
         }));
-        div().relative().size(px(14.)).flex_none().children(
+        let dots = div().relative().size(px(14.)).flex_none().children(
             [0, 1, 3, 5, 4, 2]
                 .into_iter()
                 .enumerate()
@@ -72,7 +82,17 @@ impl Render for WorkingDots {
                         .bg(rgb(INK))
                         .opacity([1., 0.78, 0.56, 0.34, 0., 0.][age])
                 }),
-        )
+        );
+        if let Some((since, elapsed)) = self.timer {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(dots)
+                .child(duration((elapsed + since.elapsed().as_secs_f64()) * 1000.))
+        } else {
+            dots
+        }
     }
 }
 

@@ -11,10 +11,6 @@ const fdroidModuleOverrides = {
   "expo-camera": path.resolve(appSrcRoot, "fdroid/expo-camera.tsx"),
   "expo-notifications": path.resolve(appSrcRoot, "fdroid/expo-notifications.ts"),
 };
-const customWebPlatform = (process.env.PASEO_WEB_PLATFORM ?? "")
-  .trim()
-  .replace(/^\./, "")
-  .toLowerCase();
 
 const config = getDefaultConfig(projectRoot);
 if (!config.resolver.assetExts.includes("woff2")) {
@@ -67,40 +63,6 @@ config.resolver.blockList = new RegExp(
   `(^${escapedAppSrcRoot}${pathSeparatorPattern}.*\\.(test|spec)\\.(ts|tsx)$|${pathSeparatorPattern}__tests__${pathSeparatorPattern}.*)$`,
 );
 
-function isLocalModuleImport(moduleName) {
-  return (
-    moduleName.startsWith("./") ||
-    moduleName.startsWith("../") ||
-    moduleName.startsWith("@/") ||
-    path.isAbsolute(moduleName)
-  );
-}
-
-function resolveWithCustomWebOverlay(context, moduleName, platform) {
-  const shouldResolveCustomWebVariant =
-    platform === "web" &&
-    customWebPlatform.length > 0 &&
-    customWebPlatform !== "web" &&
-    isLocalModuleImport(moduleName);
-
-  if (shouldResolveCustomWebVariant) {
-    const overlayContext = {
-      ...context,
-      // Resolve only "<custom-platform>.<ext>" variants in overlay mode.
-      sourceExts: context.sourceExts.map((ext) => `${customWebPlatform}.${ext}`),
-      preferNativePlatform: false,
-    };
-
-    try {
-      return defaultResolveRequest(overlayContext, moduleName, null);
-    } catch {
-      // Ignore overlay misses and continue with normal web resolution.
-    }
-  }
-
-  return defaultResolveRequest(context, moduleName, platform);
-}
-
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (
     isWatchdogBuild &&
@@ -111,10 +73,10 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     return defaultResolveRequest(context, moduleName.replace(/-prod$/, "-profiling"), platform);
   }
   if (isFdroidBuild && platform === "android" && fdroidModuleOverrides[moduleName]) {
-    return resolveWithCustomWebOverlay(context, fdroidModuleOverrides[moduleName], platform);
+    return defaultResolveRequest(context, fdroidModuleOverrides[moduleName], platform);
   }
 
-  return resolveWithCustomWebOverlay(context, moduleName, platform);
+  return defaultResolveRequest(context, moduleName, platform);
 };
 
 if (process.env.PASEO_SERVE_SIM_PREVIEW === "1") {

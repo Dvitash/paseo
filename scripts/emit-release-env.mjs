@@ -41,7 +41,6 @@ const entries = [
   ["IS_BETA", info.isBeta ? "true" : "false"],
   ["RELEASE_TYPE", info.releaseType],
   ["RELEASE_CHANNEL", info.releaseChannel],
-  ["DESKTOP_VERSION", info.version],
   ["IS_SMOKE_TAG", info.isSmokeTag ? "true" : "false"],
 ];
 

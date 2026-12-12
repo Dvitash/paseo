@@ -1,6 +1,6 @@
 ---
 title: Workspaces
-description: Understand how Paseo groups working directories, agents, terminals, and browsers into workspaces.
+description: Understand how Paseo groups working directories, agents, and terminals into workspaces.
 nav: Workspaces
 order: 10
 category: Workspaces
@@ -31,9 +31,9 @@ Use the [CLI project commands](/docs/cli#projects) to register, list, rename, or
 
 ## Workspaces contain sessions
 
-Agents run inside a workspace as sessions. A workspace can have one agent session, several agent sessions, terminals, browsers, and diffs open at the same time.
+Agents run inside a workspace as sessions. A workspace can have one agent session, several agent sessions, terminals, and diffs open at the same time.
 
-That matters because real development rarely fits into one long chat. You might ask one agent to implement a feature, open a terminal to run a service, start another agent to review the diff, and keep the browser open next to both. Those belong together because they are all part of the same task.
+That matters because real development rarely fits into one long chat. You might ask one agent to implement a feature, open a terminal to run a service, and start another agent to review the diff. Those belong together because they are all part of the same task.
 
 In Paseo, the workspace is the stable container. The sessions are what you run inside it.
 
@@ -60,7 +60,7 @@ paseo workspace create --isolation worktree --path ~/dev/my-app --base origin/ma
 
 You can also create a workspace without starting an agent right away. The workspace is still there with its working directory ready; you can open terminals, run services, or browse files, then start an agent later.
 
-Either way, once the workspace exists you can add more sessions to it. Open a terminal alongside an agent, start a second agent to review changes, or open a browser tab to check a local service. Every session lives as a tab inside the same workspace.
+Either way, once the workspace exists you can add more sessions to it. Open a terminal alongside an agent or start a second agent to review changes. Every session lives as a tab inside the same workspace.
 
 Creating an agent and creating a workspace are separate actions. Pass a workspace ID when you want an agent in a specific existing workspace. A bare `paseo run` from a human shell creates a new local workspace; when one agent runs it, Paseo recognizes the caller and creates a subagent in the caller's workspace.
 

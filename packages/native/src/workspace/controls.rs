@@ -1,7 +1,7 @@
 use super::*;
 use std::time::Duration;
 
-fn menu_row(action: &'static str, glyph: &'static str, title: &'static str) -> Stateful<Div> {
+fn menu_row(action: &'static str, glyph: &'static str, title: impl IntoElement) -> Stateful<Div> {
     h_flex()
         .id(action)
         .w_full()
@@ -359,37 +359,71 @@ impl Workspace {
                     })),
             );
         }
-        let custom = prefs["audio"].as_str();
-        body = body
-            .child(div().h(px(1.)).bg(rgb(BORDER)).my_1())
-            .child(
-                div()
-                    .px_2()
-                    .text_color(rgb(SOFT))
-                    .truncate()
-                    .child(custom.unwrap_or("System ding").to_owned()),
-            )
-            .child(
-                menu_row("preview-sound", "play", "Preview sound").on_click(cx.listener(
-                    |s, _, _, _| {
+        body = body.child(div().h(px(1.)).bg(rgb(BORDER)).my_1()).child(
+            h_flex()
+                .px_2()
+                .justify_between()
+                .text_size(px(12.))
+                .text_color(rgb(SOFT))
+                .child("Completion sound")
+                .child("Preview"),
+        );
+        for (ix, (id, label)) in [
+            ("system", "System ding"),
+            ("marimba", "Marimba"),
+            ("harp", "Harp"),
+            ("glass", "Glass bell"),
+            ("piano", "Felt piano"),
+            ("custom", "Choose sound file…"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = prefs["ding"] == id;
+            let custom = id == "custom";
+            let glyph = if custom { "folder-open" } else { "audio-lines" };
+            let title = div().flex_1().min_w_0().truncate();
+            let title = if custom && selected {
+                title.child(prefs["audio"].as_str().unwrap_or(label).to_owned())
+            } else {
+                title.child(label)
+            };
+            let choice = menu_row(id, glyph, title)
+                .flex_1()
+                .min_w_0()
+                .when(selected, |d| {
+                    d.bg(rgb(SELECTED))
+                        .text_color(rgb(ACCENT))
+                        .child(icon("check", 14.).text_color(rgb(ACCENT)))
+                })
+                .on_click(cx.listener(move |s, _, _, c| {
+                    if custom {
+                        s.choose_sound(c);
+                    } else if !selected {
                         s.sender
-                            .send(json!({"type":"plugin.preferences","preview":true}));
-                    },
-                )),
-            )
-            .child(
-                menu_row("select-sound", "folder-open", "Choose sound file…")
-                    .on_click(cx.listener(|s, _, _, c| s.choose_sound(c))),
-            );
-        if custom.is_some() {
-            body = body.child(
-                menu_row("reset-sound", "rotate-ccw", "Use system ding").on_click(cx.listener(
-                    |s, _, _, _| {
-                        s.sender
-                            .send(json!({"type":"plugin.preferences","patch":{"audio":null}}));
-                    },
-                )),
-            );
+                            .send(json!({"type":"plugin.preferences","ding":id}));
+                    }
+                }));
+            let mut row = h_flex().gap_1().child(choice);
+            if !custom || selected {
+                row = row.child(
+                    h_flex()
+                        .id(("preview-sound", ix))
+                        .w(px(54.))
+                        .h(px(28.))
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(SELECTED)))
+                        .child(icon("play", 14.).text_color(rgb(FG)))
+                        .on_click(cx.listener(move |s, _, _, _| {
+                            s.sender.send(
+                                json!({"type":"plugin.preferences","preview":true,"ding":id}),
+                            );
+                        })),
+                );
+            }
+            body = body.child(row);
         }
         body.child(
             div()

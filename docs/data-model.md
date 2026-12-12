@@ -623,7 +623,7 @@ Right-sidebar client state splits on whether it is determined by the directory o
 
 ### Replica row store
 
-The durable client replica uses IndexedDB on browser/Electron and expo-sqlite on native. Rows use the
+The durable client replica uses IndexedDB in browsers and expo-sqlite on native. Rows use the
 compound key `(serverId, kind, id)`; kinds are `agent`, `workspace`, `project`, `timeline`, and
 `checkpoint`. Directory entities have individual rows, timelines use the agent id, and the checkpoint
 uses the singleton id.
@@ -642,7 +642,7 @@ then retry only when a requested row changes during the read. Unrelated agent st
 invalidate the read. Directory baseline replacements and host removal or renaming still invalidate
 the affected reads.
 
-On web and Electron, tabs share IndexedDB but hold independent directory snapshots in memory. A
+On web, tabs share IndexedDB but hold independent directory snapshots in memory. A
 tab can commit directory deltas only while the persisted checkpoint revision matches the one it
 read or wrote. If a different tab evicts or rewrites that baseline, the next full directory refresh
 can replace it. Timeline writes do not depend on the directory checkpoint.

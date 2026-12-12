@@ -149,6 +149,13 @@ impl Preview {
         Self::load(path.to_owned(), None, true, cx)
     }
 
+    pub(crate) fn thumbnail(&self) -> Option<Arc<RenderImage>> {
+        match &self.content {
+            Content::Image(image) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
     fn load(path: PathBuf, name: Option<&str>, local: bool, cx: &mut App) -> Entity<Self> {
         let name = name
             .filter(|name| !name.is_empty())

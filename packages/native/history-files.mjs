@@ -1,7 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { extname, join, posix, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
@@ -54,28 +54,70 @@ function validUpload(file) {
   );
 }
 
+// Image numbers follow the provider's image stream; documents have their own
+// numbered paths. Rust offsets, like JS string indices, count UTF-16 units.
+function inlineFiles(text, refs, files, spawn = false) {
+  if (!refs?.length) return { text };
+  let images = 0;
+  let documents = 0;
+  const labels = files.map((file) => {
+    // verify's paseo_prompt sends only IMAGE_EXTS as native images.
+    const image = spawn
+      ? /^\.(?:png|jpe?g|gif|webp)$/i.test(extname(file.path))
+      : file.role === "image";
+    return image ? `Image ${++images}` : `File ${++documents}`;
+  });
+  let body = "";
+  let start = 0;
+  for (const [offset, index] of refs) {
+    const label = labels[index].toLowerCase();
+    const name = label.startsWith("file") ? `: ${files[index].fileName}` : "";
+    body += `${text.slice(start, offset)}<${label}${name}>`;
+    start = offset;
+  }
+  return { text: body + text.slice(start), labels };
+}
+
 // submittedPromptText keeps ordinary text and item.images, but not document
-// blocks. Use the same representation OMP receives from renderPromptAttachmentAsText.
-export function withHistoryFiles(text, attachments) {
+// blocks. Keep the document paths in a trailer we can recover on reload.
+export function withHistoryFiles(text, attachments, refs) {
   if (!attachments?.length) return { text, attachments };
-  const parts = [text?.trim()];
+  const message = inlineFiles(text, refs, attachments);
+  const parts = [message.text?.trim()];
   const rest = [];
-  for (const file of attachments) {
+  for (const [index, file] of attachments.entries()) {
     if (file.type !== "uploaded_file" || file.role === "image" || !validUpload(file)) {
       rest.push(file);
       continue;
     }
+    const label = message.labels?.[index].toLowerCase() ?? "file";
     parts.push(
-      `Uploaded file: ${file.fileName}\nPath: ${file.path}\nMIME: ${file.mimeType}\nSize: ${file.size} bytes`,
+      `Uploaded ${label}: ${file.fileName}\nPath: ${file.path}\nMIME: ${file.mimeType}\nSize: ${file.size} bytes`,
     );
   }
-  if (parts.length === 1) return { text, attachments };
+  if (parts.length === 1) return { text: message.text, attachments };
   return { text: parts.filter(Boolean).join("\n\n"), attachments: rest.length ? rest : undefined };
+}
+
+// Only spawn accepts a files array. The other board actions are text-only.
+export function withBoardFiles({ files: _files, refs, ...action }, uploaded) {
+  const spawn = action.op === "spawn";
+  const field = spawn || action.op === "chat" ? "text" : "note";
+  const { text, labels } = inlineFiles(action[field], refs, uploaded, spawn);
+  const lines = [text];
+  for (const [index, file] of uploaded.entries()) {
+    const label = labels?.[index] ?? (file.role === "image" ? "Image" : "File");
+    if (spawn && (!labels || label.startsWith("Image"))) continue;
+    lines.push(`(${label}: ${file.path})`);
+  }
+  action[field] = lines.join("\n");
+  if (spawn) action.files = uploaded.map((file) => file.path);
+  return action;
 }
 
 // Also recognize verify-board's pastedFileLines, which don't include byte counts.
 function popUpload(lines) {
-  const single = /^\((?:Image|File): (.+)\)$/.exec(lines.at(-1));
+  const single = /^\((?:Image|File)(?: \d+)?: (.+)\)$/.exec(lines.at(-1));
   if (single) {
     const ref = uploadPath(single[1]);
     if (!ref) return;
@@ -85,7 +127,7 @@ function popUpload(lines) {
   const size = /^Size: (\d+) bytes$/.exec(lines.at(-1));
   if (!size || !lines.at(-3)?.startsWith("Path: ") || !lines.at(-2)?.startsWith("MIME: ")) return;
   const ref = uploadPath(lines.at(-3).slice(6));
-  if (!ref || lines.at(-4) !== `Uploaded file: ${ref.fileName}`) return;
+  if (!ref || /^Uploaded file(?: \d+)?: (.+)$/.exec(lines.at(-4))?.[1] !== ref.fileName) return;
   const file = { ...ref, mimeType: lines.at(-2).slice(6), size: Number(size[1]) };
   if (!validUpload(file)) return;
   lines.length -= 4;

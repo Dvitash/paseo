@@ -20,7 +20,8 @@ use std::{
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
 mod media;
-use media::{Media, WorkingDots};
+use media::Media;
+pub(crate) use media::WorkingDots;
 mod patch;
 mod shell;
 mod tools;
@@ -1218,6 +1219,18 @@ impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.timeline.list;
         let following = self.timeline.at_end();
+        let viewport = state.viewport_bounds().size;
+        // A pixel offset inside a long message can be past its end after
+        // rewrapping on a wider monitor. Keep the reader in the same message.
+        let reader = if following {
+            None
+        } else {
+            let top = state.logical_scroll_top();
+            state
+                .bounds_for_item(top.item_ix)
+                .filter(|item| item.size.height > top.offset_in_item && top.offset_in_item > px(0.))
+                .map(|item| (top.item_ix, top.offset_in_item / item.size.height))
+        };
         // A full-width chat can change type size without changing list width.
         if self.measured_zoom != zoom() {
             let mut anchor = state.logical_scroll_top();
@@ -1260,8 +1273,26 @@ impl Render for Chat {
                 },
             )
             .on_children_prepainted(cx.processor(move |this, _, window, cx| {
-                this.timeline.finish_layout(following);
-                if !following && this.timeline.following {
+                let timeline = &mut this.timeline;
+                let state = &timeline.list;
+                let resized = viewport.width != state.viewport_bounds().size.width;
+                let mut adjusted = false;
+                if resized
+                    && let Some((item_ix, fraction)) = reader
+                    && state.logical_scroll_top().item_ix == item_ix
+                    && let Some(bounds) = state.bounds_for_item(item_ix)
+                {
+                    let offset_in_item = bounds.size.height * fraction;
+                    if offset_in_item != state.logical_scroll_top().offset_in_item {
+                        state.scroll_to(ListOffset {
+                            item_ix,
+                            offset_in_item,
+                        });
+                        adjusted = true;
+                    }
+                }
+                timeline.finish_layout(following);
+                if adjusted || (!following && timeline.following) {
                     // The viewport grew or content shrank under a reader.
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
@@ -1299,7 +1330,7 @@ impl Render for Chat {
     }
 }
 
-fn duration(ms: f64) -> String {
+pub(crate) fn duration(ms: f64) -> String {
     if ms < 1000. {
         format!("{ms:.0}ms")
     } else if ms < 60_000. {

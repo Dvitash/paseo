@@ -251,7 +251,7 @@ Paseo 通过源 URL `paseo-plugin://<host>/<plugin>/index.client.js` 识别插�
 
 ### 播放音频 {#play-audio}
 
-调用 `client.playAudio({ base64, mimeType }): Promise<void>` 在当前客户端（浏览器、Electron、iOS 或 Android）上播放音频文件。传入插件 RPC 返回的 base64 文件即可；不需要浏览器全局对象或平台检查。
+调用 `client.playAudio({ base64, mimeType }): Promise<void>` 在当前客户端（浏览器、iOS 或 Android）上播放音频文件。传入插件 RPC 返回的 base64 文件即可；不需要浏览器全局对象或平台检查。
 
 ```ts
 const audio = await client.rpc(renderSpeech, { text: "Your agent needs you" });
@@ -287,11 +287,10 @@ export async function openDocumentation() {
 
 请直接在用户交互中调用该函数，以便浏览器允许打开新标签页。
 
-| 平台          | 外部链接                                                      | `navigation.openBrowser`             |
-| ------------- | ------------------------------------------------------------- | ------------------------------------ |
-| Electron      | HTTP(S) 打开系统浏览器；自定义应用协议经过确认弹窗            | 可用；创建一个本地工作区浏览器标签页 |
-| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页；浏览器处理自定义应用协议 | `undefined`                          |
-| iOS / Android | HTTP(S) 交给系统处理；自定义应用协议经过应用内确认弹窗        | `undefined`                          |
+| 平台          | 外部链接                                                      |
+| ------------- | ------------------------------------------------------------- |
+| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页；浏览器处理自定义应用协议 |
+| iOS / Android | HTTP(S) 交给系统处理；自定义应用协议经过应用内确认弹窗        |
 
 可导航的 `paseo://` 链接（例如 `paseo://h/<serverId>/agent/<agentId>`）在所有平台上都在 Paseo 应用内直接导航，而不会跳转到操作系统。
 
@@ -305,57 +304,15 @@ export async function openDocumentation() {
 | `testID: string`                | 否       | 测试标识符；默认不设置                                        |
 | `onError(error: unknown): void` | 否       | 接收打开时的错误；默认记录到日志                              |
 
-#### 打开工作区浏览器 {#open-a-workspace-browser}
-
-在界面或面板中使用 `navigation.openBrowser`。渲染该操作之前先检查它是否可用。下面这个工作区面板在其他平台上改用外部链接：
-
-```tsx
-import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { ExternalLink } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text } from "react-native";
-
-export function DocumentationPanel({ navigation, workspaceId, theme }: PluginWorkspacePanelProps) {
-  const openBrowser = navigation?.openBrowser;
-  const url = "https://paseo.sh/docs";
-
-  if (!openBrowser) {
-    return <ExternalLink href={url}>Open documentation</ExternalLink>;
-  }
-
-  return (
-    <Pressable accessibilityRole="button" onPress={() => openBrowser({ url, workspaceId })}>
-      <Text style={{ color: theme.colors.foreground }}>Open in workspace browser</Text>
-    </Pressable>
-  );
-}
-```
-
-`navigation.openBrowser({ url, workspaceId, serverId? }): void` 会创建并聚焦一个新标签页。它从不会自动退回到外部打开。
-
-| 选项                  | 是否必填 | 行为 / 默认值                            |
-| --------------------- | -------- | ---------------------------------------- |
-| `url: string`         | 是       | 绝对的 HTTP(S) 目标地址                  |
-| `workspaceId: string` | 是       | 已存在于目标主机应用工作区列表中的工作区 |
-| `serverId: string`    | 否       | 默认为界面或面板所选的主机               |
-
-要以另一台主机为目标，请传入它的 ID 以及该主机的工作区 ID：
-
-```ts
-openBrowser({ url, workspaceId: remoteWorkspaceId, serverId: remoteServerId });
-```
-
-`serverId` 选择工作区的所有者。页面运行在你本地的桌面上，即使是远程工作区也是如此；`localhost` URL 指的是该桌面。
+Rust/GPUI 客户端和 Expo 客户端不提供工作区浏览器标签页。请用 `ExternalLink` 或 `openExternalUrl` 打开 HTTP(S) 链接。
 
 #### 错误与拒绝 {#errors-and-refusal}
 
-| 条件                                                | 结果                                                                   |
-| --------------------------------------------------- | ---------------------------------------------------------------------- |
-| 外部 URL 格式错误、使用被阻止的协议，或用户取消授权 | 被忽略；`openExternalUrl` resolve，但不会打开任何内容                  |
-| 操作系统打开失败                                    | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误     |
-| 浏览器拦截了新的外部标签页                          | 无法与成功的 `noopener` 打开区分                                       |
-| 应用内浏览器的 URL 格式错误或使用非 HTTP(S) 协议    | 在创建标签页之前抛出 `Only absolute HTTP(S) URLs are supported.`       |
-| 应用内浏览器的工作区 ID 为空                        | 在创建标签页之前抛出 `workspaceId is required.`                        |
-| 目标主机/工作区未知，或其工作区列表尚未加载         | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
+| 条件                                                | 结果                                                               |
+| --------------------------------------------------- | ------------------------------------------------------------------ |
+| 外部 URL 格式错误、使用被阻止的协议，或用户取消授权 | 被忽略；`openExternalUrl` resolve，但不会打开任何内容              |
+| 操作系统打开失败                                    | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误 |
+| 浏览器拦截了新的外部标签页                          | 无法与成功的 `noopener` 打开区分                                   |
 
 跨客户端的、带类型的主机范围持久化请使用[设置 API](#settings-screens)。打开你自己注册的贡献请使用 `openSettings` 和 `openScreen`，打开面板请使用[工作区布局](#workspace-layout)句柄。
 
@@ -916,14 +873,14 @@ export default function contribute(client: PluginClientContext) {
 
 `PluginScreenProps` 包含：
 
-| 字段         | 含义                                                                                                                                                                                                                                                                                   |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | 当前 Paseo 主题的带类型 `PluginTheme` 颜色令牌。                                                                                                                                                                                                                                       |
-| `host`       | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                                                                   |
-| `layout`     | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                                                        |
-| `params`     | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                                                            |
-| `openScreen` | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。                                       |
-| `navigation` | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。`openBrowser({ url, workspaceId, serverId? })` 仅在 Electron 上可用；见[链接和浏览器](#external-links-and-workspace-browsers)。 |
+| 字段         | 含义                                                                                                                                                                                                                                             |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `theme`      | 当前 Paseo 主题的带类型 `PluginTheme` 颜色令牌。                                                                                                                                                                                                 |
+| `host`       | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                             |
+| `layout`     | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                  |
+| `params`     | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                      |
+| `openScreen` | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。 |
+| `navigation` | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。                                                                                          |
 
 路由、标题栏、关闭操作、主机选择器、错误边界和 query client 由 Paseo 负责。界面主体由插件负责。
 
@@ -1569,7 +1526,7 @@ export default function contribute(client: PluginClientContext) {
 
 渲染器接收 `agentId`、`item`、`timestamp`、`theme`、`host` 和 `layout`。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
 
-当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
+当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 应用中可用。
 
 ### 从 daemon 追加时间线行 {#append-a-timeline-row-from-the-daemon}
 

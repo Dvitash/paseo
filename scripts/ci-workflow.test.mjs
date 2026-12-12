@@ -21,10 +21,8 @@ const repoRoot = new URL("../", import.meta.url);
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
 const dockerWorkflowPath = new URL(".github/workflows/docker.yml", repoRoot);
 const nixWorkflowPath = new URL(".github/workflows/nix.yml", repoRoot);
-const desktopPackagesWorkflowPath = new URL(".github/workflows/desktop-packages.yml", repoRoot);
 const filtersPath = new URL(".github/ci-paths.yml", repoRoot);
 const serverTsconfigPath = new URL("packages/server/tsconfig.server.json", repoRoot);
-const desktopPackagePath = new URL("packages/desktop/package.json", repoRoot);
 
 const gatedCiJobs = new Map([
   ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk", "nix_hash"] }],
@@ -41,8 +39,6 @@ const gatedCiJobs = new Map([
     "server-tests-macos",
     { name: "server-tests (macos-latest, file observation)", contract: "server" },
   ],
-  ["desktop-tests-ubuntu", { name: "desktop-tests (ubuntu-latest)", contract: "desktop" }],
-  ["desktop-tests-windows", { name: "desktop-tests (windows-latest)", contract: "desktop" }],
   ["app-tests", { name: "app-tests", contract: "app" }],
   ["playwright-1", { name: "playwright (shard 1/8)", contract: "browser" }],
   ["playwright-2", { name: "playwright (shard 2/8)", contract: "browser" }],
@@ -139,7 +135,7 @@ test("gated checks are statically named jobs with real job-level gating", () => 
 });
 
 test("pull-request checks run for every base branch, including stacked PRs", () => {
-  for (const workflowPath of [ciWorkflowPath, nixWorkflowPath, desktopPackagesWorkflowPath]) {
+  for (const workflowPath of [ciWorkflowPath, nixWorkflowPath]) {
     const trigger = readFileSync(workflowPath, "utf8").split("jobs:", 1)[0];
     const pullRequest = trigger.match(/^  pull_request:\n((?:    .*\n)*)/m);
     assert.ok(pullRequest, `${workflowPath.pathname} runs on pull requests`);
@@ -153,7 +149,7 @@ test("superseded CI and packaging runs cancel everywhere except main", () => {
     /^concurrency:\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}$/m,
     "CI groups runs by ref",
   );
-  for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, desktopPackagesWorkflowPath]) {
+  for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath]) {
     const cancels = (ref) => cancelsInProgress(workflowPath, { ref });
     // A run cancelled mid-flight leaves CANCELLED checks, which paint the main commit red.
     assert.equal(cancels("refs/heads/main"), false, workflowPath.pathname);
@@ -213,7 +209,6 @@ test("focused contracts stay inside existing required checks", () => {
   const jobs = jobBlocks(readFileSync(ciWorkflowPath, "utf8"));
   const changes = jobs.get("changes")?.join("\n") ?? "";
   const server = jobs.get("server-tests-ubuntu")?.join("\n") ?? "";
-  const desktop = jobs.get("desktop-tests-ubuntu")?.join("\n") ?? "";
 
   assert.match(changes, /scripts\/daemon-launch-contract\.test\.mjs/);
   assert.doesNotMatch(changes, /Install dependencies|npm run build/);
@@ -221,12 +216,6 @@ test("focused contracts stay inside existing required checks", () => {
   assert.match(server, /test:hub-cli-contract/);
   assert.match(server, /npm run test --workspace=@getpaseo\/server/);
   assert.ok(!jobs.has("hub-cli-contract"));
-
-  assert.match(desktop, /test:e2e:renderer/);
-  assert.match(desktop, /test:e2e:browser-tabs/);
-  assert.match(desktop, /npm run test --workspace=@getpaseo\/desktop/);
-  assert.ok(!jobs.has("desktop-browser-bridge"));
-  assert.ok(!jobs.has("playwright-desktop"));
 });
 
 test("ordinary CI keeps app tests without prebuilding Android modules", () => {
@@ -268,15 +257,6 @@ test("PR routing declares stable behavior ownership", () => {
     quality: ["**/*.{cjs,js,json,jsx,mjs,ts,tsx}", "packages/expo-two-way-audio/**"],
     hub: ["packages/cli/src/commands/hub/**", "packages/server/src/server/hub/**"],
     server: ["plugins/**", "packages/server/**", "packages/app/e2e/support/fixtures/recording.*"],
-    desktop: [
-      "packages/desktop/**",
-      "packages/app/src/desktop/**",
-      "packages/app/src/**/*.electron.{ts,tsx}",
-      "packages/server/src/server/browser-tools/**",
-      "packages/app/e2e/support/**",
-      "packages/app/*config.{cjs,js,ts}",
-      "packages/app/package.json",
-    ],
     app: [
       "packages/app/**",
       "packages/expo-two-way-audio/**",
@@ -312,7 +292,7 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/server/src/server/plugins/{index,managed-source,plugin-process,plugin-process-protocol,runtime}.ts",
       "packages/server/src/executable-resolution/**",
       "packages/plugin/src/server/provider.ts",
-      "packages/app/src/!(desktop)/**",
+      "packages/app/src/**",
       "packages/app/e2e/browser/**",
       "packages/app/e2e/support/**",
       "packages/app/assets/**",
@@ -355,63 +335,10 @@ test("cross-package invariants live in the suite that owns them", () => {
   assert.match(readFileSync(protocolWireCompatibility, "utf8"), /wire schema compatibility/);
 });
 
-test("browser and desktop tests have exclusive, directory-owned suites", () => {
-  const filters = loadFilters(filtersPath);
+test("app browser tests live in the browser suite", () => {
   const browserSpecs = filesUnder("packages/app/e2e", (path) => path.endsWith(".spec.ts"));
-  const desktopSpecs = filesUnder("packages/desktop/e2e", (path) => path.endsWith(".spec.ts"));
-
   assert.ok(browserSpecs.length > 0);
-  assert.ok(desktopSpecs.length > 0);
   assert.ok(browserSpecs.every((path) => path.startsWith("packages/app/e2e/browser/")));
-  assert.ok(desktopSpecs.every((path) => path.startsWith("packages/desktop/e2e/")));
-
-  const desktopPackage = JSON.parse(readFileSync(desktopPackagePath, "utf8"));
-  assert.match(desktopPackage.scripts.test, /--exclude ["']e2e\/\*\*["']/);
-
-  for (const path of browserSpecs) {
-    assert.doesNotMatch(
-      readFileSync(new URL(path, repoRoot), "utf8"),
-      /paseoDesktop|injectDesktopBridge/,
-    );
-  }
-  for (const path of desktopSpecs) {
-    assert.ok(path.startsWith("packages/desktop/e2e/"));
-  }
-
-  const routingSource = readFileSync(filtersPath, "utf8");
-  assert.doesNotMatch(routingSource, /desktop_bridge|playwright_desktop|browser-\*|browser-\*\//);
-  assert.deepEqual(filters.desktop, [
-    "packages/desktop/**",
-    "packages/app/src/desktop/**",
-    "packages/app/src/**/*.electron.{ts,tsx}",
-    "packages/server/src/server/browser-tools/**",
-    "packages/app/e2e/support/**",
-    "packages/app/*config.{cjs,js,ts}",
-    "packages/app/package.json",
-  ]);
-  assert.deepEqual(filters.browser, [
-    "packages/server/src/server/agent/provider-snapshot-manager.ts",
-    "packages/server/src/server/session/provider/provider-catalog-session.ts",
-    "packages/client/src/compat/normalize-provider-models.ts",
-    "packages/protocol/src/client-capabilities.ts",
-    "packages/server/src/server/agent/provider-registry.ts",
-    "packages/server/src/server/agent/agent-sdk-types.ts",
-    "packages/server/src/server/agent/providers/codex-app-server-agent.ts",
-    "packages/server/src/server/agent/providers/claude/agent.ts",
-    "packages/server/src/server/agent/plugin-provider.ts",
-    "packages/server/src/server/plugins/{index,managed-source,plugin-process,plugin-process-protocol,runtime}.ts",
-    "packages/server/src/executable-resolution/**",
-    "packages/plugin/src/server/provider.ts",
-    "packages/app/src/!(desktop)/**",
-    "packages/app/e2e/browser/**",
-    "packages/app/e2e/support/**",
-    "packages/app/assets/**",
-    "packages/app/public/**",
-    "packages/app/index.ts",
-    "packages/app/*config.{cjs,js,ts}",
-    "packages/app/package.json",
-    "packages/react-native-enriched-markdown/**",
-  ]);
 });
 
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
@@ -451,7 +378,6 @@ test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", 
     "patches/**",
     "packages/server/**",
     "packages/cli/**",
-    "packages/desktop/**",
     "scripts/postinstall-patches.mjs",
     "scripts/trace-daemon.mjs",
     "scripts/is-main-module.mjs",
@@ -465,27 +391,11 @@ test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", 
   }
   assert.match(nixTrigger, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
   assert.doesNotMatch(nix, /dorny\/paths-filter/);
-  assert.match(
-    jobBlocks(nix).get("build-desktop-darwin").join("\n"),
-    /^    if: \$\{\{ github\.event_name != 'pull_request' \}\}$/m,
-    "Nix PR checks run the Linux build and daemon smoke without allocating macOS runners",
-  );
 });
 
-test("CI and desktop packaging verify release branches isolated from main traffic", () => {
+test("CI verifies release branches isolated from main traffic", () => {
   const ciTrigger = readFileSync(ciWorkflowPath, "utf8").split("jobs:", 1)[0];
   assert.match(ciTrigger, /push:\s*\n\s+branches: \[main, "release\/\*\*"\]/);
-
-  const source = readFileSync(desktopPackagesWorkflowPath, "utf8");
-  const trigger = source.split("jobs:", 1)[0];
-  assert.match(trigger, /push:\s*\n\s+branches: \[main, "release\/\*\*"\]/);
-  assert.match(trigger, /^\s+workflow_dispatch:/m);
-  assert.match(trigger, /pull_request:\s*\n\s+paths:/);
-  assert.match(trigger, /- "packages\/desktop\/\*\*"/);
-  assert.doesNotMatch(source, /dorny\/paths-filter/);
-  for (const action of ["actions/checkout", "actions/setup-node", "actions/upload-artifact"]) {
-    assert.match(source, new RegExp(`${action}@[0-9a-f]{40} # v\\d+\\.\\d+\\.\\d+`));
-  }
 });
 
 test("stable iOS releases upload once and distribute to external testers before App Store review", () => {
@@ -781,24 +691,6 @@ test("Windows units and integration run independently with complete routed cover
   }
 });
 
-test("desktop release creates release-manifests before entering it and uses the xcrun retry script", () => {
-  const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
-  assert.match(workflow, /scripts\/macos-xcrun-retry\.sh/);
-  assert.match(workflow, /mkdir -p release-manifests\s*\n\s+cd release-manifests/);
-});
-
-test("desktop release stamps an 18-hour rollout on a tag push and by default on a manual run", () => {
-  const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
-  const manualRunDefault = /\n {6}rollout_hours:\n(?: {8}.*\n)*? {8}default: "(\d+)"/.exec(
-    workflow,
-  );
-  const tagPushDefault =
-    /\n {2}ROLLOUT_HOURS: \$\{\{.*inputs\.rollout_hours \|\| '(\d+)' \}\}/.exec(workflow);
-
-  assert.equal(manualRunDefault?.[1], "18");
-  assert.equal(tagPushDefault?.[1], "18");
-});
-
 test("macOS release xcrun wrapper retries transient stapling and notarization failures without rebuilding", async (t) => {
   const wrapperSource = readFileSync(new URL("scripts/macos-xcrun-retry.sh", repoRoot), "utf8");
   const networkLostError =
@@ -1071,7 +963,7 @@ process.exit(next.code);
         const state = JSON.parse(readFileSync(statePath, "utf8"));
         assert.deepEqual(state.calls, scenario.expectedCalls);
         if (scenario.expectCleanJson) {
-          // @electron/notarize merges stdout and stderr before calling JSON.parse.
+          // Callers must be able to parse the notarization result as JSON.
           const parsed = JSON.parse((result.stdout + result.stderr).trim());
           assert.equal(parsed.id, "ee2872f3-65d9-49f7-b2b5-adcdfe2db6ba");
         }
@@ -1096,65 +988,11 @@ test("workflows avoid retired macOS 14 runners", () => {
   }
 });
 
-test("macOS jobs use latest runners while preserving release architectures", () => {
-  for (const [workflow, jobId] of [
-    [ciWorkflowPath, "server-tests-macos"],
-    [nixWorkflowPath, "build-desktop-darwin"],
-  ]) {
-    assert.match(
-      jobBlocks(readFileSync(workflow, "utf8")).get(jobId).join("\n"),
-      /^    runs-on: macos-latest$/m,
-    );
-  }
-  const release = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
-  assert.match(release, /runner: macos-latest\n\s+electron_arch: arm64/);
-  // GitHub has no standard macos-latest-intel alias; use the newest Intel image.
-  assert.match(release, /runner: macos-26-intel\n\s+electron_arch: x64/);
-});
-
-test("Nix desktop packaging resolves the workspace-local builder", () => {
-  const source = readFileSync(new URL("nix/desktop-package.nix", repoRoot), "utf8");
-  const invocation = source.match(/^\s+([^\n]*electron-builder) \\\n/m)?.[1];
-  assert.ok(invocation, "Nix invokes the desktop packaging tool");
-  const directory = mkdtempSync(join(tmpdir(), "nix-builder-resolution-"));
-  try {
-    const desktop = join(directory, "packages/desktop");
-    mkdirSync(join(desktop, "node_modules/.bin"), { recursive: true });
-    mkdirSync(join(desktop, "node_modules/electron-builder"));
-    writeFileSync(
-      join(desktop, "node_modules/electron-builder/package.json"),
-      JSON.stringify({
-        name: "electron-builder",
-        version: "1.0.0",
-        bin: { "electron-builder": "../.bin/electron-builder" },
-      }),
-    );
-    writeFileSync(
-      join(directory, "package.json"),
-      JSON.stringify({ private: true, workspaces: ["packages/desktop"] }),
-    );
-    writeFileSync(
-      join(desktop, "package.json"),
-      JSON.stringify({
-        name: "desktop-fixture",
-        private: true,
-        devDependencies: { "electron-builder": "1.0.0" },
-      }),
-    );
-    writeFileSync(
-      join(desktop, "node_modules/.bin/electron-builder"),
-      '#!/bin/sh\nprintf "workspace-builder\\n"\n',
-      { mode: 0o755 },
-    );
-    const result = spawnSync("sh", ["-c", `${invocation} --version`], {
-      cwd: desktop,
-      encoding: "utf8",
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), "workspace-builder");
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+test("macOS server tests use the latest runner", () => {
+  assert.match(
+    jobBlocks(readFileSync(ciWorkflowPath, "utf8")).get("server-tests-macos").join("\n"),
+    /^    runs-on: macos-latest$/m,
+  );
 });
 
 test("GitHub Actions are pinned to full commit SHAs", () => {
@@ -1181,54 +1019,21 @@ test("npm release uses pinned actions and OIDC without credentials or cache", ()
     assert.match(line, /@[a-f0-9]{40}\s+# /);
 });
 
-test("release workflows attest binaries and publish separate checksums", () => {
-  for (const [file, checksum] of [
-    ["desktop-release.yml", "SHA256SUMS-desktop"],
-    ["android-apk-release.yml", "SHA256SUMS-android.txt"],
-  ]) {
-    const workflow = readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8");
-    assert.match(workflow, /attestations: write/);
-    assert.match(workflow, /id-token: write/);
-    assert.match(workflow, /actions\/attest-build-provenance@[a-f0-9]{40}\s+# /);
-    assert.ok(workflow.includes(checksum));
-    assert.match(workflow, /sha256/i);
-  }
-});
+test("Android releases attest the checked-out commit's APK and publish checksums", () => {
+  const workflow = readFileSync(
+    new URL(".github/workflows/android-apk-release.yml", repoRoot),
+    "utf8",
+  );
+  assert.match(workflow, /attestations: write/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /actions\/attest-build-provenance@[a-f0-9]{40}\s+# /);
+  assert.ok(workflow.includes("SHA256SUMS-android.txt"));
+  assert.match(workflow, /sha256/i);
 
-test("each desktop release job attests and checksums its uploaded assets", () => {
-  const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
-  const jobs = jobBlocks(workflow);
-  for (const [job, suffix] of [
-    ["publish-macos", "macos-"],
-    ["publish-linux", "linux"],
-    ["publish-windows", "windows"],
-  ]) {
-    const source = jobs.get(job).join("\n");
-    assert.match(source, /id-token: write/);
-    assert.match(source, /attestations: write/);
-    assert.match(source, /actions\/attest-build-provenance@[a-f0-9]{40}/);
-    assert.ok(source.includes(`SHA256SUMS-desktop-${suffix}`));
-    assert.match(source, /release-checksums\.mjs/);
-    assert.match(source, /upload-release-assets\.mjs/);
-  }
-  for (const extension of ["dmg", "zip", "exe", "AppImage", "deb", "rpm", "tar.gz"]) {
-    assert.ok(workflow.includes(`release/*.${extension}`));
-  }
-});
-
-test("release attestation jobs require checkout to match the workflow commit", () => {
-  for (const [file, names] of [
-    ["desktop-release.yml", ["publish-macos", "publish-linux", "publish-windows"]],
-    ["android-apk-release.yml", ["publish-android-apk"]],
-  ]) {
-    const jobs = jobBlocks(readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8"));
-    for (const name of names) {
-      const job = jobs.get(name).join("\n");
-      assert.match(job, /git rev-parse HEAD/);
-      assert.match(job, /GITHUB_SHA/);
-      assert.ok(job.indexOf("git rev-parse HEAD") < job.indexOf("attest-build-provenance"));
-    }
-  }
+  const job = jobBlocks(workflow).get("publish-android-apk").join("\n");
+  assert.match(job, /git rev-parse HEAD/);
+  assert.match(job, /GITHUB_SHA/);
+  assert.ok(job.indexOf("git rev-parse HEAD") < job.indexOf("attest-build-provenance"));
 });
 
 test("npm publication serializes releases and runs checksum tests in CI", () => {
@@ -1236,35 +1041,6 @@ test("npm publication serializes releases and runs checksum tests in CI", () => 
   assert.match(workflow, /concurrency:\s*\n\s*group: npm-release\s*\n\s*queue: max/);
   const ci = readFileSync(ciWorkflowPath, "utf8");
   assert.match(ci, /Validate CI contracts\n\s*run:.*scripts\/release-checksums\.test\.mjs/);
-});
-
-test("desktop rollout validates the release tag before changing manifests", () => {
-  const jobs = jobBlocks(
-    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
-  );
-  for (const name of ["publish-macos", "publish-linux", "publish-windows", "finalize-rollout"]) {
-    const source = jobs.get(name).join("\n");
-    assert.match(source, /git rev-parse.*SOURCE_TAG/);
-    assert.ok(
-      source.indexOf("git rev-parse") <
-        (name === "finalize-rollout"
-          ? source.indexOf("gh release delete-asset")
-          : source.indexOf("attest-build-provenance")),
-    );
-  }
-});
-
-test("desktop attestation runs after release asset upload", () => {
-  const jobs = jobBlocks(
-    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
-  );
-  for (const name of ["publish-macos", "publish-linux", "publish-windows"]) {
-    const source = jobs.get(name).join("\n");
-    assert.ok(
-      source.indexOf("upload-release-assets.mjs") < source.indexOf("attest-build-provenance"),
-    );
-    assert.match(source, /SOURCE_TAG#refs\/tags\//);
-  }
 });
 
 test("npm release offers a main-only canary with trusted publishing", () => {
@@ -1685,11 +1461,9 @@ process.exit(1);
 
   const expectedBodyPattern = new RegExp(
     [
-      "^This build is the native desktop app for Paseo\\. It runs on GPUI instead of Electron\\.",
+      "^This build is the experimental React Native GPUI app for Paseo\\.",
       "",
       "It is under heavy development and is not ready for daily use\\. It is not a Paseo beta\\.",
-      "",
-      "If you want to use Paseo normally, download the \\[latest release\\]\\(https://github\\.com/getpaseo/paseo/releases/latest\\)\\.",
       "",
       "This app connects to a running Paseo daemon\\. It does not bundle the daemon\\.",
       "",

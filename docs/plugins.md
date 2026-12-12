@@ -110,12 +110,9 @@ the exposure target. Named Cloudflare tunnels are not supported: the Cloudflare 
 their routing, so their URL does not serve the exposure target. `tailscale-funnel` runs `tailscale funnel` in the foreground: with
 `--bg`, tailscaled keeps the Funnel public after a crash with no owner.
 
-Desktop packaging ships the entire built-in plugin directory as an external resource,
-including declarations. The external esbuild compiler cannot read Electron's `app.asar`
-filesystem, and packaging dependencies excludes `.d.ts` files needed for import validation.
-Built-ins can import only host modules (`@getpaseo/plugin/*`, `zod`) and Node built-ins:
-outside the archive, nothing resolves an npm dependency, and the dist build test cannot catch
-one because it resolves through the repository's `node_modules`.
+Built-ins can import only host modules (`@getpaseo/plugin/*`, `zod`) and Node built-ins.
+The dist build test can miss undeclared dependencies because it resolves through the repository's
+`node_modules`.
 The packaged-app smoke check requires every listed built-in to start without relying on
 account credentials.
 
@@ -829,7 +826,7 @@ file preview hardening: `file-panels/html-preview-csp.ts` builds the policy,
 native wraps the WebView in a sized `View` so inline auto-height frames work inside scrolling lists,
 and one bootstrap script (`bootstrap.ts`) gives the page the same `window.parent.postMessage`
 contract on both. A `srcdoc` iframe inherits its embedder's CSP. Neither the daemon's web UI
-(`web-ui.ts`), nor the desktop `paseo://` protocol handler, nor `index.html` sets one, so allowed
+(`web-ui.ts`) nor `index.html` sets one, so allowed
 CDN scripts load; a reverse proxy that adds a `Content-Security-Policy` header to the app page would
 also bind the frame and block them.
 

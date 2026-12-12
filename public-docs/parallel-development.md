@@ -1,6 +1,6 @@
 ---
 title: Run parallel tasks
-description: Run coding agents in separate worktrees, review their diffs, and test each change with terminals and the built-in browser in Paseo.
+description: Run coding agents in separate worktrees, review their diffs, and test each change with terminals and your browser.
 nav: Run parallel tasks
 order: 12
 category: Workspaces
@@ -8,9 +8,9 @@ category: Workspaces
 
 # Run parallel tasks
 
-Use Paseo's desktop app to give several coding agents independent tasks, review their changes, and run the results. Each task gets a workspace with its own git worktree and branch, with agents, files, diffs, terminals, and browser tabs together.
+Use Paseo's desktop app to give several coding agents independent tasks, review their changes, and run the results. Each task gets a workspace with its own git worktree and branch, with agents, files, diffs, and terminals together.
 
-Start with the [desktop app](/docs#desktop-app-recommended), a local git repository, and at least one [coding agent installed and authenticated](/docs/supported-providers). The examples below use a repository with an `origin/main` branch.
+Start with the [desktop app](/docs#native-desktop), a local git repository, and at least one [coding agent installed and authenticated](/docs/supported-providers). The examples below use a repository with an `origin/main` branch.
 
 ## Start two tasks
 
@@ -35,9 +35,9 @@ In the selected workspace, use **New terminal** from the Command Center. Install
 
 Each worktree has its own files, but processes still share the machine's network ports. Assign a different dev-server port to each running copy. For repeatable setup and service ports, configure [worktree setup and scripts](/docs/worktrees#paseojson).
 
-For a web app, use **New browser** and enter that workspace's dev-server URL. Exercise the changed flow, then switch workspaces to test the other implementation. Browser tabs run inside the desktop app.
+For a web app, open each workspace's dev-server URL in your browser and exercise the changed flow in each version.
 
-You can also ask the agent to check the app in those tabs. Enable [browser automation](/docs/browser#enabling), then give it the URL and concrete steps to verify, for example:
+If a [browser host](/docs/browser) is connected, you can also enable browser automation and give the agent concrete steps to verify, for example:
 
 > Open http://localhost:3001, filter the project list by name, and verify that clearing the filter restores the full list. Report any failures and take a screenshot of the result.
 

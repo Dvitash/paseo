@@ -6,8 +6,7 @@ import { constants as zlibConstants, createBrotliCompress, createGzip } from "no
 import { isMainModule } from "./is-main-module.mjs";
 
 // The daemon web server (packages/server/src/server/web-ui.ts) serves `<asset>.br` / `<asset>.gz`
-// beside an asset when the client sends Accept-Encoding. Both the standalone daemon web UI and the
-// desktop app's app-dist run this over the web export before it is packaged.
+// beside an asset when the client sends Accept-Encoding.
 export const COMPRESS_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".svg", ".map"]);
 
 export async function compressFile(filePath, { brotliQuality } = {}) {

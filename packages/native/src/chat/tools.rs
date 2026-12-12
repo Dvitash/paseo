@@ -89,6 +89,7 @@ impl Message {
             ("todo", _, _) => "todo",
             (_, "background", _) => "background",
             (_, "eval", _) => "eval",
+            (_, "find", _) => "find",
             ("diff", _, _) => "edit",
             (_, _, t @ ("shell" | "read" | "write" | "edit" | "search" | "sub_agent")) => t,
             (_, "bash", _) => "shell",
@@ -123,6 +124,58 @@ fn language_name(language: &str) -> &'static str {
 fn first_line(s: &str) -> &str {
     let line = s.lines().next().unwrap_or_default().trim();
     &line[..line.floor_char_boundary(480)]
+}
+
+// Highlight the CLI layout without adding escape sequences to copied text.
+fn find_spans(text: &str) -> Spans {
+    const CYAN: u32 = 0x72d4e4;
+    let mut spans = Spans::new();
+    let mut offset = 0;
+    for line in text.lines() {
+        let mut paint = |start: usize, len: usize, color| {
+            if len > 0 {
+                spans.push((offset + start..offset + start + len, foreground(color)));
+            }
+        };
+        if let Some((meter, rest)) = line.split_once(' ')
+            && meter.starts_with(['━', '─'])
+            && let Some((score, rest)) = rest.split_once("  ")
+            && let Ok(value) = score.parse::<f32>()
+        {
+            let color = if value >= 0.7 {
+                GREEN
+            } else if value >= 0.4 {
+                AMBER
+            } else {
+                MUTED
+            };
+            paint(0, meter.trim_end_matches('─').len(), color);
+            paint(meter.len() + 1, score.len(), color);
+            let path = rest.rsplit_once("  ").map_or(rest, |(path, _)| path);
+            paint(line.len() - rest.len(), path.len(), CYAN);
+        } else if let Some(rest) = line
+            .strip_prefix("  └─ ")
+            .or_else(|| line.strip_prefix("  "))
+            && let Some((location, tail)) = rest.split_once("  ")
+        {
+            paint(line.len() - rest.len(), location.len(), CYAN);
+            let snippet = tail
+                .split_once("  ")
+                .filter(|(score, _)| score.parse::<f32>().is_ok())
+                .map_or(tail, |(_, snippet)| snippet);
+            paint(line.len() - snippet.len(), snippet.len(), INK);
+        } else if line.starts_with("partial") || line.starts_with("no hits") {
+            paint(0, line.len(), AMBER);
+        } else if line.starts_with("find unavailable") {
+            paint(0, line.len(), RED);
+        } else if let Some((count, _)) = line.split_once(" · ")
+            && count.ends_with("hit(s)")
+        {
+            paint(0, count.len(), INK);
+        }
+        offset += line.len() + 1;
+    }
+    spans
 }
 
 #[derive(Default)]
@@ -481,8 +534,16 @@ impl Card {
             if !array(cell, "views").is_empty() {
                 self.eval_views(doc, cell, &source);
             } else {
-                let shown = self.clip(output, if read { 20 } else { 10 }, !read || msg.running());
+                let find = category == "find";
+                let shown = self.clip(
+                    output,
+                    if read || find { 20 } else { 10 },
+                    !find && (!read || msg.running()),
+                );
                 self.code(doc, false, &source, shown, if read { ext } else { "" });
+                if find && let Some(Block::Code { body, .. }) = doc.blocks.get_mut(start) {
+                    body.spans = find_spans(&body.text);
+                }
             }
         }
         self.panel = start..doc.blocks.len();
@@ -713,7 +774,8 @@ impl Card {
                         div()
                             .min_w_0()
                             .max_w_full()
-                            .truncate()
+                            .when(msg.tool == "find", |el| el.flex_1().text_color(rgb(INK)))
+                            .when(msg.tool != "find", |el| el.truncate())
                             .when(!self.folder.is_empty(), |el| {
                                 el.flex_none().text_color(rgb(INK))
                             })

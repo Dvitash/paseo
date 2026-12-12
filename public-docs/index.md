@@ -10,19 +10,17 @@ category: Getting started
 
 Paseo is an agentic development environment for running coding agents, editing files, reviewing changes, and testing your work. Agents run on your machines; desktop, mobile, web, and CLI clients let you work from anywhere. Choose how to install it below.
 
-## Desktop app (recommended)
+## Native desktop
 
-Download from [paseo.sh/download](https://paseo.sh/download) or the [GitHub releases page](https://github.com/getpaseo/paseo/releases). Open it and you're done.
-
-The desktop app bundles its own daemon and starts it automatically, no separate install required. On first launch you'll see a brief startup screen, then connect from your phone using **Settings → your host → Pair Device**.
+This fork uses the Rust/GPUI client in `packages/native`. Start a daemon separately, then follow the [desktop build instructions](https://github.com/Dvitash/paseo/blob/main/docs/development.md#native-desktop) to run `packages/native/build.sh` and launch `paseo-native`. Set `PASEO_URL` to the daemon's WebSocket URL, for example `ws://127.0.0.1:6767/ws` for a local server. For Linux delivery from Spark, see [native sync](https://github.com/Dvitash/paseo/blob/main/docs/spark-install.md#native-desktop).
 
 ## Server / CLI
 
-For headless machines, dev boxes, or any setup where you want the daemon running without the desktop UI:
+To install and start the fork’s daemon from the repository root:
 
 ```bash
-npm install -g @getpaseo/cli
-paseo
+scripts/spark/install.sh
+~/.local/opt/paseo-own/bin/paseo
 ```
 
 Paseo starts the daemon locally, then asks whether to enable the end-to-end encrypted relay and print a pairing QR code. If you decline, enter the daemon address manually over TCP, Tailscale, or another VPN.

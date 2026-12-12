@@ -45,7 +45,7 @@ Settings → Shortcuts asks the registry about every captured combo with `checkC
 
 Badges show the first assigned binding for the platform (`displayKeysFor`). Settings → Shortcuts builds its rows from the registry with `buildShortcutSections`, so it lists every core binding with only Settings mounted.
 
-A surface that reads keys itself while it holds the keyboard, such as the workspace switcher HUD, matches them with `createChordMatcher` against the bindings it picks. A binding whose action finishes when its modifier is released, such as Ctrl+Tab in the switcher, sets `holdRelease`; key sources outside the app, such as the Electron browser pane, forward that key-up.
+A surface that reads keys itself while it holds the keyboard, such as the workspace switcher HUD, matches them with `createChordMatcher` against the bindings it picks. A binding whose action finishes when its modifier is released, such as Ctrl+Tab in the switcher, sets `holdRelease`.
 
 Tests that drive real keys through the real table use `createRecordingCoreRegistries` from `@/core-actions/testing`.
 
@@ -65,7 +65,7 @@ Routing runs whenever the app mounts its key sources, independently of layout.
 Use `useHardwareKeyboardPresent()` for hints and the Shortcuts settings section.
 iOS reads `GCKeyboard.coalesced` and connection notifications. Android watches input
 devices and hardware keyboard configuration. Web starts with a fine hover pointer and recognizes the first modified
-keydown, including on touch devices. Compact Electron keeps its bindings.
+keydown, including on touch devices.
 
 Keyboard navigation needs the sidebar's filtered workspace model even when its visual
 panel is hidden. Retain that model while keyboard navigation is active; gating it on

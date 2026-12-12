@@ -315,7 +315,7 @@ compile code that way, end the source with `//# sourceURL=paseo-plugin://<plugin
 ### Play audio
 
 Call `client.playAudio({ base64, mimeType }): Promise<void>` to play an audio file on the
-current client (browser, Electron, iOS, or Android). Pass the base64 file returned by your
+current client (browser, iOS, or Android). Pass the base64 file returned by your
 plugin RPC; no browser globals or platform checks are needed.
 
 ```ts
@@ -360,11 +360,10 @@ export async function openDocumentation() {
 
 Call the function directly from a user interaction so the browser permits a new tab.
 
-| Platform      | External links                                                     | `navigation.openBrowser`                         |
-| ------------- | ------------------------------------------------------------------ | ------------------------------------------------ |
-| Electron      | System browser for HTTP(S); consent prompt for custom app schemes  | Available; creates a local workspace browser tab |
-| Browser web   | New tab with `noopener,noreferrer`; browser handles custom schemes | `undefined`                                      |
-| iOS / Android | OS URL handler for HTTP(S); consent sheet for custom app schemes   | `undefined`                                      |
+| Platform      | External links                                                     |
+| ------------- | ------------------------------------------------------------------ |
+| Browser web   | New tab with `noopener,noreferrer`; browser handles custom schemes |
+| iOS / Android | OS URL handler for HTTP(S); consent sheet for custom app schemes   |
 
 Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navigate inside Paseo on every platform instead of bouncing out to the OS.
 
@@ -378,60 +377,15 @@ Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navi
 | `testID: string`                | No       | Test identifier; unset by default                                          |
 | `onError(error: unknown): void` | No       | Receives opening errors; defaults to logging them                          |
 
-#### Open a workspace browser
-
-Use `navigation.openBrowser` from a surface or panel. Check availability before rendering
-the action. This workspace panel chooses an external link on other platforms:
-
-```tsx
-import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { ExternalLink } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text } from "react-native";
-
-export function DocumentationPanel({ navigation, workspaceId, theme }: PluginWorkspacePanelProps) {
-  const openBrowser = navigation?.openBrowser;
-  const url = "https://paseo.sh/docs";
-
-  if (!openBrowser) {
-    return <ExternalLink href={url}>Open documentation</ExternalLink>;
-  }
-
-  return (
-    <Pressable accessibilityRole="button" onPress={() => openBrowser({ url, workspaceId })}>
-      <Text style={{ color: theme.colors.foreground }}>Open in workspace browser</Text>
-    </Pressable>
-  );
-}
-```
-
-`navigation.openBrowser({ url, workspaceId, serverId? }): void` creates and focuses a new tab.
-It never opens externally as an automatic fallback.
-
-| Option                | Required | Behavior / default                                                |
-| --------------------- | -------- | ----------------------------------------------------------------- |
-| `url: string`         | Yes      | Absolute HTTP(S) destination                                      |
-| `workspaceId: string` | Yes      | Workspace already present in the target host's app workspace list |
-| `serverId: string`    | No       | Defaults to the surface or panel's selected host                  |
-
-To target another host, pass its ID with that host's workspace ID:
-
-```ts
-openBrowser({ url, workspaceId: remoteWorkspaceId, serverId: remoteServerId });
-```
-
-`serverId` selects workspace ownership. The page runs on your local desktop, including
-for remote workspaces; `localhost` URLs refer to that desktop.
+Workspace browser tabs are not available in the Rust/GPUI client or the Expo clients. Use `ExternalLink` or `openExternalUrl` to open HTTP(S) links.
 
 #### Errors and refusal
 
-| Condition                                                                 | Result                                                                         |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| External URL is malformed, uses a blocked scheme, or user cancels consent | Ignored; `openExternalUrl` resolves without opening anything                   |
-| OS opener fails                                                           | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error    |
-| Browser blocks a new external tab                                         | Cannot be distinguished from a successful `noopener` open                      |
-| In-app browser URL is malformed or uses a non-HTTP(S) scheme              | Throws `Only absolute HTTP(S) URLs are supported.` before creating a tab       |
-| In-app browser workspace ID is empty                                      | Throws `workspaceId is required.` before creating a tab                        |
-| Target host/workspace is unknown or its workspace list has not loaded     | Throws `Workspace is unavailable on the requested host.` before creating a tab |
+| Condition                                                                 | Result                                                                      |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| External URL is malformed, uses a blocked scheme, or user cancels consent | Ignored; `openExternalUrl` resolves without opening anything                |
+| OS opener fails                                                           | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error |
+| Browser blocks a new external tab                                         | Cannot be distinguished from a successful `noopener` open                   |
 
 Use the [settings API](#settings-screens) for typed host-scoped persistence across clients.
 Use `openSettings` and `openScreen` for your own registered contributions, and the
@@ -1192,14 +1146,14 @@ export default function contribute(client: PluginClientContext) {
 
 `PluginScreenProps` contains:
 
-| Field        | Meaning                                                                                                                                                                                                                                                                                                                           |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | Typed `PluginTheme` color tokens for the active Paseo theme.                                                                                                                                                                                                                                                                      |
-| `host`       | Selected host `id` and display `label`.                                                                                                                                                                                                                                                                                           |
-| `layout`     | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                                                                                            |
-| `params`     | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                                                                                                 |
-| `openScreen` | Opens one of this plugin's screens on the screen's host: `{ screenId, params? }`. Unknown screen IDs throw. Requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.                                                                            |
-| `navigation` | Optional client navigation. `openAgent({ agentId, serverId? })` and `openWorkspace({ workspaceId, serverId? })` open targets on `serverId`, or on the selected host when omitted. `openBrowser({ url, workspaceId, serverId? })` is available only on Electron; see [links and browsers](#external-links-and-workspace-browsers). |
+| Field        | Meaning                                                                                                                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `theme`      | Typed `PluginTheme` color tokens for the active Paseo theme.                                                                                                                                                                                           |
+| `host`       | Selected host `id` and display `label`.                                                                                                                                                                                                                |
+| `layout`     | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                 |
+| `params`     | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                      |
+| `openScreen` | Opens one of this plugin's screens on the screen's host: `{ screenId, params? }`. Unknown screen IDs throw. Requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps. |
+| `navigation` | Optional client navigation. `openAgent({ agentId, serverId? })` and `openWorkspace({ workspaceId, serverId? })` open targets on `serverId`, or on the selected host when omitted.                                                                      |
 
 If `navigation?.supportsFocusHost` is true, pass `focusHost: true` to `openAgent` or `openWorkspace`.
 Paseo selects only the destination host in the workspace sidebar, clears the project and label
@@ -1979,7 +1933,7 @@ matches the original message. The host searches the original prompt text or the 
 with Markdown syntax removed, then the app counts matches in the text your renderer draws.
 Text added only by your renderer is not independently indexed. Matches stay within a rendered
 block, and find skips buttons, icons, and anything with `aria-hidden="true"`. Find only runs on
-the web and desktop apps.
+the web app.
 
 ### Append a timeline row from the daemon
 
@@ -2018,7 +1972,7 @@ limit rather than truncating it. Daemons that support this operation advertise
 
 ## Theme and layout
 
-Plugin UI runs on desktop, browser, iOS, and Android, across every Paseo theme. `theme` is a typed `PluginTheme` mapped from the active host theme. Color and spacing must come from those props. Hardcoded colors and unstyled `Text` break when the host theme changes.
+React plugin UI runs in browsers, iOS, and Android, across every Paseo theme. `theme` is a typed `PluginTheme` mapped from the active host theme. Color and spacing must come from those props. Hardcoded colors and unstyled `Text` break when the host theme changes.
 
 Recreate styles when `theme` or `layout.compact` changes.
 

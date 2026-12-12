@@ -90,20 +90,20 @@ async function createWorkspaceFixture() {
     "module.exports = { ok: true };\n",
   );
 
-  // CommonJS module (mirrors packages/desktop/dist/daemon/runtime-paths.js).
+  // CommonJS importer with its own require() edge and a runtime dependency.
   await writeFixtureFile(
     root,
-    "packages/desktop/package.json",
-    JSON.stringify({ name: "@fixture/desktop", version: "1.0.0" }),
+    "packages/worker/package.json",
+    JSON.stringify({ name: "@fixture/worker", version: "1.0.0" }),
   );
   await writeFixtureFile(
     root,
-    "packages/desktop/dist/helper.js",
+    "packages/worker/dist/helper.js",
     "module.exports = { helper: true };\n",
   );
   await writeFixtureFile(
     root,
-    "packages/desktop/dist/runtime-paths.js",
+    "packages/worker/dist/runtime-paths.js",
     'const helper = require("./helper");\nmodule.exports = { helper, resolveServer: () => require.resolve("@fixture/server") };\n',
   );
 
@@ -124,7 +124,7 @@ test("traces runtime dependencies from an ESM bundle with aliased createRequire,
       entries: [
         "packages/cli/dist/index.js",
         "packages/server/dist/terminal.js",
-        "packages/desktop/dist/runtime-paths.js",
+        "packages/worker/dist/runtime-paths.js",
       ],
       runtimeDependencies: new Map([
         ["packages/cli/dist/index.js", ["@fixture/server"]],
@@ -132,7 +132,7 @@ test("traces runtime dependencies from an ESM bundle with aliased createRequire,
           "packages/server/dist/terminal.js",
           ["@fixture/cli/bin/fixture", "fake-native/package.json"],
         ],
-        ["packages/desktop/dist/runtime-paths.js", ["@fixture/server"]],
+        ["packages/worker/dist/runtime-paths.js", ["@fixture/server"]],
       ]),
     });
 
@@ -152,7 +152,7 @@ test("traces runtime dependencies from an ESM bundle with aliased createRequire,
 
     // CJS importer keeps its own require() edges when runtime dependencies are injected.
     assert.ok(
-      traced.has("packages/desktop/dist/helper.js"),
+      traced.has("packages/worker/dist/helper.js"),
       "expected CJS importer's own require() dependency to remain traced",
     );
 
@@ -206,9 +206,9 @@ test("fails loudly when a runtime dependency importer is never reached even if a
       () =>
         traceRuntimeClosure({
           repoRoot: root,
-          entries: ["packages/desktop/dist/runtime-paths.js"],
+          entries: ["packages/worker/dist/runtime-paths.js"],
           runtimeDependencies: new Map([
-            ["packages/desktop/dist/runtime-paths.js", ["@fixture/server"]],
+            ["packages/worker/dist/runtime-paths.js", ["@fixture/server"]],
             ["packages/cli/dist/index.js", ["@fixture/server"]],
           ]),
         }),

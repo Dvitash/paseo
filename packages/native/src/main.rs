@@ -4,6 +4,8 @@ mod composer;
 mod explorer;
 mod plugins;
 mod preview;
+#[cfg(target_os = "linux")]
+mod renderer;
 mod schedules;
 mod style;
 mod terminal;
@@ -15,8 +17,15 @@ use gpui_component::{Root, Theme, ThemeMode};
 use workspace::Workspace;
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    renderer::prepare();
     Application::new().with_assets(style::Assets).run(|cx| {
         gpui_component::init(cx);
+        cx.text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
+                "../assets/slots.ttf"
+            ))])
+            .expect("load attachment spacing");
         Theme::change(ThemeMode::Dark, None, cx);
         style::apply(Theme::global_mut(cx));
         workspace::bind_keys(cx);

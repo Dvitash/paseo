@@ -33,6 +33,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     path::Path,
+    time::Instant,
 };
 
 const BOARD: &str = "paseo:projects";
@@ -105,6 +106,7 @@ fn folder(cwd: &str) -> &str {
 struct Conversation {
     composer: Entity<Composer>,
     chat: Option<Entity<Chat>>,
+    resume: Value,
     tracks: tracks::Tracks,
 }
 
@@ -137,6 +139,7 @@ pub struct Workspace {
     error: Option<String>,
     confirm_archive: Option<String>,
     plugins: Entity<Plugins>,
+    slice_prompt: Option<Entity<crate::plugins::NewSlice>>,
     pub(crate) viewer: Option<Entity<crate::preview::Viewer>>,
     board_visible: bool,
     hub: Option<Hub>,
@@ -144,6 +147,9 @@ pub struct Workspace {
     watching: Vec<String>,
     stats: Value,
     strip_usage: Value,
+    strip_updated: Instant,
+    strip_error: Option<String>,
+    meters_open: bool,
     board_allowed: bool,
     look_allowed: bool,
     prefer_projects: bool,
@@ -188,6 +194,10 @@ impl Workspace {
         let explorer = cx.new(|_| Explorer::new(sender.clone()));
         let schedules = cx.new(|cx| Schedules::new(sender.clone(), window, cx));
         cx.observe_in(&plugins, window, |this, plugins, window, cx| {
+            if this.slice_prompt != plugins.read(cx).slice_prompt {
+                this.slice_prompt = plugins.read(cx).slice_prompt.clone();
+                cx.notify();
+            }
             let repo = plugins
                 .read(cx)
                 .focused_repo()
@@ -266,6 +276,7 @@ impl Workspace {
             focus,
             plugins,
             viewer: None,
+            slice_prompt: None,
             search,
             path,
             nav: Navigation::default(),
@@ -282,6 +293,9 @@ impl Workspace {
             watching: Vec::new(),
             stats: Value::Null,
             strip_usage: Value::Null,
+            strip_updated: Instant::now(),
+            strip_error: None,
+            meters_open: false,
             board_allowed: false,
             look_allowed: false,
             prefer_projects: true,
@@ -417,6 +431,8 @@ impl Workspace {
                     }
                 }
                 self.models = event;
+                self.plugins
+                    .update(cx, |v, cx| v.update_models(&self.agents, &self.models, cx));
                 return;
             }
             "created" => {
@@ -471,8 +487,11 @@ impl Workspace {
                 if let Some(Tab {
                     page: Page::Conversation(view),
                     ..
-                }) = self.tabs.get(id)
+                }) = self.tabs.get_mut(id)
                 {
+                    if let Some(resume) = event.get("resume") {
+                        view.resume = resume.clone();
+                    }
                     if matches!(kind, "error" | "sent" | "sessions") {
                         view.composer
                             .update(cx, |v, cx| v.event(&event, window, cx));
@@ -556,7 +575,14 @@ impl Workspace {
                 match kind {
                     "plugin.stats" => self.stats = event,
                     "plugin.preferences" | "plugin.preference-error" => {}
-                    "plugin.usage" => self.strip_usage = event["providers"].take(),
+                    "plugin.usage" => {
+                        self.strip_usage = event["providers"].take();
+                        self.strip_updated = Instant::now();
+                        self.strip_error = None;
+                    }
+                    "plugin.error" if event["source"] == "usage" => {
+                        self.strip_error = Some(string(&event, "message").to_owned());
+                    }
                     "plugin.catalog" => {
                         let allowed = |id: &str| {
                             event["plugins"].as_array().into_iter().flatten().any(|p| {
@@ -626,6 +652,7 @@ impl Workspace {
             page: Page::Conversation(Conversation {
                 composer,
                 chat,
+                resume: Value::Null,
                 tracks: Default::default(),
             }),
         }
@@ -836,7 +863,11 @@ impl Workspace {
         }
         for id in &next {
             if !self.watching.contains(id) {
-                self.sender.send(json!({"type":"open","id":id}));
+                let Page::Conversation(view) = &self.tabs[id].page else {
+                    continue;
+                };
+                self.sender
+                    .send(json!({"type":"open","id":id,"resume":view.resume}));
                 if self.docked_agent() == Some(id) || self.board_chat.as_ref() == Some(id) {
                     self.mark_read(id);
                 }

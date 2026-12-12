@@ -2,7 +2,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 const require = createRequire(import.meta.url);
 const GPUI_DIR = import.meta.dirname;
@@ -68,26 +68,6 @@ function createResolutionContext(
     unstable_incrementalResolution: false,
     unstable_logWarning: () => {},
   };
-}
-
-function loadAppMetroConfig(webPlatform?: string) {
-  const previous = process.env.PASEO_WEB_PLATFORM;
-  if (webPlatform === undefined) delete process.env.PASEO_WEB_PLATFORM;
-  else process.env.PASEO_WEB_PLATFORM = webPlatform;
-
-  const configPath = path.join(APP_DIR, "metro.config.cjs");
-  delete require.cache[configPath];
-  try {
-    return {
-      config: require(configPath) as MetroConfig,
-      resolver: require(
-        require.resolve("metro-resolver", { paths: [APP_DIR, path.resolve(APP_DIR, "../..")] }),
-      ) as { resolve: (...args: unknown[]) => unknown },
-    };
-  } finally {
-    if (previous === undefined) delete process.env.PASEO_WEB_PLATFORM;
-    else process.env.PASEO_WEB_PLATFORM = previous;
-  }
 }
 
 const CASES = [
@@ -246,10 +226,6 @@ const CASES = [
   },
 ];
 
-afterEach(() => {
-  delete require.cache[path.join(APP_DIR, "metro.config.cjs")];
-});
-
 describe("GPUI Metro platform rule", () => {
   test("GPUI resolves .gpui.* files ahead of .desktop, .native, and base files", () => {
     const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
@@ -290,7 +266,7 @@ describe("GPUI Metro platform rule", () => {
       expect(config.resolver.resolveRequest(ctx, alias, "desktop").filePath, alias).toBe(expected);
     }
 
-    // GPUI must not pick Electron's .electron.* files as "desktop".
+    // The browser pane has no GPUI variant, so use the base implementation.
     const browserCtx = createResolutionContext(
       path.join(APP_DIR, "src/components/split-container.tsx"),
       config.resolver.sourceExts,
@@ -302,26 +278,27 @@ describe("GPUI Metro platform rule", () => {
     ).toBe(path.join(APP_DIR, "src/desktop/browser/pane/index.tsx"));
   });
 
-  test("iOS, Android, web, and Electron never resolve .gpui.* files", () => {
+  test("iOS, Android, and web never resolve .gpui.* files", () => {
     const relativeCases = CASES.filter((item) => !item.specifier.startsWith("@/"));
-    const standard = loadAppMetroConfig();
-    const electron = loadAppMetroConfig("electron");
+    const config = require(path.join(APP_DIR, "metro.config.cjs")) as MetroConfig;
+    const resolver = require(require.resolve("metro-resolver", { paths: [APP_DIR] })) as {
+      resolve: (...args: unknown[]) => unknown;
+    };
     const targets = [
-      { ...standard, platform: "ios", preferNative: true, expected: "native" as const },
-      { ...standard, platform: "android", preferNative: true, expected: "native" as const },
-      { ...standard, platform: "web", preferNative: false, expected: "web" as const },
-      { ...electron, platform: "web", preferNative: false, expected: "web" as const },
-    ];
+      { platform: "ios", preferNative: true, expected: "native" },
+      { platform: "android", preferNative: true, expected: "native" },
+      { platform: "web", preferNative: false, expected: "web" },
+    ] as const;
 
     for (const target of targets) {
       for (const item of relativeCases) {
         const ctx = createResolutionContext(
           item.origin,
-          target.config.resolver.sourceExts,
+          config.resolver.sourceExts,
           target.preferNative,
-          target.resolver,
+          resolver,
         );
-        const filePath = target.config.resolver.resolveRequest(
+        const filePath = config.resolver.resolveRequest(
           ctx,
           item.specifier,
           target.platform,

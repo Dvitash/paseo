@@ -20,7 +20,7 @@ import { isMainModule } from "./is-main-module.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const project = path.join(root, "packages/app/gpui");
-const desktopAssetsDir = path.join(root, "packages/desktop/assets");
+const desktopAssetsDir = path.join(project, "assets");
 const localRuntimePackages = ["cli", "codegen", "core", "hermes", "v8"];
 const gpuiCli = "node_modules/@react-native-gpui/cli/bin/react-native-gpui.js";
 const v8FetchBinariesScript = "node_modules/@react-native-gpui/v8/scripts/fetch-binaries.mjs";
@@ -61,7 +61,7 @@ export function renderLinuxLauncher(binaryName = "react-native-gpui-paseo-gpui")
 }
 
 export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
-  const assetsDir = path.join(repoRoot, "packages/desktop/assets");
+  const assetsDir = path.join(repoRoot, "packages/app/gpui/assets");
   const mainIconSource = path.join(assetsDir, "icon.png");
   if (!existsSync(mainIconSource)) {
     throw new Error(`Missing canonical desktop icon: ${mainIconSource}`);
@@ -84,7 +84,7 @@ export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
 }
 
 export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = root) {
-  const assetsDir = path.join(repoRoot, "packages/desktop/assets");
+  const assetsDir = path.join(repoRoot, "packages/app/gpui/assets");
   const desktopEntryPath = path.join(extractedDir, "share/applications", LINUX_DESKTOP_ENTRY_NAME);
   if (!existsSync(desktopEntryPath)) {
     throw new Error(`Extracted Linux package missing desktop entry: ${desktopEntryPath}`);

@@ -2,16 +2,15 @@
 //
 //   node assets/brand/build-app-icons.mjs
 //
-// The artwork is the white butterfly on a black tile. A desktop development build gets the same
-// tile drawn as a blueprint, so it is never mistaken for an installed app.
+// The artwork is the white butterfly on a black tile. The blueprint variant is a brand preview.
 //
 // The icons that ship are flat. Each platform masks and lights its own icons, and artwork that
 // arrives already lit ends up lit twice. The lit finish is a baked approximation of the Liquid
 // Glass material macOS draws for Icon Composer icons. It is written to app-icons/ so it stays
 // available, and nothing consumes it.
 //
-// A packaged Mac app gets its icon from the Icon Composer document in the desktop assets, which
-// macOS masks and lights itself. macOS draws a dev build's Dock icon and an .icns exactly as
+// The GPUI experiment uses an Icon Composer document, which macOS masks and lights itself.
+// macOS draws the reference preview and an .icns exactly as
 // supplied, so those carry the system's tile in the artwork. Its geometry is measured from the icon
 // macOS 27 draws for that document: the tile covers 824 of the 1024 canvas pixels and its corners
 // are continuous curves with a radius of 26.4% of the tile.
@@ -293,28 +292,6 @@ function rasterizer(svg) {
   };
 }
 
-// ICO: a directory of PNG-encoded entries. A size byte of 0 means 256.
-function encodeIco(entries) {
-  const header = Buffer.alloc(6);
-  header.writeUInt16LE(1, 2);
-  header.writeUInt16LE(entries.length, 4);
-
-  let offset = header.length + entries.length * 16;
-  const directory = entries.map(({ size, png }) => {
-    const entry = Buffer.alloc(16);
-    entry.writeUInt8(size % 256, 0);
-    entry.writeUInt8(size % 256, 1);
-    entry.writeUInt16LE(1, 4);
-    entry.writeUInt16LE(32, 6);
-    entry.writeUInt32LE(png.length, 8);
-    entry.writeUInt32LE(offset, 12);
-    offset += png.length;
-    return entry;
-  });
-
-  return Buffer.concat([header, ...directory, ...entries.map((entry) => entry.png)]);
-}
-
 function icnsElement(type, data) {
   const header = Buffer.alloc(8);
   header.write(type, 0, "latin1");
@@ -411,9 +388,9 @@ function desktopIcon(artwork, finish, tileOnCanvas) {
   );
 }
 
-async function buildDesktopIcons() {
+async function buildGpuiIcons() {
   const production = desktopIcon(PRODUCTION, "flat", WINDOWS_LINUX_TILE_ON_CANVAS);
-  const assets = "packages/desktop/assets";
+  const assets = "packages/app/gpui/assets";
 
   const pngFiles = [
     ["icon.png", 512],
@@ -426,11 +403,6 @@ async function buildDesktopIcons() {
     write(`${assets}/${file}`, await production.png(size));
   }
 
-  const icoEntries = [];
-  for (const size of [32, 16, 24, 48, 64, 256]) {
-    icoEntries.push({ size, png: await production.png(size) });
-  }
-  write(`${assets}/icon.ico`, encodeIco(icoEntries));
   write(
     `${assets}/icon.icns`,
     await encodeIcns(desktopIcon(PRODUCTION, "flat", MACOS_TILE_ON_CANVAS)),
@@ -441,10 +413,6 @@ async function buildDesktopIcons() {
   })) {
     write(`${assets}/icon.icon/${file}`, content);
   }
-  write(
-    `${assets}/icon-dev.png`,
-    await desktopIcon(BLUEPRINT, "flat", MACOS_TILE_ON_CANVAS).png(CANVAS),
-  );
 }
 
 async function buildMobileIcons() {
@@ -499,6 +467,6 @@ async function buildLitIcons() {
   }
 }
 
-await buildDesktopIcons();
+await buildGpuiIcons();
 await buildMobileIcons();
 await buildLitIcons();

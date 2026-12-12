@@ -78,19 +78,17 @@ Paseo はコーディングエージェントを管理するローカルサー�
 - [OpenCode](https://github.com/anomalyco/opencode)
 - [Pi](https://pi.dev)
 
-### デスクトップアプリ（推奨）
+### ネイティブデスクトップアプリ（Rust/GPUI）
 
-[paseo.sh/download](https://paseo.sh/download) または [GitHub のリリースページ](https://github.com/getpaseo/paseo/releases)からダウンロードしてください。アプリを開くとデーモンが自動的に起動します。追加のインストールは不要です。
-
-スマートフォンから接続するには、Settings 画面に表示される QR コードをスキャンしてください。
+デーモンは別途起動します。`packages/native/build.sh` でビルドし、`PASEO_URL` にデーモンの WebSocket URL を指定して `paseo-native` を起動してください。[開発手順](docs/development.md#native-desktop)と [Spark からの同期](docs/spark-install.md#native-desktop)を参照してください。
 
 ### CLI / ヘッドレス
 
 CLI をインストールして Paseo を起動します。
 
 ```bash
-npm install -g @getpaseo/cli
-paseo
+scripts/spark/install.sh
+~/.local/opt/paseo-own/bin/paseo
 ```
 
 ターミナルに QR コードが表示されます。どのクライアントからでも接続できます。サーバーやリモートマシンでの利用に適しています。
@@ -139,7 +137,7 @@ npx skills add getpaseo/paseo
 - `packages/server`: Paseo デーモン（エージェントプロセスのオーケストレーション、WebSocket API、MCP サーバー）
 - `packages/app`: Expo クライアント（iOS、Android、Web）
 - `packages/cli`: デーモンおよびエージェントワークフロー向け `paseo` CLI
-- `packages/desktop`: Electron デスクトップアプリ
+- `packages/native`: Rust/GPUI デスクトップアプリ
 - `packages/relay`: リモート接続用リレーパッケージ
 - `packages/website`: マーケティングサイトとドキュメント（`paseo.sh`）
 
@@ -152,7 +150,7 @@ npm run dev
 # 個別のサービスを起動
 npm run dev:server
 npm run dev:app
-npm run dev:desktop
+packages/native/build.sh
 npm run dev:website
 
 # サーバースタックをビルド

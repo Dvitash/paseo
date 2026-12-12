@@ -48,7 +48,7 @@ ExecStart=
 ExecStart=/home/dvitash/.local/opt/paseo-own/bin/paseo daemon run --home /home/dvitash/.paseo
 ```
 
-Then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`. To go back to
+Once no agents are running (`paseo ls`), run `systemctl --user daemon-reload && systemctl --user restart paseo.service`. To go back to
 upstream, delete the file and run the same commands.
 
 ## Projects board
@@ -79,8 +79,7 @@ switch starts a turn and requires a continuation prompt.
 
 To build a commit while the main checkout holds someone's uncommitted work, use a git worktree
 and let the script run its own `npm ci` there (no `--skip-ci`). Never symlink `node_modules` from
-another checkout: Expo Router then finds no route files and the exported web UI and desktop app
-fail with "No routes found".
+another checkout: Expo Router then finds no route files and the exported web UI fails with "No routes found".
 
 ## Try a build without touching the live daemon
 
@@ -96,6 +95,7 @@ curl http://127.0.0.1:6779/api/health   # {"status":"ok",...}; the web UI is at 
 ```bash
 git pull                     # or check out the commit you want
 scripts/spark/install.sh
+~/.local/opt/paseo-own/bin/paseo ls  # Wait until no agents are running before restarting.
 systemctl --user restart paseo.service
 ```
 
@@ -108,20 +108,38 @@ npm ci                       # the lockfile usually changes
 scripts/spark/install.sh
 ```
 
-## Desktop app (Linux x86_64)
+## Native desktop
 
-The desktop app does not load its UI from the daemon. It bundles the web app
-(`packages/app/dist`, as `resources/app-dist`, served over its `paseo://` scheme) and its own
-daemon. The upstream AppImage therefore never shows fork UI changes, even when it connects to the
-fork daemon. To get them, build the fork AppImage on Spark:
+The desktop is the Rust/GPUI client in `packages/native`. It connects to a running daemon via
+`PASEO_URL`; it neither starts a daemon nor loads the Expo web bundle. For a local build see
+[Development](development.md#native-desktop). To deliver a build from Spark to the Linux x86_64
+machines, use the Rust x86_64 target, its cross-linker and libraries, and a **Linux x64** Node 22
+distribution (not Spark's arm64 Node). Point `NODE_X64` at the unpacked distribution:
 
 ```bash
-scripts/spark/build-desktop-linux-x64.sh
-# -> packages/desktop/release/Paseo-x86_64.AppImage
+cd ~/Projects/paseo-own
+npm run build:client
+BUNDLE_NODE="$NODE_X64/bin/node" NODE_LICENSE="$NODE_X64/LICENSE" \
+  packages/native/build.sh x86_64-unknown-linux-gnu
+scripts/spark/paseo-native-sync stage packages/app/gpui/assets/icon.png
+scripts/spark/paseo-native-sync sync             # both, or append legion or daniel-pc
 ```
 
-The build cross-compiles from arm64: electron-builder downloads x64 Electron, node-pty ships an
-x64 prebuild, and the script first fetches the other x64 native packages the bundled daemon needs
-(sherpa-onnx, esbuild, msgpackr-extract) from `package-lock.json`. Its update feed points at
-`Dvitash/paseo` releases, so the fork app does not auto-update to upstream. The packaged-app smoke
-test only runs on a same-arch build, so start the AppImage on the laptop to check it.
+`stage` publishes the build from `packages/native/dist/x86_64-unknown-linux-gnu/`, the icon,
+launcher, desktop entry and SHA-256 manifest under `~/.local/share/paseo-native-sync/ready`.
+If the user timer is enabled, staging alone makes the release available for the next sync.
+`sync` uses rsync over noninteractive SSH with strict host key checking. It verifies the files
+under each machine's `~/.local` and never launches, quits or restarts the client. On the next
+launch, `~/.local/bin/paseo-native` runs the build in `~/.local/opt/paseo-native/` using Spark's
+tailnet WebSocket endpoint unless `PASEO_URL` is already set.
+
+To retry offline machines automatically, install the user units on Spark once:
+
+```bash
+install -Dm644 -t ~/.config/systemd/user scripts/spark/paseo-native-sync.{service,timer}
+systemctl --user daemon-reload
+systemctl --user enable --now paseo-native-sync.timer
+```
+
+The timer runs about once a minute. Check `journalctl --user -u paseo-native-sync.service` for
+`verified` or `unreachable` messages; an offline host is skipped until the next tick.

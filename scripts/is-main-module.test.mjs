@@ -11,7 +11,7 @@ test("matches the executed script on this platform", () => {
 
 test("does not match when another module is the entry point", () => {
   const scriptPath = path.resolve("scripts", "github-release.mjs");
-  const otherPath = path.resolve("scripts", "stamp-rollout.mjs");
+  const otherPath = path.resolve("scripts", "release-checksums.mjs");
   assert.equal(isMainModule(pathToFileURL(scriptPath).href, otherPath), false);
 });
 

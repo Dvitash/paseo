@@ -107,8 +107,37 @@ const PickOptionSchema = z.object({
   thumb: str,
 });
 
+export const ActionSchema = z.object({
+  id: z.string(),
+  label: z.string().catch("?"),
+  command: z.string().catch(""),
+  cwd: str,
+  icon: str,
+  choices: strs,
+  builtin: flag,
+  per_slice: flag,
+  confirm: z.union([z.string(), z.boolean()]).nullable().catch(null),
+  run: opt(
+    z
+      .object({
+        status: str,
+        started: num,
+        ended: num,
+        exit: num,
+        elapsed: num,
+        runtime: num,
+        tail: str,
+      })
+      .transform((run) => {
+        run.tail = run.status === "failed" && run.tail ? run.tail.trim().slice(-500) : null;
+        return run;
+      }),
+  ),
+});
+
 export const SliceSchema = z.object({
   id: z.string(),
+  actions: list(ActionSchema),
   status: z.string().catch("working"),
   kind: str,
   derived: flag,
@@ -152,19 +181,6 @@ export const SpawnSchema = z.object({
   title: str,
   pane: str,
   live: opt(LiveSchema),
-});
-
-export const ActionSchema = z.object({
-  id: z.string(),
-  label: z.string().catch("?"),
-  command: z.string().catch(""),
-  cwd: str,
-  icon: str,
-  choices: strs,
-  builtin: flag,
-  per_slice: flag,
-  confirm: z.union([z.string(), z.boolean()]).nullable().catch(null),
-  run: opt(z.object({ status: str, started: num, ended: num, exit: num, elapsed: num })),
 });
 
 export const CopySchema = z.object({

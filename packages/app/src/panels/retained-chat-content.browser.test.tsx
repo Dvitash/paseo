@@ -27,7 +27,6 @@ import {
   HoverCardTrigger,
   useHoverCardOpen,
 } from "@/components/ui/hover-card";
-import { RetainedChatContent as DesktopChat } from "./retained-chat-content.electron";
 import { RetainedChatContent as NativeChat } from "./retained-chat-content.native";
 import { RetainedChatContent as WebChat } from "./retained-chat-content.web";
 import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
@@ -133,38 +132,6 @@ for (const [runtime, Chat] of [
     expect(mounts).toBe(runtime === "native" ? 1 : 2);
   });
 }
-
-it("keeps eight recent desktop chats ready and suspends the least recently hidden chat", () => {
-  const chatIds = Array.from({ length: 10 }, (_, id) => id);
-  const mounts = Array<number>(10).fill(0);
-  function Content({ id }: { id: number }) {
-    const [draft] = useState(() => "draft-" + id);
-    useLayoutEffect(() => {
-      mounts[id]++;
-    }, [id]);
-    return <span>{draft}</span>;
-  }
-  const render = (selected: number) =>
-    act(() =>
-      root.render(
-        chatIds.map((id) => (
-          <RetainedPanelActivity key={id} active={id === selected}>
-            <DesktopChat>
-              <Content id={id} />
-            </DesktopChat>
-          </RetainedPanelActivity>
-        )),
-      ),
-    );
-  for (let id = 0; id < 9; id++) render(id);
-  render(0);
-  render(9);
-  render(0);
-  expect(mounts).toEqual(Array(10).fill(1));
-  render(1);
-  expect(mounts[1]).toBe(2);
-  expect(container.textContent).toContain("draft-1");
-});
 
 it("retains modified panels beyond the LRU cap and evicts them normally after save", () => {
   let mounted: string[] = [];
@@ -295,7 +262,6 @@ describe("workspace sheet environment", () => {
 for (const [runtime, Chat] of [
   ["native", NativeChat],
   ["web", WebChat],
-  ["desktop", DesktopChat],
 ] as const) {
   it(`${runtime} ignores hidden stream chunks and reads the latest transcript on reveal`, async () => {
     const serverId = `hidden-stream-${runtime}`;

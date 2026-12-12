@@ -48,8 +48,7 @@ run_stapler_with_retry() {
 }
 
 run_notarytool_submit_with_retry() {
-  # @electron/notarize merges stdout and stderr before calling JSON.parse, so
-  # keep retry attempts silent and emit only the final attempt's output.
+  # Keep retry attempts silent so callers can parse the final JSON output.
   local output
   output="$(mktemp)"
   trap 'rm -f "$output"' RETURN

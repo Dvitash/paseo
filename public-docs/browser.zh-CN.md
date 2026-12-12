@@ -1,12 +1,12 @@
 ---
 title: 浏览器自动化
-description: 在 Paseo 中给 Agent 一个真实的浏览器，用来打开页面、点击、输入并验证它们的工作。
+description: Paseo 如何把 Agent 的浏览器工具调用路由到已连接的浏览器宿主。
 nav: 概览
 ---
 
 # 浏览器自动化 {#browser-automation}
 
-Paseo 中的 Agent 可以操作真实的浏览器标签页，也就是你在 Paseo 桌面应用中看到的那些标签页。Agent 可以打开你的开发服务器、读取页面、点击走完一个流程、填写表单并截图，全程不离开你的机器。
+Paseo 中的 Agent 可以通过已连接的浏览器宿主操作标签页。Rust/GPUI 客户端不提供此宿主。请先调用 `browser_list_hosts` 确认是否有可用的宿主。
 
 这让前端工作形成了闭环：Agent 不再告诉你“这个改动应该能用”，而是打开页面亲自检查。
 
@@ -43,9 +43,9 @@ Paseo 中的 Agent 可以操作真实的浏览器标签页，也就是你在 Pas
 
 > 浏览器工具允许 Agent 访问和控制 Paseo 浏览器标签页，包括已登录的浏览器状态。只为你信任的 Agent 启用。
 
-## 目前仅限桌面端 {#desktop-only-for-now}
+## 需要浏览器宿主 {#browser-host-required}
 
-浏览器标签页由 Paseo 桌面应用承载。daemon 本身不运行浏览器：它把工具调用路由到已连接的桌面应用，没有已连接的桌面应用时返回错误。通信协议与宿主无关，因此以后其他宿主也可以承载同样的工具。
+daemon 只负责路由工具调用，本身不运行浏览器。仅启用工具不会打开标签页。没有兼容宿主时，需要标签页的调用会返回 `browser_no_host`。
 
 ## Agent 如何看到页面 {#how-an-agent-sees-a-page}
 
@@ -66,7 +66,7 @@ Paseo 中的 Agent 可以操作真实的浏览器标签页，也就是你在 Pas
 ## 架构 {#architecture}
 
 ```
-agent ──MCP──▶ daemon (broker) ──▶ browser host (desktop app) ──▶ webview
+agent ──MCP──▶ daemon (broker) ──▶ browser host ──▶ webview
 ```
 
 - **按工作区隔离的标签页。** Agent 只能看到和控制自己工作区中的标签页。新标签页在后台打开，不会抢走你的焦点。

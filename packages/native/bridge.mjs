@@ -104,7 +104,7 @@ const terminal = installTerminal(
   },
   core,
 );
-const plugins = installPlugins(client, emit, core);
+const plugins = installPlugins(client, emit, core, upload);
 let voiceId;
 const voice = installVoice(core, (event) => {
   if (event.state === "idle" && voiceId === event.id) voiceId = undefined;
@@ -570,6 +570,10 @@ async function upload(files) {
   return attachments;
 }
 
+async function prompt({ text, files, refs }) {
+  return withHistoryFiles(text, await upload(files), refs);
+}
+
 function created(id, agent) {
   const current = agents.get(agent.id);
   if (!current || agent.updatedAt > current.updatedAt) setAgent(agent);
@@ -657,7 +661,7 @@ async function handle(command) {
       return;
     case "open":
       if (!chats.has(id)) {
-        chats.set(id, new AgentTimeline(id, client, emit, error));
+        chats.set(id, new AgentTimeline(id, client, emit, error, command.resume));
         trackFeed?.open(id);
       }
       return;
@@ -738,11 +742,7 @@ async function handle(command) {
     case "fork":
       return importSession(command);
     case "create": {
-      const files = await upload(command.files);
-      const { text, attachments } = withHistoryFiles(
-        command.text,
-        command.context ? [command.context, ...(files ?? [])] : files,
-      );
+      const { text, attachments } = await prompt(command);
       const agent = await core.createAgent({
         config: {
           provider,
@@ -753,7 +753,7 @@ async function handle(command) {
         },
         initialPrompt: text,
         clientMessageId: randomUUID(),
-        attachments,
+        attachments: command.context ? [command.context, ...(attachments ?? [])] : attachments,
       });
       created(id, agent);
       return;
@@ -772,7 +772,7 @@ async function handle(command) {
           throw new Error("Update the Paseo host to queue messages");
         }
       }
-      const { text, attachments } = withHistoryFiles(command.text, await upload(command.files));
+      const { text, attachments } = await prompt(command);
       const options = { attachments };
       if (command.queue) options.activeTurnBehavior = "queue";
       if (provider && provider !== agents.get(id)?.provider) {

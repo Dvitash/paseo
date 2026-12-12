@@ -72,19 +72,17 @@ Paseo는 코딩 에이전트를 관리하는 로컬 서버인 데몬을 실행�
 - [OpenCode](https://github.com/anomalyco/opencode)
 - [Pi](https://pi.dev)
 
-### 데스크톱 앱(권장)
+### 네이티브 데스크톱 앱(Rust/GPUI)
 
-[paseo.sh/download](https://paseo.sh/download) 또는 [GitHub 릴리스 페이지](https://github.com/getpaseo/paseo/releases)에서 다운로드하세요. 앱을 열면 데몬이 자동으로 시작됩니다. 별도로 설치할 것은 없습니다.
-
-휴대폰에서 연결하려면 **설정 → 호스트 → 기기 페어링**을 여세요.
+데몬을 별도로 시작하세요. `packages/native/build.sh`로 빌드한 뒤 `PASEO_URL`에 데몬의 WebSocket 주소를 지정하고 `paseo-native`를 실행하세요. [개발 안내](docs/development.md#native-desktop)와 [Spark 동기화](docs/spark-install.md#native-desktop)를 참고하세요.
 
 ### CLI / 헤드리스 환경
 
 CLI를 설치하고 Paseo를 시작하세요.
 
 ```bash
-npm install -g @getpaseo/cli
-paseo
+scripts/spark/install.sh
+~/.local/opt/paseo-own/bin/paseo
 ```
 
 Paseo가 로컬에서 시작된 뒤 기기 페어링을 위한 종단 간 암호화 릴레이를 켤지 묻습니다. 거절하면 TCP, Tailscale 또는 다른 VPN으로 직접 연결할 수 있습니다. 이 방식은 서버나 원격 머신에서 유용합니다.
@@ -149,7 +147,7 @@ npx skills add getpaseo/paseo
 - `packages/server`: Paseo 데몬(에이전트 프로세스 오케스트레이션, WebSocket API, MCP 서버 제공)
 - `packages/app`: Expo 클라이언트(iOS, Android, 웹)
 - `packages/cli`: `paseo` CLI(데몬과 에이전트 워크플로)
-- `packages/desktop`: Electron 데스크톱 앱
+- `packages/native`: Rust/GPUI 데스크톱 앱
 - `packages/relay`: 데몬과 클라이언트가 쓰는 릴레이 전송 및 암호화 패키지
 - `packages/website`: 마케팅 사이트 및 문서(`paseo.sh`)
 
@@ -162,7 +160,7 @@ npm run dev
 # 개별 환경 실행
 npm run dev:server
 npm run dev:app
-npm run dev:desktop
+packages/native/build.sh
 npm run dev:website
 
 # 서버 스택 빌드

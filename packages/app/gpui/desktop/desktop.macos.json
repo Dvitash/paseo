@@ -1,5 +1,5 @@
 {
-  "icon": "../../../desktop/assets/icon.icns",
+  "icon": "../assets/icon.icns",
   "window": {
     "trafficLightPosition": { "x": 16, "y": 10 }
   },

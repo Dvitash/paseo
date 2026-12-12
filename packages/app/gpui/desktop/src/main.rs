@@ -18,9 +18,8 @@ fn main() {
     )
     .js_engine("v8")
     .dev_menu(true)
-    // On macOS, disable GPUI canvas glyph dilation (matching Electron's
-    // `-webkit-font-smoothing: antialiased`) without modifying `AppleFontSmoothing`
-    // or thinning native AppKit menus; no-op on other platforms.
+    // On macOS, disable GPUI canvas glyph dilation without modifying
+    // `AppleFontSmoothing` or thinning native AppKit menus; no-op on other platforms.
     .font_smoothing(false);
     let app_id = config.app_id.clone();
     let config = config.configure_window(move |options| {
@@ -39,7 +38,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 fn linux_window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
-    const ICON_BYTES: &[u8] = include_bytes!("../../../../desktop/assets/128x128.png");
+    const ICON_BYTES: &[u8] = include_bytes!("../../assets/128x128.png");
     let decoded = image::load_from_memory_with_format(ICON_BYTES, image::ImageFormat::Png).ok()?;
     Some(std::sync::Arc::new(decoded.to_rgba8()))
 }

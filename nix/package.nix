@@ -35,13 +35,7 @@ buildNpmPackage rec {
       && !(lib.hasPrefix "/packages/app/ios" relPath)
       && !(lib.hasPrefix "/packages/website/src" relPath)
       && !(lib.hasPrefix "/packages/website/public" relPath)
-      && !(lib.hasPrefix "/packages/desktop/src" relPath)
-      && !(lib.hasPrefix "/packages/desktop/src-tauri" relPath)
-      # Documentation, CI definitions and agent/editor configuration. None of
-      # these reach the build. Excluding them here also matters for the desktop
-      # derivation, which inherits this package's npmDeps: leaving them in makes
-      # a docs-only commit produce a new npm-deps .drv, and so a new desktop
-      # .drv, and so a full rebuild for a byte-identical result.
+      # Documentation, CI definitions and agent/editor configuration do not reach the build.
       && !(lib.hasPrefix "/docs" relPath)
       && !(lib.hasPrefix "/.github" relPath)
       && !(lib.hasPrefix "/.agents" relPath)
@@ -64,7 +58,7 @@ buildNpmPackage rec {
   nodejs = nodejs_22;
 
   # Default hash lives in nix/npm-deps.hash (see arg default above).
-  # CI auto-updates that file when package-lock.json changes (see .github/workflows/).
+  # Run scripts/update-nix.sh when package-lock.json changes; CI verifies the hash.
   inherit npmDepsHash;
 
   # Prevent onnxruntime-node's install script from running during automatic

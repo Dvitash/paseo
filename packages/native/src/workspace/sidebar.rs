@@ -189,6 +189,8 @@ impl Workspace {
             }
         }
         self.agents = agents;
+        self.plugins
+            .update(cx, |v, cx| v.update_models(&self.agents, &self.models, cx));
         if self.cwd.is_empty() {
             self.cwd = self
                 .folders
