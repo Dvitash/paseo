@@ -162,6 +162,8 @@ pub(super) struct Navigation {
     pub tabs: Vec<String>,
     pub visible: Vec<String>,
     pub pane: usize,
+    // A parent can have several forks. Return to the most recently viewed pair.
+    pub forks: Vec<[String; 2]>,
 }
 
 impl Navigation {
@@ -169,18 +171,70 @@ impl Navigation {
         self.visible.get(self.pane).map(String::as_str)
     }
 
+    fn showing_fork(&self) -> bool {
+        self.visible.len() == 2 && self.forks.iter().any(|pair| pair == &self.visible[..])
+    }
+
+    fn show_fork(&mut self, pair: [String; 2], pane: usize) {
+        self.visible.clear();
+        self.visible.extend_from_slice(&pair);
+        self.pane = pane;
+        self.forks.push(pair);
+    }
+
+    pub fn fork(&mut self, parent: &str, child: &str) -> bool {
+        if !self.tabs.iter().any(|tab| tab == child) {
+            self.tabs.push(child.into());
+        }
+        let pair = [parent.into(), child.into()];
+        if self.active() == Some(parent) || self.active() == Some(child) {
+            self.show_fork(pair, 1);
+            true
+        } else {
+            // The user switched tabs while the daemon was copying the session.
+            self.forks.push(pair);
+            false
+        }
+    }
+
+    pub fn restore_legacy_fork(&mut self, parent: &str, pane: usize) {
+        let pair = [parent.into(), self.visible[pane].clone()];
+        if self.pane == pane || self.active() == Some(parent) {
+            self.show_fork(pair, usize::from(self.pane == pane));
+        } else {
+            self.forks.push(pair);
+            self.visible.remove(pane);
+            self.pane = 0;
+        }
+    }
+
     pub fn select(&mut self, id: &str) {
         if let Some(pane) = self.visible.iter().position(|other| other == id) {
             self.pane = pane;
             return;
         }
+        if let Some(index) = self.forks.iter().rposition(|[a, b]| a == id || b == id) {
+            let pair = self.forks.remove(index);
+            let pane = usize::from(pair[1] == id);
+            self.show_fork(pair, pane);
+            return;
+        }
+        if self.showing_fork() {
+            self.visible.truncate(1);
+            self.pane = 0;
+        }
+        self.select_pane(id, self.pane);
+    }
+
+    fn select_pane(&mut self, id: &str, pane: usize) {
+        self.pane = pane;
         if !self.tabs.iter().any(|tab| tab == id) {
             self.tabs.push(id.to_owned());
         }
-        if self.visible.is_empty() {
+        if pane == self.visible.len() {
             self.visible.push(id.to_owned());
         } else {
-            self.visible[self.pane] = id.to_owned();
+            id.clone_into(&mut self.visible[self.pane]);
         }
     }
 
@@ -189,13 +243,24 @@ impl Navigation {
             return;
         };
         self.tabs.remove(index);
+        let fork = self.showing_fork();
+        self.forks.retain(|[a, b]| a != id && b != id);
         if let Some(pane) = self.visible.iter().position(|tab| tab == id) {
+            if fork {
+                self.visible.remove(pane);
+                self.pane = 0;
+                return;
+            }
             let replacement = self.tabs[index..]
                 .iter()
                 .chain(self.tabs[..index].iter().rev())
                 .find(|tab| !self.visible.contains(tab));
             if let Some(other) = replacement {
-                self.visible[pane] = other.clone();
+                if self.visible.len() == 1 {
+                    self.select(&other.clone());
+                } else {
+                    self.visible[pane].clone_from(other);
+                }
             } else {
                 self.visible.remove(pane);
                 self.pane = 0;
@@ -204,17 +269,25 @@ impl Navigation {
     }
 
     pub fn split(&mut self, id: &str) {
-        if self.visible.len() == 1 && self.active() != Some(id) {
-            self.visible.push(id.to_owned());
+        if let Some(pane) = self.visible.iter().position(|tab| tab == id) {
+            self.pane = pane;
+            return;
         }
-        self.select(id);
-        if !self.tabs.iter().any(|tab| tab == id) {
-            self.tabs.push(id.to_owned());
+        if self.showing_fork() {
+            self.visible.remove(1 - self.pane);
+            self.pane = 0;
         }
+        let pane = if self.visible.len() == 1 {
+            1
+        } else {
+            self.pane
+        };
+        self.select_pane(id, pane);
     }
 
     pub fn unsplit(&mut self) {
         if self.visible.len() == 2 {
+            self.forks.retain(|pair| pair != &self.visible[..]);
             self.visible.remove(1 - self.pane);
             self.pane = 0;
         }
@@ -261,6 +334,90 @@ mod tests {
             trail.step(Forward, |id| id == "other"),
             Some(Visit::Tab("other".into()))
         );
+    }
+
+    #[test]
+    fn fork_follows_only_its_parent_and_child() {
+        let mut nav = Navigation::default();
+        nav.select("other");
+        nav.select("parent");
+        nav.fork("parent", "child");
+        assert_eq!(nav.visible, ["parent", "child"]);
+        assert_eq!(nav.active(), Some("child"));
+        nav.select("other");
+        assert_eq!(nav.visible, ["other"]);
+        nav.select("parent");
+        assert_eq!(nav.visible, ["parent", "child"]);
+        assert_eq!(nav.active(), Some("parent"));
+        nav.select("local:draft");
+        assert_eq!(nav.visible, ["local:draft"]);
+        nav.select("child");
+        assert_eq!(nav.visible, ["parent", "child"]);
+        assert_eq!(nav.active(), Some("child"));
+        nav.select(BOARD);
+        assert_eq!(nav.visible, [BOARD]);
+    }
+
+    #[test]
+    fn forks_do_not_replace_each_other_or_steal_focus() {
+        let mut nav = Navigation::default();
+        nav.select("one");
+        nav.select("two");
+        assert!(!nav.fork("one", "a"));
+        assert_eq!(nav.visible, ["two"]);
+        nav.fork("two", "b");
+        nav.select("one");
+        assert_eq!(nav.visible, ["one", "a"]);
+        nav.fork("one", "c");
+        assert_eq!(nav.visible, ["one", "c"]);
+        nav.select("a");
+        nav.select("b");
+        assert_eq!(nav.visible, ["two", "b"]);
+        nav.select("one");
+        assert_eq!(nav.visible, ["one", "a"]);
+    }
+
+    #[test]
+    fn closing_or_collapsing_a_fork_leaves_a_single_chat() {
+        for close in ["parent", "child"] {
+            let mut nav = Navigation::default();
+            nav.select("other");
+            nav.select("parent");
+            nav.fork("parent", "child");
+            nav.close(close);
+            let remaining = if close == "parent" { "child" } else { "parent" };
+            assert_eq!(nav.visible, [remaining]);
+            nav.select("other");
+            nav.select(remaining);
+            assert_eq!(nav.visible, [remaining]);
+            nav.fork(remaining, "next");
+            nav.unsplit();
+            nav.select(remaining);
+            assert_eq!(nav.visible, [remaining]);
+            nav.select("next");
+            assert_eq!(nav.visible, ["next"]);
+        }
+    }
+
+    #[test]
+    fn restores_a_leaked_split_without_pairing_the_unrelated_chat() {
+        let mut nav = Navigation::default();
+        nav.select("parent");
+        nav.select("other");
+        nav.split("child");
+        nav.select("other");
+        nav.restore_legacy_fork("parent", 1);
+        assert_eq!(nav.visible, ["other"]);
+        nav.select("child");
+        assert_eq!(nav.visible, ["parent", "child"]);
+        let mut nav = Navigation::default();
+        nav.select("parent");
+        nav.split("child");
+        nav.select("parent");
+        nav.restore_legacy_fork("parent", 1);
+        assert_eq!(nav.active(), Some("parent"));
+        nav.select("other");
+        assert_eq!(nav.visible, ["other"]);
     }
 
     #[test]

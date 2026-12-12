@@ -466,6 +466,13 @@ impl Workspace {
                         .update(cx, |v, cx| v.event(&event, window, cx));
                     if self.docked_agent() == Some(id) && self.board_chat.is_none() {
                         self.show_board_chat(agent, window, cx);
+                    } else if event["fork"] == true && self.nav.tabs.iter().any(|tab| tab == id) {
+                        self.ensure_tab(agent, window, cx);
+                        if self.nav.fork(id, agent) {
+                            self.focus_active(window, cx);
+                        } else {
+                            self.remember();
+                        }
                     } else if self.nav.active() == Some(id) {
                         self.open(agent, true, window, cx);
                     }
@@ -739,6 +746,26 @@ impl Workspace {
         {
             self.nav.select(id);
         }
+        if let Some(pairs) = event["forks"].as_array() {
+            for pair in pairs {
+                if let (Some(parent), Some(child)) = (pair[0].as_str(), pair[1].as_str())
+                    && self.tabs.contains_key(parent)
+                    && self.tabs.contains_key(child)
+                {
+                    self.nav.forks.push([parent.into(), child.into()]);
+                }
+            }
+        } else if self.nav.visible.len() == 2 {
+            // Older layouts could leave a fork beside an unrelated chat.
+            for (pane, child) in self.nav.visible.iter().enumerate().rev() {
+                if let Some(parent) = self.agents.get(child).and_then(|a| a["parentId"].as_str())
+                    && self.tabs.contains_key(parent)
+                {
+                    self.nav.restore_legacy_fork(parent, pane);
+                    break;
+                }
+            }
+        }
         self.focus_active(window, cx);
     }
 
@@ -753,7 +780,7 @@ impl Workspace {
     fn remember(&self) {
         self.sender.send(json!({
             "type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active(),
-            "watching":self.watching, "boardChat":self.board_chat,
+            "forks":self.nav.forks, "watching":self.watching, "boardChat":self.board_chat,
             "display":{
                 "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
                 "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom()

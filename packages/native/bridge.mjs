@@ -83,6 +83,7 @@ function saveLayout() {
     tabs,
     visible,
     active: layout.active && tab(layout.active)?.id,
+    forks: layout.forks,
     display: layout.display,
   };
   const temp = `${layoutPath}.${process.pid}.tmp`;
@@ -574,11 +575,11 @@ async function prompt({ text, files, refs }) {
   return withHistoryFiles(text, await upload(files), refs);
 }
 
-function created(id, agent) {
+function created(id, agent, fork = false) {
   const current = agents.get(agent.id);
   if (!current || agent.updatedAt > current.updatedAt) setAgent(agent);
   publishDirectory();
-  emit({ type: "created", id, agentId: agent.id });
+  emit({ type: "created", id, agentId: agent.id, fork });
 }
 
 async function importSession({ id, type, provider, sessionId, cwd }) {
@@ -597,7 +598,7 @@ async function importSession({ id, type, provider, sessionId, cwd }) {
     workspaceId: parent?.workspaceId,
     ...(fork ? { fork: true, labels: { [PARENT_AGENT_ID_LABEL]: id } } : {}),
   });
-  created(id, agent);
+  created(id, agent, fork);
 }
 
 // A send immediately following a model change must wait for the daemon's
