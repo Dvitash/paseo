@@ -64,6 +64,7 @@ struct Message {
     duration: SharedString,
     metrics: Vec<SharedString>,
     files: Vec<Value>,
+    parts: Vec<Value>,
 }
 
 impl Message {
@@ -103,6 +104,7 @@ impl Message {
             time: get("time"),
             duration: get("duration"),
             files: array(raw, "files").to_vec(),
+            parts: array(raw, "parts").to_vec(),
             metrics: array(raw, "metrics")
                 .iter()
                 .map(|metric| {
@@ -907,7 +909,21 @@ impl Chat {
                                     .p(px(16.))
                                     .text_size(px(15.))
                                     .line_height(px(21.))
-                                    .child(row.msg.text.clone()),
+                                    .when_else(
+                                        row.msg.parts.is_empty(),
+                                        |d| d.child(row.msg.text.clone()),
+                                        |d| {
+                                            d.child(crate::composer::sent_pills(
+                                                &row.msg.parts,
+                                                |id| match self.files.get(id) {
+                                                    Some(FileView::Ready(view)) => {
+                                                        Some(view.clone())
+                                                    }
+                                                    _ => None,
+                                                },
+                                            ))
+                                        },
+                                    ),
                             )
                         })
                         .child(

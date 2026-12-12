@@ -4,6 +4,44 @@ use gpui_component::input::InputState;
 use crate::preview::Preview;
 use crate::style::{ACCENT, px};
 
+const ADVANCE: f32 = 4.8;
+
+pub(crate) fn sent_pills(
+    parts: &[serde_json::Value],
+    preview: impl Fn(&str) -> Option<Entity<Preview>>,
+) -> Div {
+    let mut text = String::new();
+    let mut entries = Vec::new();
+    for part in parts {
+        text.push_str(part["before"].as_str().unwrap_or_default());
+        if let Some(label) = part["label"].as_str() {
+            entries.push((
+                text.len(),
+                part["id"].as_str().and_then(&preview),
+                SharedString::new(label),
+            ));
+            text.push('\u{10e000}');
+        }
+    }
+    let body = StyledText::new(text);
+    let layout = body.layout().clone();
+    div().relative().child(body).child(
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, cx| {
+                for (index, view, label) in entries {
+                    if let Some(origin) = layout.position_for_index(index) {
+                        let slot = Bounds::new(origin, size(px(15.) * ADVANCE, px(21.)));
+                        paint(slot.inset(px(1.5)), view.as_ref(), label, window, cx);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
 pub(super) fn layer(
     input: Entity<InputState>,
     entries: Vec<(usize, Entity<Preview>, String)>,
@@ -30,7 +68,7 @@ pub(super) fn layer(
                             continue;
                         }
                         let em = window.text_style().font_size.to_pixels(window.rem_size());
-                        slot.size.width = em * 5.5;
+                        slot.size.width = em * ADVANCE;
                     }
                     if scroll.is_none() {
                         scroll = scroll_y(bounds, slot, |y| {
@@ -44,7 +82,7 @@ pub(super) fn layer(
                     let clip = chip.intersect(&bounds);
                     if !clip.is_empty() {
                         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                            paint(chip, &preview, label.into(), window, cx);
+                            paint(chip, Some(&preview), label.into(), window, cx);
                         });
                     }
                 }
@@ -91,7 +129,7 @@ fn scroll_y(
 
 fn paint(
     chip: Bounds<Pixels>,
-    preview: &Entity<Preview>,
+    preview: Option<&Entity<Preview>>,
     label: SharedString,
     window: &mut Window,
     cx: &mut App,
@@ -109,7 +147,7 @@ fn paint(
         point(chip.left() + px(4.), chip.center().y - px(8.)),
         size(px(16.), px(16.)),
     );
-    if let Some(image) = preview.read(cx).thumbnail() {
+    if let Some(image) = preview.and_then(|view| view.read(cx).thumbnail()) {
         let fitted = ObjectFit::Contain.get_bounds(icon, image.size(0));
         let _ = window.paint_image(fitted, px(2.).into(), image, 0, false);
     } else {

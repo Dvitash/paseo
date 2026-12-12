@@ -1,6 +1,6 @@
 use super::*;
 
-// assets/slots.ttf maps U+10E000..U+10E7FF to blank 5.5em advances. Each pill
+// assets/slots.ttf maps U+10E000..U+10E7FF to blank 4.8em advances. Each pill
 // occupies one scalar, so the editor handles wrap, cut, undo and Backspace.
 const FIRST: u32 = 0x10e000;
 const CAPACITY: usize = 2048;

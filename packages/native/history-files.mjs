@@ -136,15 +136,25 @@ function popUpload(lines) {
 
 // Only replace references backed by an attachment. Literal examples in
 // ordinary messages must survive, and providers still receive the original.
-function displayReferences(text, files) {
+function displayReferences(text, files, parts) {
   if (!files.length || !text.includes("<")) return text;
   const images = files.filter(
     (file) => file.role === "image" || file.mimeType?.startsWith("image/"),
   );
-  return text.replace(/<image (\d+)>|<file (\d+): ([^>]+)>/g, (raw, image, file, name) => {
-    if (image) return images[Number(image) - 1] ? `🖼️ ${image}` : raw;
-    return files.some((entry) => entry.fileName === name) ? `📎 ${name}` : raw;
-  });
+  let start = 0;
+  const result = text.replace(
+    /<image (\d+)>|<file (\d+): ([^>]+)>/g,
+    (raw, image, file, name, offset) => {
+      const entry = image ? images[Number(image) - 1] : files.find((f) => f.fileName === name);
+      if (!entry) return raw;
+      const label = image ? `Image ${image}` : `File ${file}`;
+      parts?.push({ before: text.slice(start, offset), id: entry.id, label });
+      start = offset + raw.length;
+      return `[${label}]`;
+    },
+  );
+  if (parts?.length) parts.push({ before: text.slice(start) });
+  return result;
 }
 
 function splitUploads(text) {
@@ -177,7 +187,8 @@ export function userMessage(item) {
   };
   for (const image of item.images ?? []) if (validUpload(image)) add(image);
   for (const document of documents) add(document);
-  return { kind: "user", text: displayReferences(text, files), files };
+  const parts = [];
+  return { kind: "user", text: displayReferences(text, files, parts), files, parts };
 }
 
 async function download(core, file, path, signal) {

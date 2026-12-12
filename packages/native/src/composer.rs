@@ -1,6 +1,7 @@
 mod files;
 mod pills;
 pub(crate) use files::FileInput;
+pub(crate) use pills::sent_pills;
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
