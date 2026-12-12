@@ -1,0 +1,567 @@
+mod navigation;
+mod sidebar;
+mod views;
+
+use crate::{
+    bridge::{self, Sender},
+    chat::Chat,
+    composer::Composer,
+    plugins::{PluginAction, Plugins},
+    terminal::Terminal,
+};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Icon, IconName, h_flex,
+    input::{Input, InputEvent, InputState},
+    resizable::{h_resizable, resizable_panel},
+    v_flex,
+};
+use navigation::Navigation;
+use serde_json::{Value, json};
+use sidebar::Row;
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    path::Path,
+};
+
+const BG: u32 = 0x101216;
+const SIDE: u32 = 0x15181e;
+const LINE: u32 = 0x2a303b;
+const FG: u32 = 0xe3e7ef;
+const SOFT: u32 = 0x939dac;
+const ACCENT: u32 = 0x83b5ff;
+const GREEN: u32 = 0x57d6a2;
+const HOVER: u32 = 0x242932;
+const BOARD: &str = "paseo:projects";
+
+actions!(
+    paseo,
+    [
+        NewChat,
+        NewTerminal,
+        CloseTab,
+        Split,
+        ToggleSidebar,
+        Search,
+        Next,
+        Previous,
+        OpenProjects,
+        Quit
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-a", NewChat, None),
+        KeyBinding::new("ctrl-shift-t", NewTerminal, None),
+        KeyBinding::new("alt-w", CloseTab, None),
+        KeyBinding::new("ctrl-\\", Split, None),
+        KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-k", Search, None),
+        KeyBinding::new("ctrl-tab", Next, None),
+        KeyBinding::new("ctrl-shift-tab", Previous, None),
+        KeyBinding::new("ctrl-shift-p", OpenProjects, None),
+        KeyBinding::new("ctrl-q", Quit, None),
+    ]);
+}
+
+fn string<'a>(event: &'a Value, key: &str) -> &'a str {
+    event[key].as_str().unwrap_or_default()
+}
+
+fn folder(cwd: &str) -> &str {
+    Path::new(cwd)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(cwd)
+}
+
+struct Conversation {
+    composer: Entity<Composer>,
+    chat: Option<Entity<Chat>>,
+}
+
+enum Page {
+    Conversation(Conversation),
+    Terminal(Entity<Terminal>),
+    Projects,
+}
+
+struct Tab {
+    cwd: String,
+    page: Page,
+}
+
+pub struct Workspace {
+    sender: Sender,
+    focus: FocusHandle,
+    nav: Navigation,
+    tabs: HashMap<String, Tab>,
+    serial: u64,
+    cwd: String,
+    connected: bool,
+    status: String,
+    error: Option<String>,
+    confirm_archive: Option<String>,
+    plugins: Entity<Plugins>,
+    board_visible: bool,
+    watching: Vec<String>,
+    stats: String,
+    agents: HashMap<String, Value>,
+    order: Vec<String>,
+    folders: Vec<(String, String)>,
+    models: Value,
+    search: Entity<InputState>,
+    path: Entity<InputState>,
+    path_for_terminal: Option<bool>,
+    sidebar_hidden: bool,
+    collapsed: HashSet<String>,
+    rows: Vec<Row>,
+    list_scroll: UniformListScrollHandle,
+    tab_scroll: ScrollHandle,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (sender, events) = bridge::connect();
+        let plugins = cx.new(|cx| Plugins::new(sender.clone(), cx));
+        cx.subscribe_in(
+            &plugins,
+            window,
+            |this, _, action, window, cx| match action {
+                PluginAction::OpenAgent(id) => this.open(id, false, window, cx),
+                PluginAction::NewChat(cwd) => this.create(cwd.clone(), false, false, window, cx),
+            },
+        )
+        .detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a chat or folder"));
+        cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
+            InputEvent::Change => {
+                this.filter(cx);
+                this.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                if let Some(id) = this.rows.iter().find_map(|row| match row {
+                    Row::Agent(id) => Some(id.clone()),
+                    _ => None,
+                }) {
+                    this.open(&id, false, window, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        let path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Absolute path on the daemon"));
+        cx.subscribe_in(&path, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.accept_path(window, cx);
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        cx.spawn_in(window, async move |view, cx| {
+            while let Ok(event) = events.recv().await {
+                if view
+                    .update_in(cx, |view, window, cx| {
+                        view.receive(event, window, cx);
+                        for _ in 0..31 {
+                            let Ok(next) = events.try_recv() else { break };
+                            view.receive(next, window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            sender,
+            focus,
+            plugins,
+            search,
+            path,
+            nav: Navigation::default(),
+            tabs: HashMap::new(),
+            serial: 0,
+            cwd: env::var("PASEO_CWD").unwrap_or_default(),
+            connected: false,
+            status: "Connecting…".into(),
+            error: None,
+            confirm_archive: None,
+            board_visible: false,
+            watching: Vec::new(),
+            stats: String::new(),
+            agents: HashMap::new(),
+            order: Vec::new(),
+            folders: Vec::new(),
+            models: Value::Null,
+            path_for_terminal: None,
+            sidebar_hidden: false,
+            collapsed: HashSet::new(),
+            rows: Vec::new(),
+            list_scroll: UniformListScrollHandle::new(),
+            tab_scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn receive(&mut self, event: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = string(&event, "type");
+        let id = string(&event, "id");
+        match kind {
+            "status" => {
+                self.connected = event["connected"] == true;
+                self.status = string(&event, "message").to_owned();
+                if self.connected {
+                    self.error = None;
+                }
+            }
+            "directory" => {
+                self.directory(event, window, cx);
+            }
+            "layout" if self.tabs.is_empty() => self.restore(&event, window, cx),
+            "archived" => self.close(id, window, cx),
+            "models" => {
+                for tab in self.tabs.values() {
+                    if let Page::Conversation(view) = &tab.page {
+                        view.composer
+                            .update(cx, |v, cx| v.event(&event, window, cx));
+                    }
+                }
+                self.models = event;
+                return;
+            }
+            "created" => {
+                let agent = string(&event, "agentId");
+                let Some(tab) = self.tabs.get(id) else { return };
+                let Page::Conversation(view) = &tab.page else {
+                    return;
+                };
+                let draft = view.chat.is_none();
+                if draft && self.tabs.contains_key(agent) {
+                    self.close(id, window, cx);
+                    self.open(agent, false, window, cx);
+                } else if draft {
+                    let cwd = tab.cwd.clone();
+                    let view = self.conversation(agent, &cwd, false, window, cx);
+                    self.tabs.remove(id);
+                    self.tabs.insert(agent.into(), view);
+                    for key in self.nav.tabs.iter_mut().chain(&mut self.nav.visible) {
+                        if key == id {
+                            *key = agent.into();
+                        }
+                    }
+                    if self.nav.active() == Some(agent) {
+                        self.focus_active(window, cx);
+                    } else {
+                        self.sync_visible();
+                    }
+                } else {
+                    view.composer
+                        .update(cx, |v, cx| v.event(&event, window, cx));
+                    self.open(agent, true, window, cx);
+                }
+            }
+            "error" | "history" | "rows" | "permissions" | "plugin.look" | "sessions" | "sent" => {
+                if let Some(Tab {
+                    page: Page::Conversation(view),
+                    ..
+                }) = self.tabs.get(id)
+                {
+                    if matches!(kind, "error" | "sent" | "sessions") {
+                        view.composer
+                            .update(cx, |v, cx| v.event(&event, window, cx));
+                    }
+                    if let Some(chat) = &view.chat
+                        && !matches!(kind, "sent" | "sessions")
+                    {
+                        chat.update(cx, |v, cx| v.event(&event, cx));
+                    }
+                }
+                if kind != "error" {
+                    return;
+                }
+                self.error = Some(string(&event, "message").to_owned());
+            }
+            _ if kind.starts_with("terminal.") => {
+                if let Some(Tab {
+                    page: Page::Terminal(terminal),
+                    ..
+                }) = self.tabs.get(id)
+                {
+                    terminal.update(cx, |v, cx| v.event(&event, cx));
+                }
+                return;
+            }
+            _ if kind.starts_with("plugin.") => {
+                self.plugins.update(cx, |v, cx| v.event(&event, cx));
+                if kind != "plugin.stats" || self.stats == string(&event, "summary") {
+                    return;
+                }
+                self.stats = string(&event, "summary").to_owned();
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn conversation(
+        &self,
+        id: &str,
+        cwd: &str,
+        draft: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Tab {
+        let composer = cx.new(|cx| {
+            Composer::new(
+                id.into(),
+                cwd.into(),
+                draft,
+                self.sender.clone(),
+                window,
+                cx,
+            )
+        });
+        composer.update(cx, |v, cx| {
+            if !self.models.is_null() {
+                v.event(&self.models, window, cx);
+            }
+            if let Some(agent) = self.agents.get(id) {
+                v.event(agent, window, cx);
+            }
+        });
+        let chat = (!draft).then(|| cx.new(|cx| Chat::new(id.into(), self.sender.clone(), cx)));
+        Tab {
+            cwd: cwd.into(),
+            page: Page::Conversation(Conversation { composer, chat }),
+        }
+    }
+
+    fn open(&mut self, id: &str, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.contains_key(id) {
+            let tab = if id == BOARD {
+                Tab {
+                    cwd: String::new(),
+                    page: Page::Projects,
+                }
+            } else {
+                let cwd = self
+                    .agents
+                    .get(id)
+                    .map(|a| string(a, "cwd"))
+                    .unwrap_or(&self.cwd);
+                self.conversation(id, cwd, false, window, cx)
+            };
+            self.tabs.insert(id.into(), tab);
+        }
+        if split {
+            self.nav.split(id);
+        } else {
+            self.nav.select(id);
+        }
+        self.focus_active(window, cx);
+    }
+
+    fn restore(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        for entry in event["tabs"].as_array().into_iter().flatten() {
+            let id = string(entry, "id");
+            if self.tabs.contains_key(id) {
+                continue;
+            }
+            let tab = if id == BOARD {
+                Tab {
+                    cwd: String::new(),
+                    page: Page::Projects,
+                }
+            } else if id.starts_with("pty:") {
+                let cwd = string(entry, "cwd").to_owned();
+                let term = cx.new(|cx| {
+                    Terminal::new(id.into(), cwd.clone(), self.sender.clone(), window, cx)
+                });
+                Tab {
+                    cwd,
+                    page: Page::Terminal(term),
+                }
+            } else if let Some(agent) = self.agents.get(id) {
+                self.conversation(id, string(agent, "cwd"), false, window, cx)
+            } else {
+                continue;
+            };
+            self.tabs.insert(id.into(), tab);
+            self.nav.tabs.push(id.into());
+        }
+        for id in event["visible"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(2)
+        {
+            if self.tabs.contains_key(id) {
+                self.nav.split(id);
+            }
+        }
+        if self.nav.visible.is_empty()
+            && let Some(id) = self.nav.tabs.first().cloned()
+        {
+            self.nav.select(&id);
+        }
+        if let Some(id) = event["active"].as_str()
+            && self.nav.visible.iter().any(|key| key == id)
+        {
+            self.nav.select(id);
+        }
+        self.focus_active(window, cx);
+    }
+
+    fn remember(&self) {
+        self.sender.send(json!({"type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active()}));
+    }
+
+    // Keep the rendered history for instant switches, but don't send hidden chats' tokens
+    // to the UI thread. Reopening a subscription backfills the missed rows.
+    fn sync_visible(&mut self) {
+        let next: Vec<_> = self.nav.visible.iter().filter(|id| matches!(&self.tabs[*id].page, Page::Conversation(view) if view.chat.is_some())).cloned().collect();
+        for id in &self.watching {
+            if !next.contains(id) {
+                self.sender.send(json!({"type":"close","id":id}));
+            }
+        }
+        for id in &next {
+            if !self.watching.contains(id) {
+                self.sender.send(json!({"type":"open","id":id}));
+            }
+        }
+        self.watching = next;
+        self.remember();
+        let board = self.nav.visible.iter().any(|id| id == BOARD);
+        if board != self.board_visible {
+            self.board_visible = board;
+            self.sender
+                .send(json!({"type":"plugin.visible", "visible":board}));
+        }
+    }
+
+    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_archive = None;
+        self.path_for_terminal = None;
+        self.sync_visible();
+        self.focus.focus(window);
+        if let Some(id) = self.nav.active() {
+            let tab = &self.tabs[id];
+            if !tab.cwd.is_empty() {
+                self.cwd.clone_from(&tab.cwd);
+            }
+            match &tab.page {
+                Page::Conversation(view) => view.composer.update(cx, |v, cx| v.focus(window, cx)),
+                Page::Terminal(terminal) => terminal.update(cx, |v, cx| v.focus(window, cx)),
+                Page::Projects => (),
+            }
+            if let Some(ix) = self.nav.tabs.iter().position(|i| i == id) {
+                self.tab_scroll.scroll_to_item(ix);
+            }
+        }
+        cx.notify();
+    }
+
+    fn create(
+        &mut self,
+        cwd: String,
+        terminal: bool,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cwd.is_empty() {
+            self.ask_path(terminal, window, cx);
+            return;
+        }
+        self.serial += 1;
+        let id = format!("local:{}", self.serial);
+        let tab = if terminal {
+            let term = cx
+                .new(|cx| Terminal::new(id.clone(), cwd.clone(), self.sender.clone(), window, cx));
+            Tab {
+                cwd,
+                page: Page::Terminal(term),
+            }
+        } else {
+            self.conversation(&id, &cwd, true, window, cx)
+        };
+        self.tabs.insert(id.clone(), tab);
+        self.open(&id, split, window, cx);
+    }
+
+    fn ask_path(&mut self, terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.path_for_terminal = Some(terminal);
+        self.path.update(cx, |input, cx| {
+            input.set_value(self.cwd.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn accept_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.read(cx).value();
+        if !Path::new(path.trim()).is_absolute() {
+            self.error = Some("Enter an absolute folder path on the daemon.".into());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.create(
+            path.trim().to_owned(),
+            self.path_for_terminal == Some(true),
+            false,
+            window,
+            cx,
+        );
+    }
+
+    fn close(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.remove(id) {
+            if let Page::Terminal(_) = tab.page {
+                self.sender.send(json!({"type":"terminal.close","id":id}));
+            }
+            self.nav.close(id);
+            self.focus_active(window, cx);
+        }
+    }
+
+    fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .nav
+            .tabs
+            .iter()
+            .position(|id| Some(id.as_str()) == self.nav.active())
+        else {
+            return;
+        };
+        let next = (index as isize + step).rem_euclid(self.nav.tabs.len() as isize) as usize;
+        self.open(&self.nav.tabs[next].clone(), false, window, cx);
+    }
+
+    fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.visible.len() == 2 {
+            self.nav.unsplit();
+            self.focus_active(window, cx);
+        } else if let Some(other) = self
+            .nav
+            .tabs
+            .iter()
+            .rev()
+            .find(|id| Some(id.as_str()) != self.nav.active())
+            .cloned()
+        {
+            self.open(&other, true, window, cx);
+        } else {
+            self.create(self.cwd.clone(), false, true, window, cx);
+        }
+    }
+}

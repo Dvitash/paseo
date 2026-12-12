@@ -1,0 +1,27 @@
+[package]
+name = "paseo-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
+gpui-component-assets = "=0.5.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-channel = "2"
+url = "2"
+tempfile = "3"
+base64 = "0.22"
+vt100 = "0.16"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+pulldown-cmark = "0.13"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+debug = 0
+strip = true
+lto = "off"

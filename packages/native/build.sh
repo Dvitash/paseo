@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Build from the checkout's SDK. Does not install or restart the desktop or daemon.
+set -euo pipefail
+cd "$(dirname "$0")"
+export PATH="$HOME/.cargo/bin:$PATH"
+target=${1:-$(rustc -vV | awk '/^host:/ {print $2}')}
+host=$(rustc -vV | awk '/^host:/ {print $2}')
+profile=${PROFILE:-release}
+output="$PWD/dist/$target"
+if [[ ! -e ../client/dist/index.js ]]; then
+  (cd ../.. && npm run build:client)
+fi
+mkdir -p "$output"
+../../node_modules/.bin/esbuild bridge.mjs --bundle --platform=node --format=esm --target=node22 \
+  --banner:js='import {createRequire as nodeRequire} from "node:module"; const require = nodeRequire(import.meta.url);' \
+  --outfile="$output/bridge.mjs"
+args=()
+root=${CARGO_TARGET_DIR:-target}
+if [[ $target != "$host" ]]; then
+  args+=(--target "$target")
+  root="$root/$target"
+fi
+case "$profile" in
+  release) args+=(--release) ;;
+  debug) ;;
+  *) echo 'PROFILE must be debug or release' >&2; exit 2 ;;
+esac
+cargo build --locked "${args[@]}"
+install -m 755 "$root/$profile/paseo-native" "$output/paseo-native"
+if [[ -n ${BUNDLE_NODE:-} ]]; then
+  install -m 755 "$BUNDLE_NODE" "$output/node"
+  install -m 644 "${NODE_LICENSE:?Set NODE_LICENSE when bundling Node}" "$output/NODE-LICENSE"
+fi
+printf 'Run %s/paseo-native with PASEO_URL set to the daemon WebSocket URL.\n' "$output"

@@ -1,0 +1,44 @@
+mod bridge;
+mod chat;
+mod composer;
+mod plugins;
+mod terminal;
+mod workspace;
+
+use gpui::*;
+use gpui_component::{Root, Theme, ThemeMode};
+use gpui_component_assets::Assets;
+use workspace::Workspace;
+
+fn main() {
+    Application::new().with_assets(Assets).run(|cx| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        workspace::bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(740.), px(500.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Paseo Native".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("paseo-native".into()),
+                ..Default::default()
+            },
+            |window, cx| {
+                let view = cx.new(|cx| Workspace::new(window, cx));
+                cx.new(|cx| Root::new(view, window, cx))
+            },
+        )
+        .expect("open Paseo window");
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

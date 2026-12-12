@@ -1,0 +1,1287 @@
+use crate::bridge::Sender;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Icon, IconName,
+    input::{Input, InputState},
+};
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Arc};
+
+const BOARD: &str = "verify-board";
+const STATS: &str = "machine-stats";
+const MUTED: u32 = 0x939dac;
+const BLUE: u32 = 0x83b5ff;
+const GREEN: u32 = 0x57d6a2;
+const RED: u32 = 0xff9299;
+const AMBER: u32 = 0xf2c178;
+
+pub enum PluginAction {
+    OpenAgent(String),
+    NewChat(String),
+}
+impl EventEmitter<PluginAction> for Plugins {}
+
+struct Form {
+    title: String,
+    action: Value,
+    editor: Option<Entity<InputState>>,
+    marks: HashMap<String, bool>,
+}
+
+struct Request {
+    method: &'static str,
+    input: Value,
+}
+
+pub struct Plugins {
+    sender: Sender,
+    catalog: Value,
+    page: &'static str,
+    repo: Option<String>,
+    board: Value,
+    stats: Value,
+    usage: Value,
+    errors: HashMap<String, String>,
+    message: String,
+    needs_only: bool,
+    merged: bool,
+    show_memory: bool,
+    expanded: Option<String>,
+    form: Option<Form>,
+    inspect: Option<(&'static str, Value, Value)>,
+    image: Option<Arc<Image>>,
+    token: u64,
+    pending: Option<Request>,
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn count(v: &Value) -> u64 {
+    v.as_u64().unwrap_or_default()
+}
+fn yes(v: &Value) -> bool {
+    v.as_bool().unwrap_or_default()
+}
+fn tone(status: &str) -> u32 {
+    match status {
+        "working" | "running" | "landing" => BLUE,
+        "approved" | "landed" | "ready" | "success" => GREEN,
+        "needs" | "asking" | "blocked" => AMBER,
+        "stalled" | "failed" | "error" => RED,
+        _ => MUTED,
+    }
+}
+fn col() -> Div {
+    div().flex().flex_col().gap_2().min_w_0()
+}
+fn row() -> Div {
+    div().flex().flex_wrap().items_center().gap_2().min_w_0()
+}
+fn card() -> Div {
+    col()
+        .flex_none()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(0x2a303b))
+        .bg(rgb(0x1c2028))
+        .p_3()
+}
+fn hint(label: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(label.into())
+}
+fn title(label: impl Into<SharedString>) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(15.))
+        .child(label.into())
+}
+fn badge(label: &str) -> Div {
+    hint(label.to_owned())
+        .text_color(rgb(tone(label)))
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .bg(rgb(0x12161e))
+}
+fn button(
+    cx: &Context<Plugins>,
+    label: impl Into<SharedString>,
+    click: impl Fn(&mut Plugins, &mut Window, &mut Context<Plugins>) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(label.clone())
+        .flex()
+        .items_center()
+        .gap_1()
+        .rounded_md()
+        .py_1()
+        .px_2()
+        .bg(rgb(0x272e39))
+        .hover(|s| s.bg(rgb(0x354259)))
+        .cursor_pointer()
+        .child(label)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            click(this, window, cx);
+            cx.notify();
+        }))
+}
+fn link(cx: &Context<Plugins>, label: &str, url: &str) -> Option<Stateful<Div>> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return None;
+    }
+    let url = url.to_owned();
+    Some(
+        button(cx, label.to_owned(), move |_, _, cx| cx.open_url(&url))
+            .text_color(rgb(BLUE))
+            .child(Icon::new(IconName::ExternalLink)),
+    )
+}
+fn gauge(ratio: f64, color: u32) -> Div {
+    div().w_full().h_1().rounded_md().bg(rgb(0x333945)).child(
+        div()
+            .rounded_md()
+            .h_full()
+            .w(relative(ratio.clamp(0., 1.) as f32))
+            .bg(rgb(color)),
+    )
+}
+
+impl Plugins {
+    pub fn new(sender: Sender, _: &mut Context<Self>) -> Self {
+        Self {
+            sender,
+            page: "board",
+            catalog: Value::Null,
+            repo: None,
+            board: Value::Null,
+            stats: Value::Null,
+            usage: Value::Null,
+            errors: HashMap::new(),
+            message: String::new(),
+            needs_only: false,
+            merged: false,
+            show_memory: false,
+            expanded: None,
+            form: None,
+            inspect: None,
+            image: None,
+            token: 0,
+            pending: None,
+        }
+    }
+
+    fn enabled(&self, plugin: &str) -> bool {
+        list(&self.catalog)
+            .iter()
+            .any(|p| p["id"] == plugin && yes(&p["allowed"]) && p["status"] == "running")
+    }
+
+    pub fn event(&mut self, e: &Value, cx: &mut Context<Self>) {
+        match text(&e["type"]) {
+            "plugin.catalog" => {
+                self.errors.remove("catalog");
+                self.catalog = e["plugins"].clone();
+                if !self.enabled(BOARD) {
+                    self.board = Value::Null;
+                    self.errors.remove(BOARD);
+                    if self.page == "board" {
+                        self.clear_dialog(cx);
+                    }
+                }
+                if !self.enabled(STATS) {
+                    self.stats = Value::Null;
+                    self.usage = Value::Null;
+                    self.errors.remove(STATS);
+                    self.errors.remove("usage");
+                    if self.page == "machine" {
+                        self.pending = None;
+                    }
+                }
+            }
+            "plugin.board" if e["focus"].as_str() == self.repo.as_deref() => {
+                self.errors.remove(BOARD);
+                self.board = e.clone();
+            }
+            "plugin.stats" => {
+                if self.page != "machine" {
+                    return;
+                }
+                self.errors.remove(STATS);
+                self.stats = e.clone();
+            }
+            "plugin.usage" => {
+                self.errors.remove("usage");
+                self.usage = e["providers"].clone();
+            }
+            "plugin.error" => {
+                self.errors
+                    .insert(text(&e["source"]).into(), text(&e["message"]).into());
+            }
+            "plugin.result" if count(&e["token"]) == self.token => {
+                let Some(req) = self.pending.take() else {
+                    return;
+                };
+                if let Some(error) = e["error"].as_str() {
+                    self.errors.insert("request".into(), error.into());
+                } else {
+                    let out = &e["output"];
+                    match req.method {
+                        "board.act" | "notes.write" | "stats.refresh" => {
+                            self.clear_dialog(cx);
+                            self.message = match req.method {
+                                "notes.write" => "Saved notes".into(),
+                                "stats.refresh" => "Sample refreshed".into(),
+                                _ => format!(
+                                    "{} complete  {}",
+                                    text(&req.input["action"]["op"]),
+                                    text(&out["message"])
+                                ),
+                            };
+                            if let Some(id) = out["agent"].as_str() {
+                                cx.emit(PluginAction::OpenAgent(id.into()));
+                            }
+                        }
+                        "media.image" => {
+                            if let (Some(format), Ok(bytes)) = (
+                                ImageFormat::from_mime_type(text(&out["mime"])),
+                                STANDARD.decode(text(&out["base64"])),
+                            ) {
+                                self.image = Some(Arc::new(Image::from_bytes(format, bytes)));
+                            } else {
+                                self.errors
+                                    .insert("request".into(), "Invalid image data".into());
+                            }
+                        }
+                        _ => self.inspect = Some((req.method, req.input, out.clone())),
+                    }
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn clear_dialog(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.form = None;
+        self.inspect = None;
+        self.message.clear();
+        self.errors.remove("request");
+        if let Some(image) = self.image.take() {
+            image.remove_asset(cx);
+        }
+    }
+
+    fn navigate(&mut self, page: &'static str, repo: Option<String>, cx: &mut Context<Self>) {
+        self.clear_dialog(cx);
+        self.expanded = None;
+        self.merged = false;
+        if self.repo != repo {
+            self.board = Value::Null;
+        }
+        self.repo = repo;
+        self.page = page;
+        self.sender
+            .send(json!({"type":"plugin.page", "page":page, "repo":self.repo}));
+    }
+
+    fn rpc(&mut self, method: &'static str, input: Value) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.token += 1;
+        self.message.clear();
+        self.errors.remove("request");
+        self.sender
+            .send(json!({"type":"plugin.rpc", "token":self.token, "method":method, "input":input}));
+        self.pending = Some(Request { method, input });
+    }
+
+    fn act(&mut self, action: Value) {
+        self.rpc("board.act", json!({"repo":self.repo, "action":action}));
+    }
+
+    fn prompt(
+        &mut self,
+        title: String,
+        action: Value,
+        initial: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_dialog(cx);
+        let editor = initial.map(|initial| {
+            let state = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .auto_grow(4, 18)
+                    .default_value(initial)
+            });
+            state.update(cx, |state, cx| state.focus(window, cx));
+            state
+        });
+        self.form = Some(Form {
+            title,
+            action,
+            editor,
+            marks: HashMap::new(),
+        });
+    }
+
+    fn submit(&mut self, cx: &Context<Self>) {
+        let Some(form) = &self.form else { return };
+        let mut action = form.action.clone();
+        let input = form
+            .editor
+            .as_ref()
+            .map(|field| field.read(cx).value())
+            .unwrap_or_default();
+        let message = input.trim();
+        let op = text(&action["op"]);
+        if op == "notes.write" {
+            self.rpc(
+                "notes.write",
+                json!({"repo":self.repo, "text":input.as_str()}),
+            );
+            return;
+        }
+        if matches!(op, "spawn" | "feedback" | "chat") && message.is_empty() {
+            self.errors
+                .insert("request".into(), "Enter a message first.".into());
+            return;
+        }
+        match op {
+            "spawn" | "chat" => action["text"] = json!(message),
+            "feedback" => action["note"] = json!(message),
+            "action-run" => {
+                if !list(&action["choices"]).is_empty() && action["choice"].is_null() {
+                    self.errors
+                        .insert("request".into(), "Select an option first.".into());
+                    return;
+                }
+                action = json!({"op":"action-run", "id":action["id"], "choice":action["choice"]});
+            }
+            "pick-answer" => {
+                let (picks, rejects): (Vec<_>, Vec<_>) =
+                    form.marks.keys().partition(|id| form.marks[*id]);
+                if picks.is_empty() && message.is_empty() {
+                    self.errors.insert(
+                        "request".into(),
+                        "Choose an option or describe what you want instead.".into(),
+                    );
+                    return;
+                }
+                action = json!({"op":"pick-answer", "id":action["id"], "picks":picks, "rejects":rejects, "note":message});
+            }
+            _ => {}
+        }
+        self.act(action);
+    }
+
+    fn access(&self, cx: &Context<Self>) -> Div {
+        let mut view = col().gap_3().child(title("Plugin access"))
+            .child(hint("Allow individual plugins for this host on this device. This does not enable them on the daemon. Only native views run here."));
+        if list(&self.catalog).is_empty() {
+            return view.child(hint("Waiting for plugin list…"));
+        }
+        for item in list(&self.catalog) {
+            let (name, summary) = match text(&item["id"]) {
+                BOARD => (
+                    "Projects",
+                    "Inspect slices, contact agents, run project actions and approve changes.",
+                ),
+                STATS => (
+                    "Machine stats",
+                    "Read resource usage, process groups and OMP account limits.",
+                ),
+                _ => (
+                    "OMP tool details",
+                    "Read tool results and command traces for expanded tool calls.",
+                ),
+            };
+            let allowed = yes(&item["allowed"]);
+            let mut head = row().child(title(name)).child(badge(text(&item["status"])));
+            if (allowed || item["status"] == "running")
+                && let Some(key) = item["key"].as_str()
+            {
+                let key = key.to_owned();
+                head = head.child(
+                    button(
+                        cx,
+                        if allowed {
+                            "Revoke"
+                        } else {
+                            "Allow on this device"
+                        },
+                        move |this, _, _| {
+                            this.sender
+                                .send(json!({"type":"plugin.allow", "key":key, "allow":!allowed}));
+                        },
+                    )
+                    .text_color(rgb(if allowed { MUTED } else { BLUE })),
+                );
+            }
+            view = view.child(
+                card()
+                    .id(name)
+                    .child(head)
+                    .child(summary)
+                    .child(hint(format!(
+                        "{}   {}",
+                        text(&item["id"]),
+                        text(&item["path"])
+                    )))
+                    .when_some(item["error"].as_str(), |d, err| {
+                        d.child(hint(err.to_owned()).text_color(rgb(RED)))
+                    }),
+            );
+        }
+        view
+    }
+
+    fn projects(&self, cx: &Context<Self>) -> Div {
+        let projects = list(&self.board["projects"]);
+        let needs = projects
+            .iter()
+            .filter(|p| count(&p["attention"]) > 0)
+            .count();
+        let mut view = col().gap_3().child(
+            row()
+                .child(
+                    button(
+                        cx,
+                        format!("All projects  {}", projects.len()),
+                        |s, _, _| s.needs_only = false,
+                    )
+                    .when(!self.needs_only, |d| d.text_color(rgb(BLUE))),
+                )
+                .child(
+                    button(cx, format!("Needs you  {needs}"), |s, _, _| {
+                        s.needs_only = true
+                    })
+                    .when(self.needs_only, |d| d.text_color(rgb(AMBER))),
+                ),
+        );
+        if projects.is_empty() {
+            return view.child(hint("No projects on this board."));
+        }
+        if self.needs_only && needs == 0 {
+            return view.child(hint("Nothing needs your attention."));
+        }
+        for project in projects {
+            if self.needs_only && count(&project["attention"]) == 0 {
+                continue;
+            }
+            let repo = text(&project["repo"]).to_owned();
+            let mut head = row()
+                .child(Icon::new(IconName::Folder))
+                .child(title(text(&project["name"]).to_owned()))
+                .child(badge(text(&project["status"])))
+                .child(hint(format!("{} open", count(&project["open"]))));
+            if count(&project["attention"]) > 0 {
+                head = head.child(
+                    hint(format!("{} need attention", count(&project["attention"])))
+                        .text_color(rgb(AMBER)),
+                );
+            }
+            view = view.child(
+                card()
+                    .id(SharedString::from(repo.clone()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0x222b38)))
+                    .child(head)
+                    .when(!text(&project["activity"]).is_empty(), |d| {
+                        d.child(hint(text(&project["activity"]).to_owned()))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate("board", Some(repo.clone()), cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        view
+    }
+
+    fn worker(&self, worker: &Value, hub: bool, cx: &Context<Self>) -> Div {
+        let name = text(&worker["title"]).to_owned();
+        let mut head = row()
+            .child(Icon::new(IconName::Bot))
+            .child(title(name.clone()));
+        if yes(&worker["busy"]) {
+            head = head.child(badge("working"));
+        }
+        if let Some(agent) = worker["agent"].as_str() {
+            let agent = agent.to_owned();
+            head = head.child(
+                button(cx, "Open agent", move |_, _, cx| {
+                    cx.emit(PluginAction::OpenAgent(agent.clone()))
+                })
+                .text_color(rgb(BLUE)),
+            );
+        } else if hub {
+            head = head.child(button(cx, "Start orchestrator", |s, _, _| {
+                s.act(json!({"op":"hub-start"}))
+            }));
+        }
+        if let Some(pane) = worker["pane"].as_str() {
+            let pane = pane.to_owned();
+            head = head.child(button(cx, "Message", move |s, w, cx| {
+                s.prompt(
+                    format!("Message · {name}"),
+                    json!({"op":"chat", "pane":pane, "readyId":null}),
+                    Some(String::new()),
+                    w,
+                    cx,
+                )
+            }));
+            if hub {
+                head = head.child(button(cx, "Restart", |s, w, cx| {
+                    s.prompt(
+                        "Restart this orchestrator?".into(),
+                        json!({"op":"hub-restart"}),
+                        None,
+                        w,
+                        cx,
+                    )
+                }));
+            }
+        }
+        if let Some(id) = worker["id"].as_str() {
+            let id = id.to_owned();
+            head = head.child(button(cx, "Done", move |s, w, cx| {
+                s.prompt(
+                    format!("Mark {id} as done?"),
+                    json!({"op":"spawn-done", "id":id}),
+                    None,
+                    w,
+                    cx,
+                )
+            }));
+        }
+        col()
+            .child(head)
+            .when(!text(&worker["activity"]).is_empty(), |d| {
+                d.child(hint(text(&worker["activity"]).to_owned()))
+            })
+    }
+
+    fn project(&self, cx: &Context<Self>) -> Div {
+        let b = &self.board;
+        let mut head = row().child(
+            button(cx, "All projects", |s, _, cx| s.navigate("board", None, cx))
+                .child(Icon::new(IconName::ArrowLeft)),
+        );
+        if b.is_null() || yes(&b["missing"]) {
+            return col().child(head).child(hint(if b.is_null() {
+                "Opening project…"
+            } else {
+                "Project no longer on this board."
+            }));
+        }
+        head = head
+            .child(title(text(&b["name"]).to_owned()))
+            .child(
+                button(cx, "New slice", |s, w, cx| {
+                    s.prompt(
+                        "New slice · describe the work".into(),
+                        json!({"op":"spawn", "model":"", "thinking":"", "files":[]}),
+                        Some(String::new()),
+                        w,
+                        cx,
+                    );
+                })
+                .text_color(rgb(GREEN)),
+            )
+            .child(button(cx, "Notes", |s, _, _| {
+                s.rpc("notes.read", json!({"repo":s.repo}))
+            }));
+        if let Some(cwd) = b["cwd"].as_str() {
+            let cwd = cwd.to_owned();
+            head = head.child(button(cx, "New chat", move |_, _, cx| {
+                cx.emit(PluginAction::NewChat(cwd.clone()))
+            }));
+        }
+        let mut workers = card().child(self.worker(&b["hub"], true, cx));
+        for (i, worker) in list(&b["sides"])
+            .iter()
+            .chain(list(&b["spawns"]))
+            .enumerate()
+        {
+            workers = workers.child(self.worker(worker, false, cx).id(("worker", i)));
+        }
+        let mut view = col().gap_3().child(head).child(workers);
+        let mut shortcuts = row();
+        for (i, a) in list(&b["actions"]).iter().enumerate() {
+            let status = text(&a["run"]["status"]);
+            let label = text(&a["label"]);
+            let mut item = row().id(("quick", i));
+            if status == "running" {
+                item = item.child(hint(label.to_owned()));
+            } else {
+                let action_id = text(&a["id"]).to_owned();
+                item = item.child(button(cx, label.to_owned(), move |s, w, cx| {
+                    let Some(a) = list(&s.board["actions"]).iter().find(|a| a["id"] == action_id) else { return; };
+                    let title = format!("Run {}?\n{}\n{}", text(&a["label"]), text(&a["confirm"]), text(&a["command"]));
+                    let action = json!({"op":"action-run", "id":a["id"], "choices":a["choices"], "choice":null});
+                    s.prompt(title, action, None, w, cx);
+                }));
+            }
+            if !status.is_empty() {
+                item = item.child(badge(status));
+            }
+            shortcuts = shortcuts.child(item);
+        }
+        for (i, copy) in list(&b["copies"]).iter().enumerate() {
+            let copy_id = text(&copy["id"]).to_owned();
+            shortcuts = shortcuts.child(div().id(("copy", i)).child(button(
+                cx,
+                format!("Copy {}", text(&copy["label"])),
+                move |s, _, cx| {
+                    let Some(copy) = list(&s.board["copies"]).iter().find(|a| a["id"] == copy_id)
+                    else {
+                        return;
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        text(&copy["text"]).to_owned(),
+                    ));
+                    s.message = "Copied".into();
+                },
+            )));
+        }
+        let unreleased = &b["unreleased"];
+        if !unreleased.is_null() {
+            shortcuts = shortcuts.child(button(
+                cx,
+                format!("Unreleased · {}", count(&unreleased["count"])),
+                |s, _, _| {
+                    s.inspect = Some(("unreleased", Value::Null, s.board["unreleased"].clone()));
+                },
+            ));
+        }
+        view = view.child(shortcuts);
+        if list(&b["groups"]).is_empty() {
+            view = view.child(hint("No slices yet."));
+        }
+        for group in list(&b["groups"]) {
+            if group["id"] == "merged" {
+                view = view.child(button(
+                    cx,
+                    format!(
+                        "{} merged · {}",
+                        count(&b["merged"]),
+                        if self.merged { "Hide" } else { "Show recent" }
+                    ),
+                    |s, _, _| s.merged = !s.merged,
+                ));
+                if !self.merged {
+                    continue;
+                }
+            } else {
+                view = view.child(title(format!(
+                    "{}   {}",
+                    text(&group["title"]),
+                    list(&group["slices"]).len()
+                )));
+            }
+            for slice in list(&group["slices"]) {
+                view = view.child(
+                    self.slice(slice, cx)
+                        .id(SharedString::from(text(&slice["id"]).to_owned())),
+                );
+            }
+        }
+        view
+    }
+
+    fn slice(&self, sl: &Value, cx: &Context<Self>) -> Div {
+        let id = text(&sl["id"]);
+        let expanded = self.expanded.as_deref() == Some(id);
+        let mut top = row()
+            .child(badge(text(&sl["status"])))
+            .child(title(text(&sl["title"]).to_owned()));
+        let diff = &sl["diff"];
+        if !diff.is_null() {
+            top = top.child(hint(format!(
+                "{} files   +{}  −{}",
+                count(&diff["files"]),
+                count(&diff["add"]),
+                count(&diff["del"])
+            )));
+        }
+        let mut item = card()
+            .child(top)
+            .child(hint(format!("{id}   {}", text(&sl["branch"]))));
+        for key in ["ask", "activity", "reason"] {
+            let line = text(&sl[key]);
+            if !line.is_empty() {
+                item = item.child(
+                    div()
+                        .text_color(rgb(if key == "ask" { AMBER } else { MUTED }))
+                        .child(line.to_owned()),
+                );
+            }
+        }
+        let mut buttons = row();
+        if let Some(agent) = sl["agent"].as_str() {
+            let agent = agent.to_owned();
+            buttons = buttons.child(
+                button(cx, "Open agent", move |_, _, cx| {
+                    cx.emit(PluginAction::OpenAgent(agent.clone()))
+                })
+                .text_color(rgb(BLUE)),
+            );
+        }
+        if !sl["pick"].is_null() {
+            let id = id.to_owned();
+            buttons = buttons.child(button(cx, "Answer", move |s, w, cx| {
+                let pick = list(&s.board["groups"])
+                    .iter()
+                    .flat_map(|g| list(&g["slices"]))
+                    .find(|sl| sl["id"] == id);
+                if let Some(sl) = pick {
+                    let action = json!({"op":"pick-answer", "id":id, "pick":sl["pick"]});
+                    s.prompt(
+                        format!("{id} · {}", text(&sl["pick"]["ask"])),
+                        action,
+                        Some(String::new()),
+                        w,
+                        cx,
+                    );
+                }
+            }));
+        }
+        if yes(&sl["ready"]) {
+            let stack = list(&sl["stacked"]).len();
+            let label = if stack > 0 {
+                format!("Approve + land {}", stack + 1)
+            } else {
+                "Approve".into()
+            };
+            let approve_id = id.to_owned();
+            let feedback_id = id.to_owned();
+            buttons = buttons
+                .child(
+                    button(cx, label.clone(), move |s, w, cx| {
+                        s.prompt(
+                            format!("{label} · {approve_id}?"),
+                            json!({"op":"approve", "id":approve_id}),
+                            None,
+                            w,
+                            cx,
+                        );
+                    })
+                    .text_color(rgb(GREEN)),
+                )
+                .child(button(cx, "Needs changes", move |s, w, cx| {
+                    s.prompt(
+                        format!("Send {feedback_id} back · what should change?"),
+                        json!({"op":"feedback", "id":feedback_id}),
+                        Some(String::new()),
+                        w,
+                        cx,
+                    );
+                }));
+        } else if !yes(&sl["merged"])
+            && let Some(pane) = sl["pane"].as_str()
+        {
+            let pane = pane.to_owned();
+            let id = id.to_owned();
+            buttons = buttons.child(button(cx, "Message", move |s, w, cx| {
+                s.prompt(
+                    format!("Message · {id}"),
+                    json!({"op":"chat", "pane":pane, "readyId":null}),
+                    Some(String::new()),
+                    w,
+                    cx,
+                );
+            }));
+        }
+        let expand_id = id.to_owned();
+        buttons = buttons.child(button(
+            cx,
+            if expanded { "Less" } else { "Details" },
+            move |s, _, _| s.expanded = (!expanded).then(|| expand_id.clone()),
+        ));
+        for (label, method) in [("History", "slice.history"), ("Diff", "diff.meta")] {
+            let id = id.to_owned();
+            buttons = buttons.child(button(cx, label, move |s, _, _| {
+                s.rpc(method, json!({"repo":s.repo, "id":id}))
+            }));
+        }
+        if yes(&sl["working"]) && sl["worktree"].is_string() {
+            let id = id.to_owned();
+            buttons = buttons.child(button(cx, "Peek", move |s, _, _| {
+                s.act(json!({"op":"peek", "id":id}))
+            }));
+        }
+        item = item.child(buttons);
+        if expanded {
+            for field in ["changes", "tests", "checks", "note", "feedback"] {
+                if let Some(line) = sl[field].as_str().filter(|s| !s.is_empty()) {
+                    item = item.child(hint(field)).child(line.to_owned());
+                } else if !list(&sl[field]).is_empty() {
+                    item = item.child(hint(field));
+                    for line in list(&sl[field]) {
+                        item = item.child(text(line).to_owned());
+                    }
+                }
+            }
+        }
+        let mut media = row();
+        if let Some(sheet) = sl["sheet"].as_str() {
+            media = media.child(Self::image_button(cx, "Contact sheet", sheet));
+        }
+        for (i, shot) in list(&sl["shots"]).iter().enumerate() {
+            let name = shot["name"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| format!("Shot {}", i + 1));
+            media = media.child(div().id(("shot", i)).child(Self::image_button(
+                cx,
+                &name,
+                text(&shot["path"]),
+            )));
+        }
+        for (i, preview) in list(&sl["previews"])
+            .iter()
+            .chain(list(&sl["videos"]))
+            .enumerate()
+        {
+            let label = preview["name"]
+                .as_str()
+                .or_else(|| preview["label"].as_str())
+                .unwrap_or("Preview");
+            if let Some(button) = link(cx, label, text(&preview["url"])) {
+                media = media.child(div().id(("preview", i)).child(button));
+            } else if let Some(poster) = preview["poster"].as_str() {
+                media = media.child(
+                    div()
+                        .id(("poster", i))
+                        .child(Self::image_button(cx, label, poster)),
+                );
+            }
+        }
+        if let Some(pr) = link(cx, "Pull request", text(&sl["pr"])) {
+            media = media.child(pr);
+        }
+        item.child(media)
+    }
+
+    fn image_button(cx: &Context<Self>, label: &str, path: &str) -> Stateful<Div> {
+        let path = path.to_owned();
+        button(cx, label.to_owned(), move |s, _, _| {
+            s.rpc("media.image", json!({"path":path, "size":"full"}))
+        })
+        .child(Icon::new(IconName::Eye))
+    }
+
+    fn machine(&self, cx: &Context<Self>) -> Div {
+        let stats = &self.stats;
+        let mut view = col().gap_3().child(
+            row()
+                .child(title(text(&stats["host"]).to_owned()))
+                .child(button(cx, "Refresh sample", |s, _, _| {
+                    s.rpc("stats.refresh", json!({}))
+                })),
+        );
+        if let Some(error) = stats["error"].as_str() {
+            view = view.child(hint(error.to_owned()).text_color(rgb(RED)));
+        }
+        if stats["metrics"].is_null() {
+            view = view.child(hint("Waiting for a sample…"));
+        }
+        let mut metrics = row();
+        for metric in list(&stats["metrics"]) {
+            let ratio = metric[3].as_f64().unwrap_or_default();
+            metrics = metrics.child(
+                card()
+                    .w(px(181.))
+                    .child(hint(text(&metric[0]).to_owned()))
+                    .child(title(text(&metric[1]).to_owned()).text_size(px(20.)))
+                    .child(gauge(ratio, if ratio > 0.9 { AMBER } else { BLUE }))
+                    .child(hint(text(&metric[2]).to_owned())),
+            );
+        }
+        view = view.child(metrics);
+        let mut cores = row();
+        for core in list(&stats["cores"]) {
+            cores = cores.child(
+                div()
+                    .w(px(24.))
+                    .child(gauge(core.as_f64().unwrap_or_default(), GREEN)),
+            );
+        }
+        view = view.child(cores).child(title("OMP usage · remaining"));
+        if self.usage.is_null() {
+            view = view.child(hint("Reading provider limits…"));
+        } else if list(&self.usage).is_empty() {
+            view = view.child(hint("No usage data."));
+        }
+        let mut providers = row();
+        for provider in list(&self.usage) {
+            let mut body = card().w(px(258.)).child(title(format!(
+                "{}   {} accounts",
+                text(&provider["name"]),
+                count(&provider["accounts"])
+            )));
+            for limit in list(&provider["limits"]) {
+                let left = limit["left"].as_f64().unwrap_or_default();
+                let reset = limit["resetsIn"]
+                    .as_f64()
+                    .map(|ms| format!(" · resets in {:.0}m", (ms / 60000.).ceil()))
+                    .unwrap_or_default();
+                body = body
+                    .child(hint(format!(
+                        "{}   {:.0}%{reset}",
+                        text(&limit["label"]),
+                        left * 100.
+                    )))
+                    .child(gauge(
+                        left,
+                        if left < 0.1 {
+                            RED
+                        } else if left < 0.3 {
+                            AMBER
+                        } else {
+                            GREEN
+                        },
+                    ));
+            }
+            providers = providers.child(body);
+        }
+        view = view.child(providers);
+        if stats["count"].is_number() {
+            let mut processes = card().child(
+                row()
+                    .child(title(format!("{} processes", count(&stats["count"]))))
+                    .child(
+                        button(cx, "CPU", |s, _, _| s.show_memory = false)
+                            .when(!self.show_memory, |d| d.text_color(rgb(BLUE))),
+                    )
+                    .child(
+                        button(cx, "Memory", |s, _, _| s.show_memory = true)
+                            .when(self.show_memory, |d| d.text_color(rgb(BLUE))),
+                    ),
+            );
+            for group in list(&stats[if self.show_memory { "memory" } else { "cpu" }]) {
+                processes = processes.child(
+                    row()
+                        .child(div().flex_1().truncate().child(format!(
+                            "{}  ×{}",
+                            text(&group["name"]),
+                            count(&group["count"])
+                        )))
+                        .child(hint(format!(
+                            "{:.1}% CPU    {:.0} MiB",
+                            group["cpu"].as_f64().unwrap_or_default(),
+                            group["rssKb"].as_f64().unwrap_or_default() / 1024.
+                        ))),
+                );
+            }
+            view = view.child(processes);
+        }
+        view
+    }
+
+    fn form(&self, form: &Form, cx: &Context<Self>) -> Div {
+        let mut view = card().gap_3().child(title(form.title.clone()));
+        let a = &form.action;
+        if a["op"] == "spawn" {
+            for (label, key, choices) in [
+                ("Model", "model", "models"),
+                ("Thinking", "thinking", "thinking"),
+            ] {
+                let mut menu = row().id(key).child(hint(label));
+                for choice in list(&self.board[choices]) {
+                    let id = text(&choice["id"]).to_owned();
+                    let selected = a[key] == id;
+                    menu = menu.child(
+                        button(cx, text(&choice["label"]).to_owned(), move |s, _, _| {
+                            if let Some(form) = &mut s.form {
+                                form.action[key] = json!(id);
+                            }
+                        })
+                        .when(selected, |d| d.bg(rgb(0x2b4464)).text_color(rgb(BLUE))),
+                    );
+                }
+                view = view.child(menu);
+            }
+        }
+        if a["op"] == "action-run" {
+            let mut choices = row();
+            for choice in list(&a["choices"]) {
+                let val = text(choice).to_owned();
+                choices = choices.child(
+                    button(cx, val.clone(), move |s, _, _| {
+                        if let Some(form) = &mut s.form {
+                            form.action["choice"] = json!(val);
+                        }
+                    })
+                    .when(a["choice"] == *choice, |d| d.text_color(rgb(BLUE))),
+                );
+            }
+            view = view.child(choices);
+        }
+        if a["op"] == "pick-answer" {
+            let multi = yes(&a["pick"]["multi"]);
+            for (i, option) in list(&a["pick"]["options"]).iter().enumerate() {
+                let mut options = row().id(("option", i)).child(
+                    option["label"]
+                        .as_str()
+                        .unwrap_or(text(&option["id"]))
+                        .to_owned(),
+                );
+                if let Some(path) = option["image"]
+                    .as_str()
+                    .or_else(|| option["thumb"].as_str())
+                {
+                    options = options.child(Self::image_button(cx, "View", path));
+                }
+                for (label, pick) in [("Pick", true), ("Reject", false)] {
+                    let id = text(&option["id"]).to_owned();
+                    let selected = form.marks.get(&id) == Some(&pick);
+                    options = options.child(
+                        button(cx, label, move |s, _, _| {
+                            if let Some(form) = &mut s.form {
+                                if selected {
+                                    form.marks.remove(&id);
+                                } else {
+                                    if pick && !multi {
+                                        form.marks.retain(|_, p| !*p);
+                                    }
+                                    form.marks.insert(id.clone(), pick);
+                                }
+                            }
+                        })
+                        .when(selected, |d| {
+                            d.text_color(rgb(if pick { GREEN } else { RED }))
+                        }),
+                    );
+                }
+                view = view
+                    .child(options)
+                    .child(hint(text(&option["caption"]).to_owned()));
+            }
+            view = view.child(hint("Optional note"));
+        }
+        if let Some(editor) = &form.editor {
+            view = view.child(Input::new(editor));
+        }
+        let submit = match text(&a["op"]) {
+            "notes.write" => "Save notes",
+            "spawn" => "Start slice",
+            "approve" => "Approve",
+            "action-run" => "Run",
+            "feedback" | "chat" | "pick-answer" => "Send",
+            _ => "Confirm",
+        };
+        if self.pending.is_none() {
+            view = view.child(
+                row()
+                    .child(button(cx, submit, |s, _, cx| s.submit(cx)).text_color(rgb(GREEN)))
+                    .child(button(cx, "Cancel", |s, _, cx| s.clear_dialog(cx))),
+            );
+        }
+        view
+    }
+
+    fn inspect(&self, method: &str, input: &Value, out: &Value, cx: &Context<Self>) -> Div {
+        let mut view = card().child(
+            row()
+                .child(button(cx, "Back", |s, _, cx| s.clear_dialog(cx)))
+                .child(title(text(&input["id"]).to_owned())),
+        );
+        match method {
+            "notes.read" => {
+                view = view
+                    .child(hint(text(&out["path"]).to_owned()))
+                    .child(button(cx, "Edit notes", |s, w, cx| {
+                        if let Some((_, _, out)) = s.inspect.take() {
+                            s.prompt(
+                                "Project notes".into(),
+                                json!({"op":"notes.write"}),
+                                Some(text(&out["text"]).to_owned()),
+                                w,
+                                cx,
+                            );
+                        }
+                    }))
+                    .child(text(&out["text"]).to_owned());
+            }
+            "slice.history" => {
+                view = view.child(title("History"));
+                if list(&out["entries"]).is_empty() {
+                    view = view.child(hint("No history yet."));
+                }
+                for entry in list(&out["entries"]) {
+                    view = view.child(
+                        row()
+                            .child(hint(text(&entry["at"]).to_owned()))
+                            .child(badge(text(&entry["status"])))
+                            .child(text(&entry["note"]).to_owned()),
+                    );
+                }
+            }
+            "diff.meta" => {
+                view = view.child(hint(text(&out["range"]).to_owned()));
+                if list(&out["files"]).is_empty() {
+                    view = view.child(hint("No files changed."));
+                }
+                for file in list(&out["files"]) {
+                    let path = text(&file["path"]).to_owned();
+                    let id = text(&input["id"]).to_owned();
+                    view = view.child(button(
+                        cx,
+                        format!("{path}  +{} −{}", count(&file["add"]), count(&file["del"])),
+                        move |s, _, _| {
+                            s.rpc("diff.patch", json!({"repo":s.repo, "id":id, "path":path}));
+                        },
+                    ));
+                }
+            }
+            "diff.patch" => {
+                let id = text(&input["id"]).to_owned();
+                view = view
+                    .child(button(cx, "All files", move |s, _, _| {
+                        s.rpc("diff.meta", json!({"repo":s.repo, "id":id}))
+                    }))
+                    .child(title(text(&input["path"]).to_owned()))
+                    .child(
+                        div()
+                            .font_family("monospace")
+                            .text_size(px(12.))
+                            .child(text(&out["patch"]).to_owned()),
+                    );
+                if yes(&out["cut"]) {
+                    view = view.child(hint("Patch truncated by verify-board."));
+                }
+            }
+            _ => {
+                view = view
+                    .child(title("Unreleased changes"))
+                    .child(button(cx, "Refresh commits", |s, _, _| {
+                        s.act(json!({"op":"unreleased"}))
+                    }))
+                    .child(text(&out["note"]).to_owned())
+                    .child(hint(text(&out["error"]).to_owned()).text_color(rgb(RED)));
+                for commit in list(&out["commits"]) {
+                    view = view.child(format!(
+                        "{}   {}   {}",
+                        text(&commit["sha"]),
+                        text(&commit["title"]),
+                        text(&commit["author"])
+                    ));
+                }
+            }
+        }
+        view
+    }
+}
+
+impl Render for Plugins {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut tabs = row()
+            .px_3()
+            .py_2()
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(0x2a303b));
+        for (id, label, icon) in [
+            ("board", "Projects", IconName::LayoutDashboard),
+            ("machine", "Machine", IconName::ChartPie),
+            ("access", "Access", IconName::Settings),
+        ] {
+            tabs = tabs.child(
+                button(cx, label, move |s, _, cx| s.navigate(id, None, cx))
+                    .child(Icon::new(icon))
+                    .when(self.page == id, |d| {
+                        d.bg(rgb(0x243753)).text_color(rgb(BLUE))
+                    }),
+            );
+        }
+        let source = if self.page == "machine" { STATS } else { BOARD };
+        if self.page == "access" || !self.enabled(source) {
+            tabs = tabs.child(button(cx, "Refresh", |s, _, _| {
+                s.sender.send(json!({"type":"plugin.refresh"}))
+            }));
+        }
+        let mut root = col()
+            .size_full()
+            .min_h_0()
+            .gap_0()
+            .bg(rgb(0x101216))
+            .text_color(rgb(0xe3e7ef))
+            .text_size(px(13.))
+            .child(tabs);
+        for (key, message) in &self.errors {
+            if key == source
+                || key == "request"
+                || key == "catalog"
+                || (key == "usage" && self.page == "machine")
+            {
+                root = root.child(hint(message.clone()).text_color(rgb(RED)).px_3().py_1());
+            }
+        }
+        if let Some(req) = &self.pending {
+            root = root.child(
+                hint(format!("{}…", req.method))
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(BLUE)),
+            );
+        } else if !self.message.is_empty() {
+            root = root.child(
+                hint(self.message.clone())
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(GREEN)),
+            );
+        }
+        let (key, body) = if self.page == "access" || !self.enabled(source) {
+            ("access", self.access(cx))
+        } else if let Some(image) = &self.image {
+            (
+                "image",
+                col()
+                    .child(button(cx, "Back", |s, _, cx| {
+                        if let Some(image) = s.image.take() {
+                            image.remove_asset(cx);
+                        }
+                    }))
+                    .child(img(image.clone()).w_full().h(px(590.))),
+            )
+        } else if let Some(form) = &self.form {
+            ("form", self.form(form, cx))
+        } else if let Some((method, input, out)) = &self.inspect {
+            (*method, self.inspect(method, input, out, cx))
+        } else if self.page == "machine" {
+            ("machine", self.machine(cx))
+        } else if self.repo.is_some() {
+            ("project", self.project(cx))
+        } else if self.board.is_null() {
+            (
+                "loading",
+                col().child(hint("Waiting for the project board…")),
+            )
+        } else {
+            ("projects", self.projects(cx))
+        };
+        root.child(
+            div()
+                .id(key)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_3()
+                .child(body),
+        )
+    }
+}
