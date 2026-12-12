@@ -1,3 +1,5 @@
+import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import { formatDuration, formatMessageTimestamp } from "../app/src/utils/time.ts";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { TimelineProjection } from "../server/src/server/agent/timeline-projection.ts";
 
@@ -23,6 +25,9 @@ function toolRow(item) {
   const row = {
     kind: "tool",
     tool: item.name,
+    toolType: d.type,
+    file: d.filePath,
+    displayName,
     callId: item.callId,
     title: summary || displayName,
     status: item.status,
@@ -114,6 +119,7 @@ export class AgentTimeline {
   projection = new TimelineProjection();
   pending = new Map();
   permissions = new Map();
+  turns = new Map();
   closed = false;
   loading = false;
   hasMore = false;
@@ -151,6 +157,7 @@ export class AgentTimeline {
       this.bounds = page.window;
       this.cursor = page.startCursor;
       this.hasMore = page.hasOlder;
+      this.setTurn(page.agent?.activeTurn);
       this.setPermissions(page.agent?.pendingPermissions ?? []);
       const buffer = this.buffer;
       this.buffer = null;
@@ -206,6 +213,7 @@ export class AgentTimeline {
     const { event, epoch, seq, timestamp } = message;
     if (event.type === "error") {
       this.subscription = null;
+      this.setTurn(null);
       this.revision++;
       this.buffer = null;
       this.loading = false;
@@ -229,12 +237,22 @@ export class AgentTimeline {
         this.queue(this.projection.append({ ...event, seq, timestamp }));
         break;
       }
-      case "turn_completed":
-        if (event.metrics?.length)
-          this.queue(this.projection.stampTurnMetrics(event.metrics, event.turnId));
+      case "turn_started":
+        this.setTurn({ turnId: event.turnId, startedAt: timestamp });
+        this.queue();
         break;
+      case "turn_completed":
+      case "turn_canceled":
       case "turn_failed":
-        this.error(event.error, "turn");
+        if (!event.turnId || !this.active?.turnId || this.active.turnId === event.turnId) {
+          this.setTurn(null);
+        }
+        this.queue(
+          event.metrics?.length
+            ? this.projection.stampTurnMetrics(event.metrics, event.turnId)
+            : undefined,
+        );
+        if (event.type === "turn_failed") this.error(event.error, "turn");
         break;
       case "permission_requested":
         this.permissions.set(event.request.id, event.request);
@@ -263,44 +281,93 @@ export class AgentTimeline {
       type: "permissions",
       requests: Array.from(this.permissions.values(), (request) => ({
         id: request.id,
-        title: request.title || request.name,
-        detail: [request.description, display(request.input ?? request.detail)]
-          .filter(Boolean)
-          .join("\n"),
+        title: request.title ?? request.name,
+        description: request.description,
+        detail: display(request.input ?? request.detail),
+        actions: request.actions?.length
+          ? request.actions
+          : [
+              { id: "reject", label: "Deny", behavior: "deny" },
+              {
+                id: "accept",
+                label: request.kind === "plan" ? "Implement" : "Accept",
+                behavior: "allow",
+                variant: "primary",
+              },
+            ],
       })),
     });
   }
 
+  setTurn(active) {
+    clearInterval(this.clock);
+    this.active = active;
+    this.startedAt = active?.startedAt ? Date.parse(active.startedAt) : null;
+    if (this.startedAt != null) {
+      this.clock = setInterval(() => this.queue(), 1000);
+    }
+  }
+
   row(entry) {
+    const date = new Date(entry.timestamp);
+    const trigger = isTimelineTurnTrigger(entry.item);
+    // A later tool update reuses its original turn, not the turn currently streaming.
+    let turn = this.turns.get(entry.seqStart);
+    if (!turn) {
+      if (!this.turn || !continuesTimelineTurn(this.lastTurnId, entry.turnId, trigger)) {
+        this.turn = { seq: entry.seqStart, start: trigger ? date.getTime() : null };
+      }
+      turn = this.turn;
+      this.turns.set(entry.seqStart, turn);
+      this.lastTurnId = entry.turnId;
+    }
     return {
       id: `${this.epoch}:${entry.seqStart}`,
+      seq: entry.seqStart,
+      end: entry.seqEnd,
+      turn: turn.seq,
+      turnId: entry.turnId,
+      trigger,
+      time: formatMessageTimestamp(date),
+      duration: turn.start == null ? undefined : formatDuration(date.getTime() - turn.start),
       ...content(entry.item),
       metrics: entry.turnMetrics,
     };
   }
 
-  history() {
-    this.pending.clear();
+  publish(type, entries) {
     this.emit({
-      type: "history",
-      rows: this.entries().map((entry) => this.row(entry)),
+      type,
+      epoch: this.epoch,
+      rows: Array.from(entries, (entry) => this.row(entry)),
       hasMore: this.hasMore,
+      running: Boolean(this.active),
+      turnId: this.active?.turnId,
+      elapsed: this.startedAt == null ? undefined : formatDuration(Date.now() - this.startedAt),
     });
   }
 
+  history() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.pending.clear();
+    this.turns.clear();
+    this.turn = null;
+    this.publish("history", this.entries());
+  }
+
   queue(entry) {
-    if (!entry) return;
-    this.pending.set(entry.seqStart, entry);
+    if (entry) this.pending.set(entry.seqStart, entry);
     this.timer ??= setTimeout(() => {
       this.timer = null;
-      if (!this.pending.size) return;
-      this.emit({ type: "rows", rows: Array.from(this.pending.values(), (row) => this.row(row)) });
+      this.publish("rows", this.pending.values());
       this.pending.clear();
     }, FLUSH_MS);
   }
 
   close() {
     this.closed = true;
+    this.setTurn(null);
     this.revision++;
     clearTimeout(this.timer);
     this.subscription?.();

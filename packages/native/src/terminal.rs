@@ -9,9 +9,7 @@ use gpui::{
 use serde_json::{Value, json};
 use vt100::{Color, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen};
 
-const BG: u32 = 0x101216;
-const FG: u32 = 0xe3e7ef;
-const ACCENT: u32 = 0x83b5ff;
+use crate::style::{self, ACCENT, BG, FG};
 const CELL: f32 = 8.5;
 const LINE: f32 = 19.;
 const HISTORY: usize = 8000;
@@ -498,7 +496,7 @@ impl Terminal {
                 (
                     at + point(px(0.), px(LINE - 2.)),
                     size(px(CELL), px(1.)),
-                    0x939dac,
+                    style::SOFT,
                 )
             };
             window.paint_quad(fill(Bounds::new(at, extent), rgb(color)));
@@ -559,10 +557,10 @@ impl Render for Terminal {
                         .absolute()
                         .bottom(px(10.))
                         .right(px(12.))
-                        .bg(rgb(0x1c2028))
+                        .bg(rgb(style::PANEL))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0x2a303b))
+                        .border_color(rgb(style::LINE))
                         .px(px(10.))
                         .py(px(5.))
                         .text_size(px(13.))
@@ -696,8 +694,8 @@ impl Style {
             std::mem::swap(&mut fg, &mut bg);
         }
         if selected {
-            bg = 0x355987;
-            fg = 0xffffff;
+            bg = 0x464948;
+            fg = FG;
         }
         Self {
             fg,
@@ -737,8 +735,22 @@ impl Style {
 
 fn ansi(color: Color, default: u32) -> u32 {
     const PALETTE: [u32; 16] = [
-        0x232832, 0xf47d88, 0x57d6a2, 0xeac477, 0x83b5ff, 0xc998ee, 0x69d6e1, 0xcad1df, 0x70798b,
-        0xff97a0, 0x83efbd, 0xffde95, 0xa7caff, 0xe0affe, 0x94eff7, 0xffffff,
+        style::SIDE,
+        0xe07070,
+        0x5dba80,
+        0xd4a44a,
+        0x6a9de0,
+        0xb07ad0,
+        0x4aabb8,
+        0xd4d4d8,
+        style::BUBBLE,
+        0xe89090,
+        0x7ecf9a,
+        0xe0be6e,
+        0x8ab4e8,
+        0xc49ae0,
+        0x6ec2cc,
+        0xf0f0f2,
     ];
     match color {
         Color::Default => default,

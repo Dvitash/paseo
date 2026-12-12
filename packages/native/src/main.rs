@@ -1,19 +1,22 @@
 mod bridge;
 mod chat;
 mod composer;
+mod explorer;
 mod plugins;
+mod schedules;
+mod style;
 mod terminal;
 mod workspace;
 
 use gpui::*;
 use gpui_component::{Root, Theme, ThemeMode};
-use gpui_component_assets::Assets;
 use workspace::Workspace;
 
 fn main() {
-    Application::new().with_assets(Assets).run(|cx| {
+    Application::new().with_assets(style::Assets).run(|cx| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        style::apply(Theme::global_mut(cx));
         workspace::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         cx.open_window(
@@ -21,7 +24,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(740.), px(500.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Paseo Native".into()),
+                    title: Some("Paseo".into()),
                     ..Default::default()
                 }),
                 app_id: Some("paseo-native".into()),

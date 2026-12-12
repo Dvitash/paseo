@@ -1,20 +1,122 @@
 use super::*;
-use gpui_component::Sizable;
+use crate::style::{BG, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon};
+use gpui_component::{input, tooltip::Tooltip};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) enum Row {
-    Folder(usize),
-    Agent(String),
+    Folder(usize, Status),
+    Agent(usize),
 }
 
-pub(super) fn dot(status: &str) -> Div {
-    let color = match status {
-        "running" | "working" | "initializing" => GREEN,
-        "error" | "failed" => 0xf8878a,
-        "needs_input" | "waiting" | "blocked" | "permission_requested" => 0xffc876,
-        "idle" | "completed" => ACCENT,
-        _ => 0x687385,
-    };
-    div().flex_none().size(px(7.)).rounded_full().bg(rgb(color))
+// The desktop app picks a swatch by hashing the project view key, not its display name.
+pub(super) fn badge(key: &str, name: &str) -> Div {
+    const COLORS: [u32; 10] = [
+        0x7a6aa8, 0x3d7ea6, 0x388068, 0xa4673a, 0xb05c80, 0x6a70b8, 0x368080, 0xb06260, 0x8f7838,
+        0x5179b0,
+    ];
+    let hash = key.chars().fold(0_u32, |hash, ch| {
+        hash.wrapping_mul(31)
+            .wrapping_add(ch.encode_utf16(&mut [0; 2])[0] as u32)
+    });
+    let initial = folder(name.trim())
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_default();
+    h_flex()
+        .flex_none()
+        .size(px(16.))
+        .rounded(px(4.))
+        .justify_center()
+        .bg(rgb(COLORS[hash as usize % COLORS.len()]))
+        .text_size(px(9.))
+        .line_height(px(16.))
+        .text_color(rgb(0xffffff))
+        .child(initial)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Status {
+    Idle,
+    Unread,
+    Running,
+    Failed,
+    Waiting,
+}
+
+impl Status {
+    fn of(agent: &Value) -> Self {
+        match string(agent, "status") {
+            "needs_input" | "waiting" | "blocked" | "permission_requested" => Self::Waiting,
+            "error" | "failed" => Self::Failed,
+            "running" | "working" | "initializing" => Self::Running,
+            _ if agent["attention"] == true || agent["workspaceStatus"] == "done" => Self::Unread,
+            _ => Self::Idle,
+        }
+    }
+
+    fn mark(self) -> Div {
+        let dot = div().size(px(6.)).rounded_full().flex_none();
+        match self {
+            Self::Waiting => h_flex()
+                .size(px(9.))
+                .rounded_full()
+                .justify_center()
+                .bg(rgb(0xdb932e))
+                .text_color(rgb(SIDE))
+                .text_size(px(8.))
+                .line_height(px(9.))
+                .child("!"),
+            Self::Running => h_flex()
+                .size(px(14.))
+                .relative()
+                .justify_center()
+                .child(dot.bg(rgb(0x5caaf6)))
+                .child(
+                    icon("loader-circle", 14.)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .text_color(rgb(0x5caaf6))
+                        .with_animation(
+                            "running",
+                            Animation::new(Duration::from_millis(900)).repeat(),
+                            |ring, t| {
+                                ring.with_transformation(Transformation::rotate(percentage(t)))
+                            },
+                        ),
+                ),
+            Self::Failed => dot.bg(rgb(0xf7796d)),
+            Self::Unread => dot.bg(rgb(0x35c264)),
+            Self::Idle => dot.bg(rgba(0x7175744d)),
+        }
+    }
+
+    fn corner(self, bg: u32) -> Div {
+        h_flex()
+            .absolute()
+            .right(px(-4.))
+            .bottom(px(-4.))
+            .size(px(12.))
+            .rounded_full()
+            .justify_center()
+            .bg(rgb(bg))
+            .child(self.mark())
+    }
+}
+
+fn control(id: &'static str, glyph: &'static str, hint: &'static str) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .size(px(24.))
+        .flex_none()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(rgb(SOFT))
+        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(FG)))
+        .tooltip(move |w, c| Tooltip::new(hint).build(w, c))
+        .child(icon(glyph, 14.))
 }
 
 impl Workspace {
@@ -24,14 +126,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut seen = HashSet::new();
         self.folders.clear();
+        self.project_keys.clear();
         if let Some(workspaces) = event["workspaces"].as_array() {
             for entry in workspaces {
                 let cwd = string(entry, "cwd");
-                if !cwd.is_empty() && seen.insert(cwd.to_owned()) {
-                    // A daemon workspace's title often repeats its first conversation.
-                    self.folders.push((cwd.into(), folder(cwd).into()));
+                if !cwd.is_empty() && !self.project_keys.contains_key(cwd) {
+                    let key = entry["projectViewKey"].as_str().unwrap_or(cwd);
+                    self.project_keys.insert(cwd.into(), key.into());
+                    let name = entry["name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| folder(cwd));
+                    self.folders.push((cwd.into(), name.into()));
                 }
             }
         }
@@ -41,7 +148,8 @@ impl Workspace {
             for mut agent in entries {
                 let id = string(&agent, "id").to_owned();
                 let cwd = string(&agent, "cwd");
-                if seen.insert(cwd.to_owned()) {
+                if !self.project_keys.contains_key(cwd) {
+                    self.project_keys.insert(cwd.into(), cwd.into());
                     self.folders.push((cwd.into(), folder(cwd).into()));
                 }
                 if let Some(tab) = self.tabs.get_mut(&id) {
@@ -72,317 +180,786 @@ impl Workspace {
                 .map(|entry| entry.0.clone())
                 .unwrap_or_else(|| string(&event, "cwd").to_owned());
         }
+        self.rebuild_sidebar();
         self.filter(cx);
     }
 
-    pub(super) fn filter(&mut self, cx: &App) {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let mut groups: HashMap<&str, Vec<&String>> = HashMap::new();
-        let mut children: HashMap<&str, Vec<&String>> = HashMap::new();
-        for id in &self.order {
+    fn rebuild_sidebar(&mut self) {
+        let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut folded: HashMap<&str, Status> = HashMap::new();
+        for (ix, id) in self.order.iter().enumerate() {
             let agent = &self.agents[id];
             let cwd = string(agent, "cwd");
             let parent = string(agent, "parentId");
-            if query.is_empty()
-                && !parent.is_empty()
+            if self.collapsed.contains(cwd) {
+                let status = folded.entry(cwd).or_insert(Status::Idle);
+                *status = (*status).max(Status::of(agent));
+            } else if !parent.is_empty()
                 && self
                     .agents
                     .get(parent)
                     .is_some_and(|a| string(a, "cwd") == cwd && string(a, "parentId").is_empty())
             {
-                children.entry(parent).or_default().push(id);
-            } else if query.is_empty()
-                || string(agent, "title").to_lowercase().contains(&query)
-                || cwd.to_lowercase().contains(&query)
-            {
-                groups.entry(cwd).or_default().push(id);
+                children.entry(parent).or_default().push(ix);
+            } else {
+                groups.entry(cwd).or_default().push(ix);
             }
         }
-        self.rows.clear();
-        for (ix, (cwd, name)) in self.folders.iter().enumerate() {
-            let entries = groups.get(cwd.as_str());
-            if entries.is_none()
-                && !query.is_empty()
-                && !name.to_lowercase().contains(&query)
-                && !cwd.to_lowercase().contains(&query)
-            {
-                continue;
-            }
-            self.rows.push(Row::Folder(ix));
-            if self.collapsed.contains(cwd) && query.is_empty() {
-                continue;
-            }
-            for &id in entries.into_iter().flatten() {
-                self.rows.push(Row::Agent(id.clone()));
-                if let Some(nested) = children.get(id.as_str()) {
-                    self.rows
-                        .extend(nested.iter().map(|&key| Row::Agent(key.clone())));
+        let mut rows = Vec::with_capacity(self.order.len() + self.folders.len());
+        for (ix, (cwd, _)) in self.folders.iter().enumerate() {
+            rows.push(Row::Folder(
+                ix,
+                folded.get(cwd.as_str()).copied().unwrap_or(Status::Idle),
+            ));
+            for &index in groups.get(cwd.as_str()).into_iter().flatten() {
+                rows.push(Row::Agent(index));
+                if let Some(nested) = children.get(self.order[index].as_str()) {
+                    rows.extend(nested.iter().copied().map(Row::Agent));
                 }
             }
         }
+        // Chat reordering or a status push doesn't change any measurements. Only
+        // invalidate the variable-height list when project boundaries move.
+        if rows.len() != self.rows.len()
+            || rows
+                .iter()
+                .zip(&self.rows)
+                .any(|(a, b)| matches!(a, Row::Folder(..)) != matches!(b, Row::Folder(..)))
+        {
+            let top = self.list_scroll.logical_scroll_top();
+            self.list_scroll.reset(rows.len());
+            self.list_scroll.scroll_to(top);
+        }
+        self.rows = rows;
+    }
+
+    fn project_badge(&self, cwd: &str, name: &str, status: Status, bg: u32) -> Div {
+        badge(
+            self.project_keys
+                .get(cwd)
+                .map(String::as_str)
+                .unwrap_or(cwd),
+            name,
+        )
+        .relative()
+        .when(self.show_status && status != Status::Idle, |s| {
+            s.child(status.corner(bg))
+        })
     }
 
     fn sidebar_row(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
         let row = h_flex()
             .id(("directory", ix))
             .w_full()
+            .min_w_0()
             .overflow_hidden()
-            .h(px(33.))
-            .gap_2()
-            .px_2()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)));
-        match &self.rows[ix] {
-            Row::Folder(index) => {
-                let (cwd, name) = &self.folders[*index];
-                let folded =
-                    self.collapsed.contains(cwd) && self.search.read(cx).value().is_empty();
-                let path = cwd.clone();
-                let target = cwd.clone();
-                let label = cwd.clone();
-                row.text_color(rgb(0xc1c9d6))
-                    .tooltip(move |w, c| {
-                        gpui_component::tooltip::Tooltip::new(label.clone()).build(w, c)
+            .gap(px(8.))
+            .pl(px(8.))
+            .pr(px(2.))
+            .rounded(px(8.))
+            .cursor_pointer();
+        let outer = div().w_full().px(px(8.));
+        match self.rows[ix] {
+            Row::Folder(index, status) => {
+                let (cwd, name) = &self.folders[index];
+                let folded = self.collapsed.contains(cwd);
+                let path = SharedString::from(cwd.clone());
+                let label = path.clone();
+                let target = path.clone();
+                let menu = path.clone();
+                let right_click = path.clone();
+                let leading = h_flex()
+                    .size(px(16.))
+                    .relative()
+                    .justify_center()
+                    .flex_none()
+                    .when(self.show_badges, |s| {
+                        s.child(
+                            self.project_badge(cwd, name, status, SIDE)
+                                .group_hover("project-row", |style| style.opacity(0.)),
+                        )
                     })
                     .child(
-                        Icon::new(if folded {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px(13.))
-                        .text_color(rgb(SOFT)),
-                    )
+                        div()
+                            .absolute()
+                            .top(px(1.))
+                            .left(px(1.))
+                            .size(px(14.))
+                            .when(self.show_badges, |s| {
+                                s.opacity(0.)
+                                    .group_hover("project-row", |style| style.opacity(1.))
+                            })
+                            .child(if folded {
+                                icon("chevron-right", 14.)
+                            } else {
+                                icon("chevron-down", 14.)
+                            }),
+                    );
+                outer
+                    .pb(px(4.))
                     .child(
-                        Icon::new(IconName::Folder)
-                            .size(px(15.))
-                            .text_color(rgb(if self.cwd == *cwd { ACCENT } else { SOFT })),
+                        row.h(px(40.))
+                            .group("project-row")
+                            .text_color(rgb(SOFT))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .tooltip(move |w, c| Tooltip::new(label.clone()).build(w, c))
+                            .child(leading)
+                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                            .child(
+                                h_flex()
+                                    .gap(px(2.))
+                                    .flex_none()
+                                    .child(
+                                        control("new-in-folder", "plus", "New workspace").on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.create(
+                                                    target.to_string(),
+                                                    false,
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        control(
+                                            "project-actions",
+                                            "ellipsis-vertical",
+                                            "Project actions",
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.project_menu(&menu, window, cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, w, cx| {
+                                    this.project_menu(&right_click, w, cx)
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cwd = path.to_string();
+                                if !this.collapsed.remove(path.as_str()) {
+                                    this.collapsed.insert(path.to_string());
+                                }
+                                this.rebuild_sidebar();
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Row::Agent(index) => {
+                let id = &self.order[index];
+                let agent = &self.agents[id];
+                let active = self.nav.active() == Some(id)
+                    && !matches!(self.sidebar_panel, Some("history" | "schedules"));
+                let title = SharedString::from(self.title(id));
+                let key = SharedString::from(id.clone());
+                let menu = key.clone();
+                let right_click = key.clone();
+                let end_of_group = matches!(self.rows.get(ix + 1), None | Some(Row::Folder(..)));
+                outer
+                    .pb(px(if end_of_group { 14. } else { 2. }))
+                    .child(
+                        row.h(px(36.))
+                            .when(!string(agent, "parentId").is_empty(), |s| s.pl(px(24.)))
+                            .when(active, |s| s.bg(rgb(SELECTED)))
+                            .text_color(rgba(if active { 0xfafafaff } else { 0xfafafac2 }))
+                            .hover(|s| {
+                                s.bg(rgb(if active { SELECTED } else { HOVER }))
+                                    .text_color(rgb(FG))
+                            })
+                            .when(self.show_status, |s| {
+                                s.child(
+                                    h_flex()
+                                        .size(px(16.))
+                                        .flex_none()
+                                        .justify_center()
+                                        .child(Status::of(agent).mark()),
+                                )
+                            })
+                            .child(div().flex_1().min_w_0().truncate().child(title))
+                            .child(
+                                control("chat-actions", "ellipsis-vertical", "Workspace actions")
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.chat_menu(&menu, w, cx);
+                                    })),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, w, cx| {
+                                    this.chat_menu(&right_click, w, cx)
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                                this.open(&key, click.modifiers().shift, window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    pub(super) fn sidebar(&self, cx: &Context<Self>) -> Div {
+        let shortcut = |action, glyph, title| {
+            control(action, glyph, title)
+                .size(px(28.))
+                .when(self.sidebar_panel == Some(action), |s| {
+                    s.bg(rgb(HOVER)).text_color(rgb(FG))
+                })
+                .on_click(cx.listener(move |this, _, w, c| this.sidebar_action(action, w, c)))
+        };
+        let nav = [
+            ("new-workspace", "plus", "New workspace"),
+            ("history", "history", "History"),
+            ("search", "search", "Search"),
+            ("schedules", "calendar-clock", "Schedules"),
+        ];
+        v_flex()
+            .w_full()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(SIDE))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .text_color(rgb(SOFT))
+            .child(
+                v_flex()
+                    .p(px(8.))
+                    .pb(px(6.))
+                    .gap(px(2.))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .children(nav.into_iter().map(|(action, glyph, title)| {
+                        h_flex()
+                            .id(action)
+                            .group("nav-row")
+                            .h(px(28.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .when(
+                                self.sidebar_panel == Some(action) && action != "search",
+                                |s| s.bg(rgb(HOVER)).text_color(rgb(FG)),
+                            )
+                            .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+                            .child(icon(glyph, 14.))
+                            .child(title)
+                            .child(div().flex_1())
+                            .child(
+                                shortcut_hint(action)
+                                    .opacity(0.)
+                                    .group_hover("nav-row", |s| s.opacity(1.)),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, w, c| this.sidebar_action(action, w, c)),
+                            )
+                    })),
+            )
+            .child(
+                h_flex()
+                    .pl(px(16.))
+                    .pr(px(12.))
+                    .pt(px(2.))
+                    .h(px(38.))
+                    .flex_none()
+                    .justify_between()
+                    .text_size(px(12.))
+                    .child("Workspaces")
+                    .child(shortcut("display", "sliders-horizontal", "Display options")),
+            )
+            .when(self.rows.is_empty(), |s| {
+                s.child(div().px(px(16.)).py(px(8.)).child(if self.connected {
+                    "No workspaces yet"
+                } else {
+                    "Waiting for the daemon"
+                }))
+            })
+            .child(
+                list(
+                    self.list_scroll.clone(),
+                    cx.processor(|this, ix, _, cx| this.sidebar_row(ix, cx)),
+                )
+                .w_full()
+                .min_w_0()
+                .flex_1()
+                .min_h_0(),
+            )
+            .when(!self.stats.is_empty(), |s| {
+                s.child(
+                    h_flex()
+                        .id("machine-stats")
+                        .cursor_pointer()
+                        .px(px(16.))
+                        .h(px(28.))
+                        .flex_none()
+                        .hover(|style| style.bg(rgb(HOVER)).text_color(rgb(FG)))
+                        .text_size(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.stats.clone()),
+                        )
+                        .on_click(cx.listener(|this, _, w, c| this.open(BOARD, false, w, c))),
+                )
+            })
+            .child(
+                h_flex()
+                    .h(px(41.))
+                    .px(px(8.))
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(shortcut("add-project", "folder-plus", "Add a project"))
+                    .child(shortcut("usage", "gauge", "Usage"))
+                    .child(
+                        shortcut("hosts", "server", "Hosts")
+                            .when(!self.connected, |s| s.text_color(rgb(0xf7796d))),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
+                            .text_size(px(12.))
+                            .when(!self.connected, |s| s.child(self.status.clone())),
                     )
-                    .child(
-                        super::views::icon_button(
-                            "new-in-folder",
-                            IconName::Plus,
-                            "Start a chat here",
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.create(target.clone(), false, false, window, cx);
-                            },
-                        )),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.cwd.clone_from(&path);
-                        if !this.collapsed.remove(&path) {
-                            this.collapsed.insert(path.clone());
-                        }
-                        this.filter(cx);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }
-            Row::Agent(id) => {
-                let agent = &self.agents[id];
-                let active = self.nav.active() == Some(id);
-                let id = id.clone();
-                let title = self.title(&id);
-                row.tooltip(move |w, c| {
-                    gpui_component::tooltip::Tooltip::new(title.clone()).build(w, c)
-                })
-                .pl(px(if string(agent, "parentId").is_empty() {
-                    30.
-                } else {
-                    46.
-                }))
-                .bg(if active {
-                    rgb(0x26384e).into()
-                } else {
-                    gpui::transparent_black()
-                })
-                .text_color(rgb(if active { 0xcfe4ff } else { 0xb4bdcc }))
-                .child(dot(string(agent, "status")))
-                .child(div().flex_1().min_w_0().truncate().child(self.title(&id)))
-                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                    this.open(&id, click.modifiers().shift, window, cx);
-                }))
-                .into_any_element()
-            }
-        }
-    }
-
-    pub(super) fn sidebar(&self, cx: &Context<Self>) -> Div {
-        let project = self.nav.active() == Some(BOARD);
-        let list = uniform_list(
-            "directory",
-            self.rows.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|ix| this.sidebar_row(ix, cx)).collect()
-            }),
-        )
-        .track_scroll(self.list_scroll.clone())
-        .w_full()
-        .min_w_0()
-        .px_2()
-        .flex_1()
-        .min_h_0();
-        v_flex()
-            .size_full()
-            .bg(rgb(SIDE))
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .child(
-                h_flex()
-                    .h(px(48.))
-                    .px_4()
-                    .gap_2()
-                    .flex_none()
-                    .child(brand())
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Paseo"),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        super::views::icon_button(
-                            "add-folder",
-                            IconName::FolderOpen,
-                            "Open a folder on the daemon",
-                        )
-                        .on_click(cx.listener(|s, _, w, c| s.ask_path(false, w, c))),
-                    )
-                    .child(
-                        super::views::icon_button(
-                            "hide",
-                            IconName::PanelLeftClose,
-                            "Hide sidebar   Ctrl Shift B",
-                        )
-                        .on_click(cx.listener(|s, _, _, c| {
-                            s.sidebar_hidden = true;
-                            c.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div().px_3().py_1().child(
-                    Input::new(&self.search)
-                        .small()
-                        .prefix(Icon::new(IconName::Search).size(px(14.)))
-                        .cleanable(true),
-                ),
-            )
-            .child(
-                h_flex()
-                    .id("projects")
-                    .cursor_pointer()
-                    .h(px(34.))
-                    .gap_2()
-                    .mx_2()
-                    .mt_2()
-                    .px_2()
-                    .rounded_md()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .when(project, |s| s.bg(rgb(0x26384e)))
-                    .child(
-                        Icon::new(IconName::LayoutDashboard)
-                            .size(px(16.))
-                            .text_color(rgb(ACCENT)),
-                    )
-                    .child("Projects")
-                    .child(div().flex_1())
-                    .child(div().text_color(rgb(SOFT)).text_xs().child("Ctrl Shift P"))
-                    .on_click(cx.listener(|s, _, w, c| s.open(BOARD, false, w, c))),
-            )
-            .child(
-                h_flex()
-                    .px_4()
-                    .h(px(36.))
-                    .mt_1()
-                    .text_color(rgb(SOFT))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .justify_between()
-                    .child("Workspaces")
-                    .child(
-                        super::views::icon_button("refresh", IconName::Redo2, "Refresh workspaces")
-                            .on_click(
-                                cx.listener(|s, _, _, _| s.sender.send(json!({"type":"refresh"}))),
-                            ),
-                    ),
-            )
-            .when(self.rows.is_empty(), |s| {
-                s.child(
-                    div()
-                        .px_4()
-                        .pt_2()
-                        .text_color(rgb(SOFT))
-                        .child(if !self.connected {
-                            "Waiting for the daemon"
-                        } else if self.agents.is_empty() {
-                            "No chats yet"
-                        } else {
-                            "No matching chats"
-                        }),
-                )
-            })
-            .child(list)
-            .child(
-                v_flex()
-                    .flex_none()
-                    .p_3()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .text_color(rgb(SOFT))
-                    .text_xs()
-                    .when(!self.stats.is_empty(), |s| {
-                        s.child(div().truncate().child(self.stats.clone()))
-                    })
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(dot(if self.connected { "running" } else { "error" }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(if self.connected {
-                                        "Connected".into()
-                                    } else {
-                                        self.status.clone()
-                                    }),
-                            )
-                            .child(match self.agents.len() {
-                                1 => "1 chat".into(),
-                                count => format!("{count} chats"),
-                            }),
-                    ),
+                    .child(shortcut("help", "circle-help", "Help"))
+                    .child(shortcut("settings", "settings", "Settings")),
             )
     }
 }
 
-pub(super) fn brand() -> Div {
-    h_flex().gap(px(3.)).items_end().h(px(19.)).children(
-        [10., 19., 15.]
-            .into_iter()
-            .enumerate()
-            .map(|(index, height)| {
-                div()
-                    .w(px(4.))
-                    .h(px(height))
-                    .rounded_full()
-                    .bg(rgb([0x6694f9, 0x90bdff, 0x58d5b0][index]))
-            }),
-    )
+// The command palette and History search the same, already recency-sorted directory.
+// Keep their selection and measurements independent from the always-visible project tree.
+#[derive(Clone, Copy)]
+enum Target {
+    Chat(usize),
+    Folder(usize),
+    Action(usize),
+}
+
+fn shortcut_hint(action: &str) -> Div {
+    let keys = match action {
+        "new-workspace" => "Ctrl+N",
+        "history" => "Ctrl+Shift+H",
+        "search" => "Ctrl+K",
+        "settings" => "Ctrl+,",
+        _ => return div(),
+    };
+    div()
+        .text_color(rgb(SOFT))
+        .text_size(px(12.))
+        .rounded(px(4.))
+        .px(px(4.))
+        .bg(rgb(SELECTED))
+        .child(keys)
+}
+
+const ACTIONS: &[(&str, &str, &str)] = &[
+    ("new-workspace", "plus", "New workspace"),
+    ("import", "inbox", "Import session"),
+    ("history", "history", "History"),
+    ("schedules", "calendar-clock", "Schedules"),
+    ("settings", "settings", "Settings"),
+    ("add-project", "folder-plus", "Add a project"),
+    ("help", "keyboard", "Keyboard shortcuts"),
+];
+
+pub(super) struct SearchResults {
+    scope: &'static str,
+    query: String,
+    items: Vec<Target>,
+    cursor: Option<usize>,
+    scroll: ListState,
+}
+
+impl Default for SearchResults {
+    fn default() -> Self {
+        Self {
+            scope: "All",
+            query: String::new(),
+            items: Vec::new(),
+            cursor: None,
+            scroll: ListState::new(0, ListAlignment::Top, px(64.)),
+        }
+    }
+}
+
+impl SearchResults {
+    pub(super) fn clear(&mut self) {
+        self.scope = "All";
+        self.query.clear();
+        self.items.clear();
+        self.cursor = None;
+        self.scroll.reset(0);
+    }
+}
+
+fn timestamp(agent: &Value) -> u64 {
+    agent["updatedMs"].as_u64().unwrap_or(0) / 1000
+}
+
+fn age(now: u64, agent: &Value) -> String {
+    let seconds = now.saturating_sub(timestamp(agent));
+    match seconds {
+        0..60 => "Just now".into(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86400 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86400),
+    }
+}
+
+fn history_group(now: u64, agent: &Value) -> &'static str {
+    match (now / 86400).saturating_sub(timestamp(agent) / 86400) {
+        0 => "Today",
+        1 => "Yesterday",
+        2..=7 => "Previous 7 days",
+        8..=30 => "Previous 30 days",
+        _ => "Older",
+    }
+}
+
+impl Workspace {
+    pub(super) fn filter(&mut self, cx: &App) {
+        let history = self.sidebar_panel == Some("history");
+        if !history && self.sidebar_panel != Some("search") {
+            return;
+        }
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let results = &mut self.search_results;
+        let changed = query != results.query;
+        let matches = |value: &str| query.is_empty() || value.to_lowercase().contains(&query);
+        results.items.clear();
+        if history || results.scope != "Actions" {
+            let recent = !history && query.is_empty() && results.scope == "All";
+            let mut paths = HashSet::new();
+            for (ix, id) in self.order.iter().enumerate() {
+                if recent {
+                    if results.items.len() == 3 {
+                        break;
+                    }
+                    if self.nav.active() == Some(id) {
+                        continue;
+                    }
+                }
+                let agent = &self.agents[id];
+                let cwd = string(agent, "cwd");
+                if !history && !query.is_empty() {
+                    paths.insert(cwd);
+                }
+                if matches(string(agent, "title"))
+                    || matches(string(agent, "workspaceTitle"))
+                    || matches(cwd)
+                    || matches(string(agent, "provider"))
+                {
+                    results.items.push(Target::Chat(ix));
+                }
+            }
+            if !history && !query.is_empty() {
+                for (ix, (cwd, name)) in self.folders.iter().enumerate() {
+                    if !paths.contains(cwd.as_str()) && (matches(name) || matches(cwd)) {
+                        results.items.push(Target::Folder(ix));
+                    }
+                }
+            }
+        }
+        if !history && results.scope != "Workspaces" {
+            for (ix, &(_, _, label)) in ACTIONS.iter().enumerate() {
+                if matches(label) {
+                    results.items.push(Target::Action(ix));
+                }
+            }
+        }
+        results.query = query;
+        let top = results.scroll.logical_scroll_top();
+        results.scroll.reset(results.items.len());
+        if !changed {
+            results.scroll.scroll_to(top);
+        }
+        if changed || results.cursor.is_none_or(|ix| ix >= results.items.len()) {
+            results.cursor = (!history && !results.items.is_empty()).then_some(0);
+        }
+    }
+
+    fn step_result(&mut self, forward: bool, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let results = &mut self.search_results;
+        let n = results.items.len();
+        if n == 0 {
+            return;
+        }
+        let ix = match results.cursor {
+            Some(ix) => (ix + if forward { 1 } else { n - 1 }) % n,
+            None if forward => 0,
+            None => n - 1,
+        };
+        results.cursor = Some(ix);
+        if results.scroll.bounds_for_item(ix).is_none() {
+            results.scroll.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+        } else {
+            results.scroll.scroll_to_reveal_item(ix);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn search_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_result(self.search_results.cursor.unwrap_or(0), false, window, cx);
+    }
+
+    fn choose_result(
+        &mut self,
+        ix: usize,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(&target) = self.search_results.items.get(ix) else {
+            return;
+        };
+        match target {
+            Target::Chat(index) => self.open(&self.order[index].clone(), split, window, cx),
+            Target::Folder(index) => {
+                self.create(self.folders[index].0.clone(), false, split, window, cx)
+            }
+            Target::Action(index) => {
+                self.dismiss(window, cx);
+                self.sidebar_action(ACTIONS[index].0, window, cx);
+            }
+        }
+    }
+
+    fn result_list(&self, history: bool, cx: &Context<Self>) -> Div {
+        let results = &self.search_results;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        v_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .when(results.items.is_empty(), |s| {
+                s.child(div().px(px(16.)).py(px(12.)).text_color(rgb(SOFT)).child(
+                    if history && results.query.is_empty() {
+                        "No history yet"
+                    } else {
+                        "No results"
+                    },
+                ))
+            })
+            .child(
+                list(
+                    results.scroll.clone(),
+                    cx.processor(move |this, ix, _, cx| this.result_row(ix, history, now, cx)),
+                )
+                .w_full()
+                .min_h_0()
+                .flex_1(),
+            )
+    }
+
+    fn result_row(&self, ix: usize, history: bool, now: u64, cx: &Context<Self>) -> AnyElement {
+        let results = &self.search_results;
+        let previous = ix.checked_sub(1).map(|i| results.items[i]);
+        let mut block = v_flex().w_full().min_w_0().text_color(rgb(SOFT));
+        let row = h_flex()
+            .id(("match", ix))
+            .w_full()
+            .cursor_pointer()
+            .text_color(rgb(FG))
+            .when(results.cursor == Some(ix), |s| s.bg(rgb(0x2b2e2d)))
+            .on_mouse_move(cx.listener(move |this, _, _, c| {
+                if this.search_results.cursor != Some(ix) {
+                    this.search_results.cursor = Some(ix);
+                    c.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, w, c| {
+                this.choose_result(ix, ev.modifiers().shift, w, c)
+            }));
+        match results.items[ix] {
+            Target::Chat(index) if history => {
+                let id = &self.order[index];
+                let agent = &self.agents[id];
+                let group = history_group(now, agent);
+                if !matches!(previous, Some(Target::Chat(i)) if history_group(now, &self.agents[&self.order[i]]) == group) {
+                    block = block.child(h_flex().h(px(36.)).px(px(12.)).child(group));
+                }
+                let title = SharedString::from(self.title(id));
+                let provider = string(agent, "provider");
+                block.child(row.h(px(36.)).px(px(12.)).rounded(px(8.)).text_color(rgb(SOFT))
+                    .child(h_flex().w(relative(0.45)).pr(px(12.)).min_w_0().gap(px(8.)).overflow_hidden()
+                        .child(div().min_w_0().max_w(relative(0.56)).truncate().text_color(rgb(FG)).child(title))
+                        .child(icon("chevron-right", 10.))
+                        .when(provider == "codex", |s| s.child(icon("codex", 14.)))
+                        .when(provider == "claude", |s| s.child(icon("claude", 14.)))
+                        .child(div().min_w_0().flex_1().truncate().child(string(agent,"title").to_owned())))
+                    .child(div().w(relative(0.22)).pr(px(12.)).truncate().child(folder(string(agent, "cwd")).to_owned()))
+                    .child(div().flex_1().min_w_0().pr(px(12.)).truncate().child(self.hostname.clone()))
+                    .child(div().flex_none().child(age(now, agent))))
+            }
+            Target::Action(index) => {
+                if !matches!(previous, Some(Target::Action(_))) {
+                    block = block.child(h_flex().when(ix > 0, |s| s.mt(px(16.)).border_t_1().border_color(rgb(LINE)))
+                        .h(px(33.)).px(px(16.)).text_size(px(12.)).child("Actions"));
+                }
+                let (action, glyph, title) = ACTIONS[index];
+                block.child(row.h(px(32.)).px(px(16.)).gap(px(12.)).child(icon(glyph, 16.).text_color(rgb(SOFT))).child(title).child(div().flex_1()).child(shortcut_hint(action)))
+            }
+            target => {
+                if ix == 0 {
+                    block = block.child(h_flex().h(px(36.)).px(px(16.)).text_size(px(12.))
+                        .child(if results.scope == "All" && results.query.is_empty() { "Recent workspaces" } else { "Workspaces" }));
+                }
+                let (cwd, title, detail, status) = match target {
+                    Target::Chat(index) => {
+                        let id = &self.order[index];
+                        let agent = &self.agents[id];
+                        let cwd = string(agent, "cwd");
+                        (cwd, self.title(id), format!("{} · {}", folder(cwd), age(now, agent)), Status::of(agent))
+                    }
+                    Target::Folder(index) => {
+                        let (cwd, name) = &self.folders[index];
+                        (cwd.as_str(), name.clone(), cwd.clone(), Status::Idle)
+                    }
+                    Target::Action(_) => unreachable!(),
+                };
+                block.child(row.h(px(46.)).px(px(16.)).py(px(6.)).gap(px(12.)).items_start()
+                    .child(div().pt(px(1.)).child(self.project_badge(cwd, folder(cwd), status, BG)))
+                    .child(v_flex().min_w_0().flex_1().child(div().line_height(px(18.)).truncate().child(title))
+                        .child(div().text_color(rgb(SOFT)).text_size(px(12.)).line_height(px(16.)).truncate().child(detail))))
+            }
+        }.into_any_element()
+    }
+
+    fn search_input(&self, history: bool, cx: &Context<Self>) -> Div {
+        h_flex()
+            .w_full()
+            .flex_none()
+            .gap(px(8.))
+            .capture_action(cx.listener(|this, _: &input::MoveUp, _, c| this.step_result(false, c)))
+            .capture_action(
+                cx.listener(|this, _: &input::MoveDown, _, c| this.step_result(true, c)),
+            )
+            .capture_action(cx.listener(|this, _: &input::Escape, w, c| {
+                c.stop_propagation();
+                this.dismiss(w, c);
+            }))
+            .when(history, |s| {
+                s.h(px(32.))
+                    .max_w(px(420.))
+                    .px(px(12.))
+                    .bg(rgb(SELECTED))
+                    .rounded(px(8.))
+                    .child(icon("search", 14.))
+            })
+            .when(!history, |s| {
+                s.h(px(49.))
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+            })
+            .child(
+                div().min_w_0().flex_1().child(
+                    Input::new(&self.search)
+                        .appearance(false)
+                        .px_0()
+                        .text_size(px(14.))
+                        .text_color(rgb(FG)),
+                ),
+            )
+    }
+
+    pub(super) fn history(&self, cx: &Context<Self>) -> Div {
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .px(px(24.))
+            .pt(px(16.))
+            .gap(px(14.))
+            .bg(rgb(BG))
+            .text_color(rgb(SOFT))
+            .child(self.search_input(true, cx))
+            .child(self.result_list(true, cx))
+    }
+
+    pub(super) fn search_overlay(&self, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("search-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(rgba(0x00000080))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(48.))
+            .px(px(16.))
+            .pb(px(16.))
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(640.))
+                    .h_full()
+                    .max_h(px(560.))
+                    .min_h_0()
+                    .overflow_hidden()
+                    .bg(rgb(BG))
+                    .text_color(rgb(SOFT))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded(px(8.))
+                    .shadow_xl()
+                    .on_mouse_down_out(cx.listener(|this, _, w, c| this.dismiss(w, c)))
+                    .child(self.search_input(false, cx))
+                    .child(
+                        h_flex()
+                            .px(px(16.))
+                            .h(px(44.))
+                            .flex_none()
+                            .gap(px(4.))
+                            .text_size(px(12.))
+                            .children(["All", "Workspaces", "Actions"].into_iter().map(|scope| {
+                                h_flex()
+                                    .id(scope)
+                                    .h(px(24.))
+                                    .px(px(9.))
+                                    .cursor_pointer()
+                                    .rounded_full()
+                                    .when(self.search_results.scope == scope, |s| {
+                                        s.bg(rgb(0x434645)).text_color(rgb(FG))
+                                    })
+                                    .hover(|s| s.text_color(rgb(FG)))
+                                    .child(scope)
+                                    .on_click(cx.listener(move |this, _, w, c| {
+                                        this.search_results.clear();
+                                        this.search_results.scope = scope;
+                                        this.filter(c);
+                                        this.search.update(c, |input, c| input.focus(w, c));
+                                        c.notify();
+                                    }))
+                            })),
+                    )
+                    .child(self.result_list(false, cx)),
+            )
+    }
 }

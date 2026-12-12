@@ -1,23 +1,27 @@
 use crate::bridge::Sender;
-use gpui::{
-    AnyElement, Context, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText,
-    ListAlignment, ListOffset, ListState, SharedString, StrikethroughStyle, StyledText, Task,
-    Window, div, list, prelude::*, px, rgb,
+use crate::style::{
+    ACCENT, BORDER, BUBBLE, FG as INK, HOVER, LINE, PANEL, RED, SELECTED, SOFT as MUTED, icon,
 };
-use gpui_component::{Icon, IconName, clipboard::Clipboard};
+use gpui::{
+    AnyElement, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
+    InteractiveText, ListAlignment, ListOffset, ListState, SharedString, Stateful,
+    StrikethroughStyle, StyledText, Task, Window, div, list, prelude::*, px, relative, rgb,
+};
+use gpui_component::{clipboard::Clipboard, scroll::Scrollbar, tooltip::Tooltip};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
-use std::{collections::HashMap, mem, ops::Range, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+    ops::Range,
+    sync::LazyLock,
+    time::Duration,
+};
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
-const PANEL: u32 = 0x1c2028;
-const LINE: u32 = 0x2a303b;
-const INK: u32 = 0xe3e7ef;
-const MUTED: u32 = 0x939dac;
-const BLUE: u32 = 0x83b5ff;
-const GREEN: u32 = 0x57d6a2;
+const BLUE: u32 = ACCENT;
+const GREEN: u32 = ACCENT;
 const AMBER: u32 = 0xeabe7f;
-const RED: u32 = 0xff8c94;
 const MONO: &str = "monospace";
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
@@ -38,6 +42,16 @@ struct Message {
     tool: SharedString,
     language: SharedString,
     call_id: SharedString,
+    tool_type: SharedString,
+    file: SharedString,
+    display_name: SharedString,
+    seq: u64,
+    end: u64,
+    turn: u64,
+    turn_id: SharedString,
+    trigger: bool,
+    time: SharedString,
+    duration: SharedString,
     metrics: Vec<SharedString>,
 }
 
@@ -56,6 +70,16 @@ impl Message {
             tool: get("tool"),
             language: get("language"),
             call_id: get("callId"),
+            tool_type: get("toolType"),
+            display_name: get("displayName"),
+            file: get("file"),
+            seq: raw["seq"].as_u64().unwrap_or_default(),
+            end: raw["end"].as_u64().unwrap_or_default(),
+            turn: raw["turn"].as_u64().unwrap_or_default(),
+            turn_id: get("turnId"),
+            trigger: raw["trigger"] == true || raw["kind"] == "user",
+            time: get("time"),
+            duration: get("duration"),
             metrics: array(raw, "metrics")
                 .iter()
                 .map(|metric| {
@@ -68,7 +92,7 @@ impl Message {
     fn running(&self) -> bool {
         matches!(
             self.status.as_str(),
-            "running" | "pending" | "streaming" | "in_progress"
+            "running" | "pending" | "streaming" | "in_progress" | "executing"
         )
     }
 }
@@ -77,6 +101,7 @@ struct Row {
     index: usize,
     msg: Message,
     expanded: Option<bool>,
+    show_work: bool,
     show_all: bool,
     look: Option<Value>,
     document: Option<Document>,
@@ -88,6 +113,7 @@ impl Row {
             index,
             msg,
             expanded: None,
+            show_work: false,
             show_all: false,
             look: None,
             document: None,
@@ -117,12 +143,22 @@ impl Row {
     }
 }
 
-// Slot zero is always the history control. GPUI's bottom-aligned ListState follows
-// new content until the user scrolls away, including growth of the very last row.
+struct Fold {
+    first: usize,
+    reply: usize,
+    label: SharedString,
+}
+
+// Slot zero is the history control. Keep raw rows keyed by sequence, even inside
+// a closed turn, so opening a disclosure never discards tool state or streamed text.
 struct Timeline {
     order: Vec<SharedString>,
     rows: HashMap<SharedString, Row>,
     list: ListState,
+    folds: HashMap<u64, Fold>,
+    footers: HashMap<u64, usize>,
+    marks: Vec<usize>,
+    active: Option<SharedString>,
 }
 
 impl Timeline {
@@ -130,7 +166,100 @@ impl Timeline {
         Self {
             order: Vec::new(),
             rows: HashMap::new(),
-            list: ListState::new(1, ListAlignment::Bottom, px(320.)),
+            list: ListState::new(1, ListAlignment::Top, px(320.)),
+            folds: HashMap::new(),
+            footers: HashMap::new(),
+            marks: Vec::new(),
+            active: None,
+        }
+    }
+
+    fn row(&self, index: usize) -> &Row {
+        &self.rows[&self.order[index - 1]]
+    }
+
+    // Bottom alignment pushes a short transcript against the composer. Instead
+    // pin only overflowing content, and remember a reader's offset inside a row.
+    fn at_end(&self) -> bool {
+        self.list.logical_scroll_top().item_ix == self.list.item_count()
+            || (self.list.viewport_bounds().size.height > px(0.)
+                && self.list.max_offset_for_scrollbar().height
+                    + self.list.scroll_px_offset_for_scrollbar().y
+                    <= px(1.))
+    }
+
+    fn latest(&self) {
+        self.list.scroll_to(ListOffset {
+            item_ix: self.list.item_count(),
+            offset_in_item: px(0.),
+        });
+    }
+
+    fn live(&self, msg: &Message) -> bool {
+        self.active.as_ref().is_some_and(|id| {
+            (id.is_empty() || msg.turn_id.is_empty() || id == &msg.turn_id)
+                && self.row(self.order.len()).msg.turn == msg.turn
+        })
+    }
+
+    fn turn_start(&self, mut index: usize) -> usize {
+        let turn = self.row(index).msg.turn;
+        while index > 1 && self.row(index - 1).msg.turn == turn {
+            index -= 1;
+        }
+        index
+    }
+
+    // Rebuild only affected turns, not the history on each streaming delta.
+    fn layout_from(&mut self, mut first: usize) {
+        self.marks
+            .truncate(self.marks.partition_point(|&i| i < first));
+        while first <= self.order.len() {
+            let turn = self.row(first).msg.turn;
+            let mut end = first;
+            let mut host = None;
+            let mut reply = None;
+            while end <= self.order.len() && self.row(end).msg.turn == turn {
+                let msg = &self.row(end).msg;
+                if msg.trigger {
+                    host = Some(end);
+                    reply = None;
+                    if msg.kind == "user" {
+                        self.marks.push(end);
+                    }
+                } else if msg.kind == "assistant" {
+                    if reply.is_none() {
+                        self.marks.push(end);
+                    }
+                    reply = Some(end);
+                }
+                end += 1;
+            }
+            self.folds.remove(&turn);
+            self.footers.remove(&turn);
+            if self.live(&self.row(first).msg) {
+                first = end;
+                continue;
+            }
+            if let Some(anchor) = reply.or_else(|| {
+                matches!(self.row(end - 1).msg.kind.as_str(), "tool" | "diff").then_some(end - 1)
+            }) {
+                self.footers.insert(turn, anchor);
+            }
+            if let (Some(host), Some(reply)) = (host, reply)
+                && host + 1 < reply
+                && let Some(label) = summarize_work((host + 1..reply).map(|i| &self.row(i).msg))
+            {
+                self.folds.insert(
+                    turn,
+                    Fold {
+                        first: host + 1,
+                        reply,
+                        label,
+                    },
+                );
+            }
+            first = end;
         }
     }
 
@@ -144,13 +273,17 @@ impl Timeline {
 
     fn update(&mut self, incoming: &[Value], snapshot: bool) {
         let top = self.list.logical_scroll_top();
-        let anchor = if snapshot && top.item_ix <= self.order.len() {
+        let pinned = self.at_end();
+        let anchor = if snapshot && !pinned && top.item_ix <= self.order.len() {
             self.order.get(top.item_ix.saturating_sub(1)).cloned()
         } else {
             None
         };
         let mut old = if snapshot {
             self.order.clear();
+            self.folds.clear();
+            self.footers.clear();
+            self.marks.clear();
             mem::take(&mut self.rows)
         } else {
             HashMap::new()
@@ -179,15 +312,26 @@ impl Timeline {
         }
         if snapshot {
             self.list.reset(self.order.len() + 1);
+            self.layout_from(1);
             if let Some(row) = anchor.and_then(|id| self.rows.get(&id)) {
                 self.list.scroll_to(ListOffset {
                     item_ix: row.index,
                     offset_in_item: top.offset_in_item,
                 });
+            } else {
+                self.latest();
             }
-        } else if first_new <= self.order.len() {
-            self.list
-                .splice(first_new..first_new, self.order.len() + 1 - first_new);
+        } else {
+            if first_new <= self.order.len() {
+                let start = self.turn_start(first_new.saturating_sub(1).max(1));
+                self.layout_from(start);
+                self.list
+                    .splice(first_new..first_new, self.order.len() + 1 - first_new);
+                self.invalidate(first_new - 1);
+            }
+            if pinned {
+                self.latest();
+            }
         }
     }
 }
@@ -201,6 +345,10 @@ pub struct Chat {
     fetching: bool,
     requests: Vec<Value>,
     answering: Option<SharedString>,
+    epoch: SharedString,
+    elapsed: SharedString,
+    copied: Option<SharedString>,
+    copy_timer: Option<Task<()>>,
 }
 
 impl Chat {
@@ -214,6 +362,10 @@ impl Chat {
             fetching: false,
             requests: Vec::new(),
             answering: None,
+            epoch: SharedString::default(),
+            elapsed: SharedString::default(),
+            copied: None,
+            copy_timer: None,
         }
     }
 
@@ -226,7 +378,22 @@ impl Chat {
                     self.has_more = event["hasMore"] == true;
                     self.fetching = false;
                 }
+                let active =
+                    (event["running"] == true).then(|| SharedString::new(field(event, "turnId")));
+                let changed = active != self.timeline.active;
+                self.timeline.active = active;
+                self.elapsed = SharedString::new(field(event, "elapsed"));
+                if history {
+                    self.epoch = SharedString::new(field(event, "epoch"));
+                }
                 self.timeline.update(array(event, "rows"), history);
+                if changed && !history && !self.timeline.order.is_empty() {
+                    let end = self.timeline.order.len();
+                    let start = self.timeline.turn_start(end);
+                    self.timeline.layout_from(start);
+                    self.timeline.invalidate(start);
+                    self.timeline.invalidate(end);
+                }
             }
             "plugin.look" => {
                 let call_id = field(event, "callId");
@@ -244,6 +411,10 @@ impl Chat {
                 self.timeline.invalidate(index);
             }
             "permissions" => {
+                if self.timeline.at_end() {
+                    self.timeline.latest();
+                }
+                self.timeline.invalidate(self.timeline.order.len());
                 self.requests = array(event, "requests").to_vec();
                 self.answering = None;
             }
@@ -258,7 +429,12 @@ impl Chat {
     }
 
     fn history_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let bar = div().w_full().flex().justify_center().py_2();
+        let bar = div()
+            .w_full()
+            .h(px(46.))
+            .flex()
+            .items_center()
+            .justify_center();
         if !self.has_more {
             return bar.into_any_element();
         }
@@ -290,23 +466,39 @@ impl Chat {
 
     fn permission(&self, request: &Value, cx: &mut Context<Self>) -> Div {
         let request_id = SharedString::new(field(request, "id"));
-        let busy = self.answering.as_ref() == Some(&request_id);
+        let busy = self.answering.is_some();
         let title = field(request, "title");
         let detail = field(request, "detail");
-        let button = |allow| {
+        let description = field(request, "description");
+        let buttons = array(request, "actions").iter().map(|action| {
             let key = request_id.clone();
+            let action_id = SharedString::new(field(action, "id"));
+            let allow = action["behavior"] == "allow";
             div()
-                .id(if allow { "allow" } else { "deny" })
-                .rounded_md()
-                .px_3()
-                .py_1()
-                .bg(rgb(if allow { BLUE } else { LINE }))
-                .text_color(rgb(if allow { 0x101216 } else { INK }))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(if allow { "Allow" } else { "Deny" })
+                .id(action_id.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .px(px(12.))
+                .min_h(px(34.))
+                .text_color(rgb(if action["variant"] == "primary" {
+                    INK
+                } else {
+                    MUTED
+                }))
+                .child(if allow {
+                    icon("check", 14.)
+                } else {
+                    icon("x", 14.)
+                })
+                .child(SharedString::new(field(action, "label")))
+                .when(busy, |el| el.opacity(0.55))
                 .when(!busy, |el| {
                     el.cursor_pointer()
-                        .hover(|s| s.opacity(0.84))
+                        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(INK)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.answering.is_some()
                                 || !this.requests.iter().any(|r| field(r, "id") == key.as_str())
@@ -314,72 +506,313 @@ impl Chat {
                                 return;
                             }
                             this.answering = Some(key.clone());
-                            this.sender.send(
-                            json!({"type":"permission","id":this.id,"requestId":key,"allow":allow}),
-                        );
+                            this.sender.send(json!({
+                                "type":"permission", "id":this.id, "requestId":key,
+                                "allow":allow, "selectedActionId":action_id,
+                            }));
                             cx.notify();
                         }))
                 })
-        };
+        });
         div()
-            .flex_none()
-            .mx_4()
-            .mb_2()
-            .p_3()
-            .rounded_lg()
+            .mt(px(12.))
+            .p(px(12.))
+            .w_full()
+            .min_w_0()
+            .rounded(px(8.))
             .border_1()
-            .border_color(rgb(0x635037))
-            .bg(rgb(0x231f1e))
+            .border_color(rgb(LINE))
+            .bg(rgb(PANEL))
             .flex()
             .flex_col()
-            .gap_2()
-            .text_size(px(13.))
+            .gap(px(8.))
+            .text_size(px(14.))
+            .line_height(px(21.))
+            .text_color(rgb(MUTED))
             .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .text_color(rgb(AMBER))
-                    .child(Icon::new(IconName::TriangleAlert).size_4())
+                    .text_color(rgb(INK))
                     .child(SharedString::new(if title.is_empty() {
                         "Permission required"
                     } else {
                         title
                     })),
             )
+            .when(!description.is_empty(), |el| {
+                el.child(SharedString::new(description))
+            })
             .when(!detail.is_empty(), |el| {
                 el.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
+                        .pl(px(12.))
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .child("Input"),
+                )
+                .child(
+                    div()
                         .id("permission-detail")
-                        .max_h(px(120.))
+                        .mt(px(8.))
+                        .max_h(px(200.))
                         .overflow_y_scroll()
+                        .bg(rgb(SELECTED))
+                        .rounded(px(4.))
+                        .p(px(12.))
                         .font_family(MONO)
+                        .text_color(rgb(INK))
                         .text_size(px(12.))
+                        .line_height(px(18.5))
                         .child(SharedString::new(detail)),
                 )
             })
+            .child("How would you like to proceed?")
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .flex_wrap()
                     .items_center()
-                    .justify_end()
+                    .gap(px(8.))
+                    .children(buttons)
                     .when(self.requests.len() > 1, |el| {
                         el.child(format!("{} requests", self.requests.len()))
                     })
-                    .when(busy, |el| el.child("Sending…"))
-                    .child(button(false))
-                    .child(button(true)),
+                    .when(busy, |el| el.child("Sending…")),
             )
     }
 
-    fn item(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if index == 0 {
-            return self.history_button(cx);
+    fn copy(&self, key: SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
+        let copied = self.copied.as_ref() == Some(&key);
+        action("copy-message")
+            .child(if copied {
+                icon("check", 14.)
+            } else {
+                icon("copy", 14.)
+            })
+            .tooltip(|w, cx| Tooltip::new("Copy message").build(w, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let Some(row) = this.timeline.rows.get(&key) else {
+                    return;
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(row.msg.text.to_string()));
+                this.copied = Some(key.clone());
+                this.copy_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.copied = None;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            }))
+    }
+
+    fn fork(&self, boundary: Option<u64>, cx: &mut Context<Self>) -> Stateful<Div> {
+        action("fork-turn")
+            .child(icon("split", 14.))
+            .tooltip(|w, cx| Tooltip::new("Fork into a new chat").build(w, cx))
+            .on_click(cx.listener(move |this, _, _, _| {
+                let mut command = json!({"type":"forkTurn", "id":this.id});
+                if let Some(seq) = boundary {
+                    command["boundaryCursor"] = json!({"epoch":this.epoch, "seq":seq});
+                }
+                this.sender.send(command);
+            }))
+    }
+
+    fn footer(&self, key: &SharedString, cx: &mut Context<Self>) -> Div {
+        let msg = &self.timeline.rows[key].msg;
+        let mut bar = footer_bar();
+        if msg.kind == "assistant" {
+            bar = bar
+                .child(self.copy(key.clone(), cx).ml(px(-4.)))
+                .child(self.fork(Some(msg.end), cx));
         }
-        let key = self.timeline.order[index - 1].clone();
-        let row = self.timeline.rows.get_mut(&key).unwrap();
-        let open = row.open();
+        if !msg.metrics.is_empty() {
+            let id = key.clone();
+            let chat = cx.entity().downgrade();
+            bar = bar.child(
+                action("turn-stats")
+                    .child(icon("chart-no-axes-column", 14.))
+                    .tooltip(move |w, cx| {
+                        let chat = chat.clone();
+                        let id = id.clone();
+                        Tooltip::element(move |_, cx| {
+                            let mut panel = div()
+                                .min_w(px(220.))
+                                .p(px(8.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .text_size(px(13.))
+                                .text_color(rgb(INK))
+                                .child("Turn stats");
+                            if let Some(chat) = chat.upgrade()
+                                && let Some(row) = chat.read(cx).timeline.rows.get(&id)
+                            {
+                                for metric in &row.msg.metrics {
+                                    panel = panel
+                                        .child(div().text_color(rgb(MUTED)).child(metric.clone()));
+                                }
+                            }
+                            panel
+                        })
+                        .build(w, cx)
+                    }),
+            );
+        }
+        if msg.duration.is_empty() {
+            return bar.child(msg.time.clone());
+        }
+        bar.child(
+            div()
+                .relative()
+                .group("duration")
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .group_hover("duration", |s| s.opacity(0.))
+                        .child(format!("Worked for {}", msg.duration)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(0.)
+                        .group_hover("duration", |s| s.opacity(1.))
+                        .child(msg.time.clone()),
+                ),
+        )
+    }
+
+    fn item(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let last = index == self.timeline.order.len();
+        let mut column = div().w_full().max_w(px(804.)).min_w_0().flex().flex_col();
+        if index == 0 {
+            column = column.child(self.history_button(cx));
+        } else {
+            let row = self.timeline.row(index);
+            let key = self.timeline.order[index - 1].clone();
+            let turn = row.msg.turn;
+            let finished = self.timeline.footers.get(&turn) == Some(&index);
+            let mut nested = false;
+            if let Some(fold) = self.timeline.folds.get(&turn)
+                && (fold.first..fold.reply).contains(&index)
+                && !row.msg.trigger
+            {
+                let host = self.timeline.row(fold.first);
+                nested = host.show_work;
+                if fold.first == index {
+                    let id = key.clone();
+                    column = column.child(
+                        div()
+                            .id("summary")
+                            .h(px(36.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(14.))
+                            .text_color(rgb(MUTED))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(INK)))
+                            .child(icon("list-tree", 14.))
+                            .child(fold.label.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(row) = this.timeline.rows.get_mut(&id) else {
+                                    return;
+                                };
+                                row.show_work = !row.show_work;
+                                let Some(fold) = this.timeline.folds.get(&row.msg.turn) else {
+                                    return;
+                                };
+                                for i in fold.first..fold.reply {
+                                    this.timeline.invalidate(i);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                if !nested {
+                    return wrap_column(column).id(key).into_any_element();
+                }
+            }
+            if row.msg.kind == "user" {
+                column = column.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .pb(px(14.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w_full()
+                                .bg(rgb(BUBBLE))
+                                .rounded(px(16.))
+                                .rounded_tr(px(2.))
+                                .p(px(16.))
+                                .text_size(px(15.))
+                                .line_height(px(21.))
+                                .child(row.msg.text.clone()),
+                        )
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .h(px(24.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_color(rgb(MUTED))
+                                .child(row.msg.time.clone())
+                                .child(self.copy(key.clone(), cx).mr(px(-4.))),
+                        ),
+                );
+            } else {
+                let body = self.message(&key, cx);
+                column = column.child(body.when(nested, |el| {
+                    el.border_l_1().border_color(rgb(BORDER)).pl(px(16.))
+                }));
+            }
+            if finished {
+                column = column.child(self.footer(&key, cx));
+            }
+        }
+        if last {
+            if self.timeline.active.is_some() {
+                column = column.child(
+                    footer_bar()
+                        .child(icon("grip", 14.))
+                        .child(self.fork(None, cx))
+                        .child(self.elapsed.clone()),
+                );
+            }
+            if let Some(request) = self.requests.first() {
+                column = column.child(self.permission(request, cx)).pb(px(90.));
+            } else {
+                // The final footer already reserves 32px of the composer's breathing room.
+                column = column.pb(px(58.));
+            }
+        }
+        let wrapper = wrap_column(column);
+        if index == 0 {
+            wrapper.id("history").into_any_element()
+        } else {
+            wrapper
+                .id(self.timeline.order[index - 1].clone())
+                .into_any_element()
+        }
+    }
+
+    fn message(&mut self, key: &SharedString, cx: &mut Context<Self>) -> Div {
+        let row = self.timeline.rows.get_mut(key).unwrap();
+        let open = row.open()
+            && (row.expanded.is_some() || !row.msg.running() || self.requests.is_empty());
         let msg = &row.msg;
         let card = matches!(msg.kind.as_str(), "tool" | "thought" | "diff");
         if open && row.document.is_none() {
@@ -404,55 +837,26 @@ impl Chat {
             doc.highlight(key.clone(), cx);
             row.document = Some(doc);
         }
-        let user = msg.kind == "user";
         let system = msg.kind == "system";
         let mut body = div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .when(card, |el| {
-                el.bg(rgb(0x171a20))
+            .when(card && open, |el| {
+                el.bg(rgb(PANEL))
                     .border_1()
                     .border_color(rgb(LINE))
-                    .rounded_lg()
+                    .rounded(px(8.))
                     .overflow_hidden()
             })
-            .when(user, |el| {
-                el.bg(rgb(0x1a2433))
-                    .border_1()
-                    .border_color(rgb(0x263851))
-                    .rounded_lg()
-                    .px_3()
-                    .py_2()
-            })
-            .when(system, |el| el.text_color(rgb(MUTED)).text_size(px(12.)));
+            .when(!card, |el| el.pt(px(12.)))
+            .when(system, |el| {
+                el.text_color(rgb(if msg.status == "error" { RED } else { MUTED }))
+                    .text_size(px(14.))
+            });
         if card {
-            body = body.child(card_header(key.clone(), row, cx));
-        } else if !system {
-            let (icon, label, color) = if user {
-                (IconName::User, "You", BLUE)
-            } else {
-                (IconName::Bot, "Assistant", GREEN)
-            };
-            body = body.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .mb_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(color))
-                    .child(Icon::new(icon).size_4())
-                    .child(if msg.title.is_empty() {
-                        SharedString::new_static(label)
-                    } else {
-                        msg.title.clone()
-                    })
-                    .child(div().flex_1())
-                    .child(Clipboard::new("copy-message").value(msg.text.clone())),
-            );
+            body = body.child(card_header(key.clone(), row, open, cx));
         }
         if open && let Some(document) = &row.document {
             let body_key = key.clone();
@@ -462,12 +866,14 @@ impl Chat {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(12.))
                     .when(card, |el| {
                         el.border_t_1()
                             .border_color(rgb(LINE))
-                            .p_2()
-                            .text_size(px(13.))
+                            .p(px(12.))
+                            .gap(px(8.))
+                            .text_size(px(14.))
+                            .line_height(px(21.))
                     })
                     .when(msg.kind == "thought", |el| el.text_color(rgb(MUTED)))
                     .children(document.blocks.iter().enumerate().map(|(i, b)| b.render(i)))
@@ -498,103 +904,248 @@ impl Chat {
                     }),
             );
         }
-        if !msg.metrics.is_empty() {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .mt_1()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .children(msg.metrics.iter().cloned()),
-            );
+        body
+    }
+}
+
+fn wrap_column(column: Div) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .px(px(24.))
+        .child(column)
+}
+
+fn footer_bar() -> Div {
+    div()
+        .w_full()
+        .mt(px(20.))
+        .h(px(56.))
+        .pb(px(32.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .text_color(rgb(MUTED))
+}
+
+fn action(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(22.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(rgb(MUTED))
+        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(INK)))
+}
+
+fn summarize_work<'a>(messages: impl Iterator<Item = &'a Message>) -> Option<SharedString> {
+    let mut reads = HashSet::new();
+    let mut edits = HashSet::new();
+    let (mut commands, mut searches, mut others) = (0, 0, 0);
+    let mut replies = false;
+    for msg in messages {
+        match msg.kind.as_str() {
+            "assistant" => replies = true,
+            "tool" | "diff" => match msg.tool_type.as_str() {
+                "read" => {
+                    reads.insert(msg.file.as_str());
+                }
+                "edit" | "write" => {
+                    edits.insert(msg.file.as_str());
+                }
+                "shell" => commands += 1,
+                "search" => searches += 1,
+                _ if matches!(msg.tool.as_str(), "web_search" | "llm_context") => searches += 1,
+                _ => others += 1,
+            },
+            _ => {}
         }
-        div()
-            .id(key)
-            .w_full()
-            .flex()
-            .justify_center()
-            .px_4()
-            .py(px(if card { 3. } else { 9. }))
-            .child(body.max_w(px(940.)))
-            .into_any_element()
+    }
+    let mut parts = Vec::new();
+    for (n, verb, noun, plural) in [
+        (edits.len(), "edited", "file", "files"),
+        (commands, "ran", "command", "commands"),
+        (reads.len(), "read", "file", "files"),
+        (searches, "ran", "search", "searches"),
+        (others, "used", "other tool", "other tools"),
+    ] {
+        if n > 0 {
+            parts.push(format!("{verb} {n} {}", if n == 1 { noun } else { plural }));
+        }
+    }
+    if parts.is_empty() {
+        return replies.then(|| "Turn details".into());
+    }
+    parts[0][..1].make_ascii_uppercase();
+    let last = parts.pop().unwrap();
+    Some(
+        match parts.len() {
+            0 => last,
+            1 => format!("{} and {last}", parts[0]),
+            _ => format!("{}, and {last}", parts.join(", ")),
+        }
+        .into(),
+    )
+}
+
+impl Chat {
+    fn outline(&self, cx: &mut Context<Self>) -> Div {
+        let timeline = &self.timeline;
+        let marks = &timeline.marks;
+        let rail = div()
+            .absolute()
+            .top(px(4.))
+            .bottom(px(4.))
+            .right_0()
+            .w(px(28.));
+        let Some(first) = marks
+            .iter()
+            .position(|&i| timeline.row(i).msg.kind == "user")
+        else {
+            return rail;
+        };
+        let marks = &marks[first..];
+        let start = timeline.row(marks[0]).msg.seq.saturating_sub(1);
+        let end = timeline.row(timeline.order.len()).msg.end;
+        let top = timeline.list.logical_scroll_top().item_ix;
+        let active = marks.iter().rev().find(|&&i| {
+            i <= top
+                && timeline.row(i).msg.kind == "user"
+                && timeline.list.max_offset_for_scrollbar().height > px(0.)
+        });
+        rail.children(marks.iter().map(|&index| {
+            let msg = &timeline.row(index).msg;
+            let prompt = msg.kind == "user";
+            let current = active == Some(&index);
+            let width = if !prompt {
+                8.
+            } else if current {
+                20.
+            } else {
+                14.
+            };
+            let offset =
+                msg.end.saturating_sub(start) as f32 / end.saturating_sub(start).max(1) as f32;
+            let target = timeline
+                .folds
+                .get(&msg.turn)
+                .filter(|fold| !prompt && !timeline.row(fold.first).show_work)
+                .map_or(index, |fold| fold.reply);
+            let preview = msg.text.clone();
+            div()
+                .id(("mark", index))
+                .group("mark")
+                .absolute()
+                .top(relative(offset))
+                .mt(px(-4.))
+                .h(px(8.))
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .pr(px(4.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .rounded_full()
+                        .h(px(2.))
+                        .w(px(width))
+                        .bg(rgb(if !prompt {
+                            BORDER
+                        } else if current {
+                            0x60a5fa
+                        } else {
+                            0x7295bc
+                        }))
+                        .group_hover("mark", |s| {
+                            s.w(px(width + 6.))
+                                .bg(rgb(if prompt { 0x3b82f6 } else { MUTED }))
+                        }),
+                )
+                .when(prompt, |el| {
+                    el.tooltip(move |w, cx| {
+                        Tooltip::new(preview.chars().take(96).collect::<String>())
+                            .max_w(px(260.))
+                            .build(w, cx)
+                    })
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.timeline.list.scroll_to(ListOffset {
+                        item_ix: target,
+                        offset_in_item: px(0.),
+                    });
+                    cx.notify();
+                }))
+        }))
     }
 }
 
 impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.timeline.list;
-        let scrolled = state.logical_scroll_top().item_ix < state.item_count();
+        let scrolled = !self.timeline.at_end();
         div()
+            .relative()
             .size_full()
             .min_h_0()
             .min_w_0()
-            .flex()
-            .flex_col()
-            .text_size(px(14.))
-            .line_height(px(21.))
+            .overflow_hidden()
+            .text_size(px(15.))
+            .line_height(px(23.))
             .text_color(rgb(INK))
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(list(state.clone(), cx.processor(Self::item)).size_full())
-                    .when(self.timeline.order.is_empty() && !self.has_more, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(rgb(MUTED))
-                                .child(if self.loaded {
-                                    "No messages yet"
-                                } else {
-                                    "Loading conversation…"
-                                }),
-                        )
-                    })
-                    .when(scrolled, |el| {
-                        el.child(
-                            div()
-                                .id("latest")
-                                .absolute()
-                                .bottom_3()
-                                .right_5()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .bg(rgb(PANEL))
-                                .border_1()
-                                .border_color(rgb(LINE))
-                                .rounded_full()
-                                .px_3()
-                                .py_1()
-                                .shadow_sm()
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(rgb(BLUE))
-                                .hover(|s| s.bg(rgb(LINE)))
-                                .child(Icon::new(IconName::ArrowDown).size_3())
-                                .child("Latest")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let state = &this.timeline.list;
-                                    state.scroll_to(ListOffset {
-                                        item_ix: state.item_count(),
-                                        offset_in_item: px(0.),
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+            .child(list(state.clone(), cx.processor(Self::item)).size_full())
+            .when(
+                self.timeline.order.is_empty() && !self.has_more && !self.loaded,
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(14.))
+                            .text_color(rgb(MUTED))
+                            .child("Loading conversation…"),
+                    )
+                },
             )
-            .when_some(self.requests.first(), |el, r| {
-                el.child(self.permission(r, cx))
+            .child(Scrollbar::vertical(state))
+            .child(self.outline(cx))
+            .when(scrolled && !self.timeline.order.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("latest")
+                        .absolute()
+                        .bottom(px(16.))
+                        .left(relative(0.5))
+                        .ml(px(-16.))
+                        .size(px(32.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(PANEL))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .rounded_full()
+                        .shadow_sm()
+                        .cursor_pointer()
+                        .text_color(rgb(INK))
+                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .child(icon("arrow-down", 16.))
+                        .tooltip(|w, cx| Tooltip::new("Scroll to bottom").build(w, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.timeline.latest();
+                            cx.notify();
+                        })),
+                )
             })
     }
 }
@@ -609,29 +1160,41 @@ fn duration(ms: f64) -> String {
     }
 }
 
-fn card_header(key: SharedString, row: &Row, cx: &mut Context<Chat>) -> impl IntoElement {
+fn card_header(
+    key: SharedString,
+    row: &Row,
+    open: bool,
+    cx: &mut Context<Chat>,
+) -> impl IntoElement {
     let msg = &row.msg;
-    let (icon, name) = match (msg.kind.as_str(), msg.tool.as_str()) {
-        ("thought", _) => (IconName::Ellipsis, "Thinking"),
-        ("diff", _) => (IconName::Replace, "Changes"),
-        (_, "bash" | "shell") => (IconName::SquareTerminal, "Shell"),
-        (_, "eval") => (IconName::File, "Eval"),
-        (_, "read") => (IconName::BookOpen, "Read"),
-        (_, "edit") => (IconName::Replace, "Edit"),
-        (_, "write") => (IconName::File, "Write"),
-        (_, "grep" | "find" | "glob") => (IconName::Search, msg.tool.as_str()),
-        (_, "") => (IconName::Settings2, "Tool"),
-        _ => (IconName::Settings2, msg.tool.as_str()),
+    let (glyph, name) = match (msg.kind.as_str(), msg.tool.as_str()) {
+        ("thought", _) => (icon("brain", 14.), "Thinking"),
+        ("diff", _) => (icon("file-pen", 14.), "Edit"),
+        (_, "bash" | "shell") => (icon("terminal", 14.), "Shell"),
+        (_, "eval") => (icon("code", 14.), "Eval"),
+        (_, "read") => (icon("book-open", 14.), "Read"),
+        (_, "edit") => (icon("file-pen", 14.), "Edit"),
+        (_, "write") => (icon("file", 14.), "Write"),
+        (_, "grep" | "find" | "glob") => (icon("search", 14.), msg.tool.as_str()),
+        _ => (
+            icon("wrench", 14.),
+            if !msg.display_name.is_empty() {
+                msg.display_name.as_str()
+            } else if !msg.tool.is_empty() {
+                msg.tool.as_str()
+            } else {
+                "Tool"
+            },
+        ),
     };
-    let summary = if !msg.title.is_empty() && !msg.title.eq_ignore_ascii_case(name) {
-        &msg.title
-    } else if !msg.detail.is_empty() {
-        &msg.detail
+    let summary = if msg.title.eq_ignore_ascii_case(name) {
+        ""
     } else {
-        &msg.text
+        msg.title.as_str()
     };
     let summary = summary.lines().next().unwrap_or_default().trim();
-    let file = matches!(msg.tool.as_str(), "read" | "write" | "edit") && !summary.contains("://");
+    let file =
+        matches!(msg.tool_type.as_str(), "read" | "write" | "edit") && !summary.contains("://");
     let (subject, parent) = if file && let Some((location, file)) = summary.rsplit_once(['/', '\\'])
     {
         (file, location)
@@ -641,46 +1204,35 @@ fn card_header(key: SharedString, row: &Row, cx: &mut Context<Chat>) -> impl Int
     let details = &row.look.as_ref().unwrap_or(&Value::Null)["toolCall"]["details"];
     let exit = details["exitCode"].as_i64();
     let (status, color) = if msg.running() {
-        ("Running", BLUE)
+        ("", MUTED)
     } else if details["timedOut"] == true {
         ("Timed out", AMBER)
     } else if matches!(msg.status.as_str(), "failed" | "error") || exit.is_some_and(|x| x != 0) {
         ("Failed", RED)
     } else if matches!(msg.status.as_str(), "cancelled" | "canceled") {
         ("Canceled", AMBER)
-    } else if msg.status.is_empty() || msg.kind == "thought" {
-        ("", MUTED)
     } else {
-        ("Done", GREEN)
+        ("", MUTED)
     };
-    let open = row.open();
     div()
         .id("toggle")
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(8.))
         .w_full()
-        .px_2()
-        .py_1()
-        .min_h(px(32.))
+        .when(open, |el| el.px(px(12.)))
+        .min_h(px(36.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(PANEL)))
-        .text_size(px(12.))
+        .text_size(px(14.))
+        .line_height(px(20.))
         .text_color(rgb(MUTED))
-        .child(
-            Icon::new(if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size_3(),
-        )
-        .child(Icon::new(icon).size_4().text_color(rgb(BLUE)))
+        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(INK)))
+        .child(glyph)
         .child(
             div()
-                .flex_none()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK))
+                .max_w_full()
+                .truncate()
+                .text_color(rgb(if open { INK } else { 0xc3c6c5 }))
                 .child(SharedString::new(name)),
         )
         .child(
@@ -689,7 +1241,7 @@ fn card_header(key: SharedString, row: &Row, cx: &mut Context<Chat>) -> impl Int
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(8.))
                 .overflow_hidden()
                 .child(
                     div()
@@ -717,7 +1269,7 @@ fn card_header(key: SharedString, row: &Row, cx: &mut Context<Chat>) -> impl Int
         })
         .on_click(cx.listener(move |chat, _, _, cx| {
             if let Some(row) = chat.timeline.rows.get_mut(&key) {
-                row.expanded = Some(!row.open());
+                row.expanded = Some(!open);
                 if !row.open() {
                     row.document = None;
                     if row.look.as_ref().is_some_and(|r| r["error"].is_string()) {
@@ -845,7 +1397,7 @@ impl Block {
                 .min_w_0()
                 .rounded_md()
                 .overflow_hidden()
-                .bg(rgb(0x101318))
+                .bg(rgb(SELECTED))
                 .child(
                     div()
                         .flex()
@@ -1180,8 +1732,8 @@ fn markdown(text: &str) -> Document {
             Event::Code(s) => line.push(
                 &s,
                 HighlightStyle {
-                    background_color: Some(rgb(0x262f3d).into()),
-                    color: Some(rgb(0xa9ceff).into()),
+                    background_color: Some(rgb(BORDER).into()),
+                    color: Some(rgb(INK).into()),
                     ..style
                 },
             ),
@@ -1528,6 +2080,32 @@ mod tests {
         t.update(&[json!({"id":"new-epoch","kind":"assistant"})], true);
         assert!(!t.rows.contains_key("a"));
         assert_eq!(t.list.logical_scroll_top().item_ix, t.list.item_count());
+    }
+
+    #[test]
+    fn fold_only_completed_work_after_the_last_steering_prompt() {
+        let mut t = Timeline::new();
+        let entries = [
+            json!({"id":"intro", "turn":1, "kind":"assistant"}),
+            json!({"id":"first", "turn":2, "kind":"user"}),
+            json!({"id":"steer", "turn":2, "kind":"user"}),
+            json!({"id":"read", "turn":2, "kind":"tool", "toolType":"read", "file":"main.rs"}),
+            json!({"id":"again", "turn":2, "kind":"tool", "toolType":"read", "file":"main.rs"}),
+            json!({"id":"reply", "turn":2, "kind":"assistant"}),
+            json!({"id":"note", "turn":2, "kind":"system"}),
+        ];
+        t.active = Some("".into());
+        t.update(&entries, true);
+        assert!(t.folds.is_empty());
+        assert_eq!(t.footers.get(&1), Some(&1));
+        assert!(!t.footers.contains_key(&2));
+        t.active = None;
+        t.layout_from(2);
+        let work = &t.folds[&2];
+        assert_eq!(t.row(work.first).index, 4);
+        assert_eq!(work.label, "Read 1 file");
+        assert_eq!(t.footers[&2], 6);
+        assert_eq!(t.marks, [1, 2, 3, 6]);
     }
 
     #[test]

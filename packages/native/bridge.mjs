@@ -16,6 +16,10 @@ import {
   IMAGE_UPLOAD_MAX_BYTES,
 } from "../app/src/attachments/upload-limit.ts";
 import { AgentTimeline } from "./agent-timeline.mjs";
+import { featuresFromControls } from "../protocol/src/option-controls.ts";
+import { installVoice } from "./voice.mjs";
+import { handleExplorer } from "./explorer.mjs";
+import { handleSchedules } from "./schedules.mjs";
 import { install as installTerminal } from "./terminal.mjs";
 import { install as installPlugins } from "./plugins.mjs";
 
@@ -72,7 +76,12 @@ function saveLayout() {
     .map(tab)
     .filter(Boolean)
     .map((t) => t.id);
-  const state = { tabs, visible, active: layout.active && tab(layout.active)?.id };
+  const state = {
+    tabs,
+    visible,
+    active: layout.active && tab(layout.active)?.id,
+    display: layout.display,
+  };
   const temp = `${layoutPath}.${process.pid}.tmp`;
   try {
     writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
@@ -92,6 +101,11 @@ const terminal = installTerminal(
   core,
 );
 const plugins = installPlugins(client, emit, core);
+let voiceId;
+const voice = installVoice(core, (event) => {
+  if (event.state === "idle" && voiceId === event.id) voiceId = undefined;
+  emit(event);
+});
 const chats = new Map();
 const configurations = new Map();
 const agents = new Map();
@@ -105,21 +119,42 @@ function publishDirectory() {
   clearTimeout(directoryTimer);
   directoryTimer = null;
   const byPath = new Map();
-  for (const { workspaceDirectory, name } of workspaces.values()) {
-    if (workspaceDirectory && !byPath.has(workspaceDirectory)) byPath.set(workspaceDirectory, name);
+  const info = core.getLastServerInfoMessage();
+  function addProject(path, name, project) {
+    if (!path || byPath.has(path)) return;
+    const projectViewKey =
+      project.projectKey ?? JSON.stringify([info?.serverId, project.projectId]);
+    byPath.set(path, { cwd: path, name, projectViewKey });
   }
-  for (const { projectRootPath, projectDisplayName } of projects.values()) {
-    if (!byPath.has(projectRootPath)) byPath.set(projectRootPath, projectDisplayName);
+  for (const project of workspaces.values()) {
+    addProject(
+      project.workspaceDirectory,
+      project.projectCustomName || project.projectDisplayName,
+      project,
+    );
+  }
+  for (const project of projects.values()) {
+    addProject(project.projectRootPath, project.projectDisplayName, project);
   }
   const list = [...agents.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   for (const agent of list) {
-    if (!byPath.has(agent.cwd)) byPath.set(agent.cwd, basename(agent.cwd) || agent.cwd);
+    if (!byPath.has(agent.cwd))
+      byPath.set(agent.cwd, {
+        cwd: agent.cwd,
+        name: basename(agent.cwd) || agent.cwd,
+        projectViewKey: agent.cwd,
+      });
   }
   emit({
     type: "directory",
     cwd,
-    agents: list,
-    workspaces: Array.from(byPath, ([cwd, name]) => ({ cwd, name })),
+    agents: list.map((agent) => {
+      const workspace = workspaces.get(agent.workspaceId);
+      if (!workspace || agent.parentId) return agent;
+      return { ...agent, workspaceTitle: workspace.name, workspaceStatus: workspace.status };
+    }),
+    hostname: info?.hostname,
+    workspaces: [...byPath.values()],
   });
 }
 
@@ -131,8 +166,15 @@ function agentSummary(agent) {
   return {
     id: agent.id,
     title: agent.title || `${agent.provider} · ${agent.id.slice(0, 8)}`,
+    workspaceId: agent.workspaceId,
+    features: agent.controls ? featuresFromControls(agent) : (agent.features ?? []),
+    contextUsed: agent.lastUsage?.contextWindowUsedTokens,
+    contextMax: agent.lastUsage?.contextWindowMaxTokens,
     cwd: agent.cwd,
     status: agent.pendingPermissions?.length ? "waiting" : agent.status,
+    attention: agent.requiresAttention === true,
+    mode: agent.currentModeId ?? agent.runtimeInfo?.modeId,
+    updatedMs: Date.parse(agent.updatedAt),
     provider: agent.provider,
     model: agent.model ?? agent.runtimeInfo?.model,
     thinking: agent.thinkingOptionId ?? agent.effectiveThinkingOptionId,
@@ -227,6 +269,8 @@ function publishModels({ entries }) {
     const selectable = entry.models?.filter((model) => model.isSelectable !== false) ?? [];
     providers.push({
       id: entry.provider,
+      modes: entry.modes?.map(({ id, label }) => ({ id, name: label })) ?? [],
+      defaultMode: entry.defaultModeId,
       defaultModel: selectable.find((model) => model.isDefault)?.id,
       models: selectable.map((model) => ({
         id: model.id,
@@ -236,7 +280,11 @@ function publishModels({ entries }) {
       })),
     });
   }
-  emit({ type: "models", providers });
+  emit({
+    type: "models",
+    providers,
+    switching: core.getLastServerInfoMessage()?.features?.providerSwitching === true,
+  });
 }
 
 async function watchModels(signal) {
@@ -335,16 +383,18 @@ async function importSession({ id, type, provider, sessionId, cwd }) {
 
 // A send immediately following a model change must wait for the daemon's
 // acknowledgement, not merely for the configure command to enter the socket.
-async function configure({ id, model, thinking }) {
+async function configure({ id, model, thinking, mode, options }) {
   const previous = configurations.get(id);
   const provider = agents.get(id)?.provider;
   const change = (async () => {
     if (previous) await previous;
-    const notice = await core.applyAgentConfig(
-      id,
-      { modelId: model, thinkingOptionId: thinking },
-      { expectedProvider: provider },
-    );
+    const notice = options
+      ? await core.setAgentOptions(id, options, { expectedProvider: provider })
+      : await core.applyAgentConfig(
+          id,
+          { modelId: model, thinkingOptionId: thinking, modeId: mode },
+          { expectedProvider: provider },
+        );
     if (notice?.type === "error") throw new Error(notice.message);
   })();
   configurations.set(id, change);
@@ -366,9 +416,17 @@ async function handle(command) {
   }
   if (type === "layout") {
     layout = command;
+    if (voiceId && !command.visible.includes(voiceId)) voice.close();
     return saveLayout();
   }
+  if (type.startsWith("voice.")) {
+    if (type === "voice.hide") return voice.close();
+    if (type === "voice.start" || type === "voice.enable") voiceId = id;
+    return voice.handle(command);
+  }
   if (type.startsWith("plugin.")) return plugins.handle(command);
+  if (type.startsWith("explorer.")) return handleExplorer(core, command, emit);
+  if (type.startsWith("schedules.")) return handleSchedules(core, command, emit);
   switch (type) {
     case "refresh":
       if (!core.isConnected) return core.ensureConnected();
@@ -387,6 +445,22 @@ async function handle(command) {
   }
   if (!core.isConnected) throw new Error("Not connected to Paseo");
   switch (type) {
+    case "usage": {
+      const { providers } = await core.listProviderUsage();
+      emit({ type: "usage", providers });
+      return;
+    }
+    case "forkTurn": {
+      const result = await core.buildAgentForkContext(id, {
+        boundaryCursor: command.boundaryCursor,
+        boundaryMessageId: command.boundaryMessageId,
+      });
+      if (!result.attachment) throw new Error(result.error || "Could not attach the chat history");
+      emit({ type: "forkDraft", id, attachment: result.attachment });
+      return;
+    }
+    case "read":
+      return core.clearAgentAttention(id);
     case "stop":
       return core.cancelAgent(id);
     case "archive":
@@ -398,6 +472,7 @@ async function handle(command) {
     case "permission":
       await core.respondToPermissionAndWait(id, command.requestId, {
         behavior: command.allow === true ? "allow" : "deny",
+        selectedActionId: command.selectedActionId,
       });
       chats.get(id)?.resolved(command.requestId);
       return;
@@ -427,13 +502,15 @@ async function handle(command) {
     case "fork":
       return importSession(command);
     case "create": {
-      const attachments = await upload(command.files);
+      const files = await upload(command.files);
+      const attachments = command.context ? [command.context, ...(files ?? [])] : files;
       const agent = await core.createAgent({
         config: {
           provider,
           cwd: command.cwd,
           model: model || undefined,
           thinkingOptionId: thinking || undefined,
+          modeId: command.mode || undefined,
         },
         initialPrompt: command.text,
         clientMessageId: randomUUID(),
@@ -444,7 +521,22 @@ async function handle(command) {
     }
     case "send":
       await configurations.get(id);
-      await core.sendAgentMessage(id, command.text, { attachments: await upload(command.files) });
+      if (provider && provider !== agents.get(id)?.provider) {
+        const result = await core.switchAgentProvider(id, {
+          provider,
+          model,
+          modeId: command.mode,
+          thinkingOptionId: thinking,
+          text: command.text,
+          attachments: await upload(command.files),
+        });
+        if (result.agent) {
+          setAgent(result.agent);
+          publishDirectory();
+        }
+      } else {
+        await core.sendAgentMessage(id, command.text, { attachments: await upload(command.files) });
+      }
       emit({ type: "sent", id });
       return;
     default:
@@ -454,7 +546,10 @@ async function handle(command) {
 
 core.subscribeConnectionStatus(({ status, reason }) => {
   const connected = status === "connected";
-  if (!connected) directorySource?.abort();
+  if (!connected) {
+    directorySource?.abort();
+    voice.close();
+  }
   if (status === "idle" || closing) return;
   emit({ type: "status", connected, message: reason || status });
   if (connected) {
@@ -483,6 +578,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   input.close();
+  voice.close();
   directorySource?.abort();
   clearTimeout(directoryTimer);
   for (const chat of chats.values()) chat.close();

@@ -1,15 +1,16 @@
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{
-    App, ClipboardEntry, ContentMask, Context, Div, Entity, EntityInputHandler, ExternalPaths,
-    Focusable, Image, ImageFormat, KeyDownEvent, PathPromptOptions, ScrollStrategy, SharedString,
-    Stateful, TextRun, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb,
-    uniform_list,
+    Animation, AnimationExt, App, ClipboardEntry, ContentMask, Context, Corner, Div, Entity,
+    EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, KeyDownEvent, MouseButton,
+    PathPromptOptions, ScrollStrategy, SharedString, Stateful, TextRun, Transformation,
+    UniformListScrollHandle, Window, anchored, canvas, deferred, div, ease_out_quint, point,
+    prelude::*, px, radians, rgb, uniform_list,
 };
 use gpui_component::{
-    Icon, IconName,
     input::{self, Input, InputEvent, InputState},
     tooltip::Tooltip,
 };
@@ -19,12 +20,14 @@ use tempfile::TempPath;
 use url::Url;
 
 use crate::bridge::Sender;
+use crate::style::{
+    ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SOFT, icon,
+};
 
-const PLACEHOLDER: &str = "Message the agent, or type / for commands";
-const MUTED: u32 = 0x939dac;
-const ACCENT: u32 = 0x83b5ff;
-const BORDER: u32 = 0x2a303b;
-const FOREGROUND: u32 = 0xe3e7ef;
+const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /skills";
+const MAX_WIDTH: f32 = 820.;
+const TEXT_SIZE: f32 = 16.;
+const ROW_HEIGHT: f32 = 36.;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +35,15 @@ struct Provider {
     id: String,
     default_model: Option<String>,
     models: Vec<Model>,
+    #[serde(default)]
+    modes: Vec<Mode>,
+    default_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Mode {
+    id: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -48,10 +60,15 @@ struct Model {
 struct Agent {
     provider: String,
     model: Option<String>,
+    mode: Option<String>,
     thinking: Option<String>,
     auto_thinking: Option<String>,
     #[serde(default)]
     predictions: Vec<String>,
+    #[serde(default)]
+    features: Vec<Value>,
+    context_used: Option<u64>,
+    context_max: Option<u64>,
     status: String,
 }
 
@@ -59,6 +76,7 @@ struct Agent {
 enum Menu {
     Model,
     Effort,
+    Mode,
     Resume,
 }
 
@@ -83,6 +101,7 @@ impl Choice {
 
 struct Picker {
     menu: Menu,
+    provider: Option<SharedString>,
     loading: bool,
     choices: Vec<Choice>,
     matches: Vec<usize>,
@@ -96,10 +115,12 @@ impl Picker {
         self.matches.clear();
         self.matches
             .extend(self.choices.iter().enumerate().filter_map(|(ix, choice)| {
-                query
-                    .split_whitespace()
-                    .all(|q| choice.search.contains(q))
-                    .then_some(ix)
+                let matched = if query.is_empty() {
+                    self.provider.as_ref().is_none_or(|p| *p == choice.detail)
+                } else {
+                    query.split_whitespace().all(|q| choice.search.contains(q))
+                };
+                matched.then_some(ix)
             }));
         self.cursor = 0;
         if !self.matches.is_empty() {
@@ -186,7 +207,30 @@ fn clipboard_file_list() -> Option<Vec<PathBuf>> {
     file_uris(std::str::from_utf8(&output.stdout).ok()?)
 }
 
+fn provider_name(id: &str) -> &str {
+    match id {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        "omp" => "OMP",
+        "copilot" => "Copilot",
+        _ => id,
+    }
+}
+
+fn provider_icon(id: &str) -> &'static str {
+    match id {
+        "claude" => "claude",
+        "codex" => "codex",
+        _ => "bot",
+    }
+}
+
 fn display_effort(effort: &str) -> String {
+    if matches!(effort, "xhigh" | "extra_high" | "extra-high") {
+        return "Extra high".into();
+    }
     let mut chars = effort.chars();
     match chars.next() {
         Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
@@ -205,9 +249,14 @@ pub struct Composer {
     providers: Vec<Provider>,
     picker: Option<Picker>,
     files: Vec<Attachment>,
+    context: Option<Value>,
+    width: f32,
     staging: usize,
     pending: Option<&'static str>,
     notice: Option<SharedString>,
+    audio: String,
+    switching: bool,
+    staged: Option<Agent>,
 }
 
 impl Composer {
@@ -219,11 +268,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .auto_grow(2, 8)
-                .placeholder(PLACEHOLDER)
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).auto_grow(2, 8));
         let search = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -255,9 +300,14 @@ impl Composer {
             providers: Vec::new(),
             picker: None,
             files: Vec::new(),
+            context: None,
+            width: MAX_WIDTH,
             staging: 0,
             pending: None,
             notice: None,
+            audio: "idle".into(),
+            switching: false,
+            staged: None,
         }
     }
 
@@ -270,8 +320,36 @@ impl Composer {
         target.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    pub fn set_cwd(&mut self, cwd: &str, cx: &mut Context<Self>) {
+        if !self.draft || self.cwd == cwd {
+            return;
+        }
+        cwd.clone_into(&mut self.cwd);
+        if self.picker.as_ref().is_some_and(|p| p.menu == Menu::Resume) {
+            self.picker = None;
+        }
+        cx.notify();
+    }
+
+    pub fn import_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(Menu::Resume, window, cx);
+    }
+
+    pub fn attach_context(&mut self, file: Value, cx: &mut Context<Self>) {
+        self.context = Some(file);
+        cx.notify();
+    }
+
     pub fn event(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         match event["type"].as_str() {
+            Some("voice.state") => {
+                self.audio = event["state"].as_str().unwrap_or("idle").to_owned();
+                if let Some(text) = event["text"].as_str().filter(|s| !s.is_empty()) {
+                    self.input
+                        .update(cx, |input, cx| input.replace(text.to_owned(), window, cx));
+                }
+                self.notice = event["error"].as_str().map(|s| s.to_owned().into());
+            }
             Some("agent") => {
                 let Ok(agent) = Agent::deserialize(event) else {
                     return;
@@ -279,16 +357,8 @@ impl Composer {
                 if self.agent == agent {
                     return;
                 }
-                if self.agent.predictions.first() != agent.predictions.first() {
-                    let placeholder = agent
-                        .predictions
-                        .first()
-                        .cloned()
-                        .map(SharedString::from)
-                        .unwrap_or_else(|| PLACEHOLDER.into());
-                    self.input.update(cx, |input, cx| {
-                        input.set_placeholder(placeholder, window, cx)
-                    });
+                if self.agent.provider != agent.provider {
+                    self.staged = None;
                 }
                 self.agent = agent;
             }
@@ -297,6 +367,7 @@ impl Composer {
                     return;
                 };
                 self.providers = providers;
+                self.switching = event["switching"] == true;
                 if self.draft
                     && self.provider().is_none()
                     && let Some(provider) = self.providers.first()
@@ -304,12 +375,30 @@ impl Composer {
                     self.agent.provider.clone_from(&provider.id);
                     self.agent.model = None;
                     self.agent.thinking = None;
+                    self.agent.mode = None;
+                }
+                if let Some(picker) = &self.picker
+                    && picker.menu != Menu::Resume
+                {
+                    let menu = picker.menu;
+                    let provider = picker
+                        .provider
+                        .clone()
+                        .filter(|p| self.providers.iter().any(|item| item.id == p.as_str()));
+                    let mut refreshed = self.new_picker(menu);
+                    if let Some(provider) = provider {
+                        refreshed.provider = Some(provider);
+                    }
+                    refreshed.filter(&self.search.read(cx).value());
+                    self.picker = Some(refreshed);
                 }
             }
             Some("sent" | "created") if self.pending.is_some() => {
+                self.staged = None;
                 self.pending = None;
                 self.notice = None;
                 self.files.clear();
+                self.context = None;
                 self.input
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
@@ -348,42 +437,92 @@ impl Composer {
         cx.notify();
     }
 
+    // Picking another provider changes only this draft until the next send.
+    fn selection(&self) -> &Agent {
+        self.staged.as_ref().unwrap_or(&self.agent)
+    }
+
     fn provider(&self) -> Option<&Provider> {
-        self.providers.iter().find(|p| p.id == self.agent.provider)
+        self.providers
+            .iter()
+            .find(|p| p.id == self.selection().provider)
     }
 
     fn model(&self) -> Option<&Model> {
         let provider = self.provider()?;
-        let id = self
-            .agent
-            .model
-            .as_ref()
-            .or(provider.default_model.as_ref())?;
+        let id = self.selection().model.as_ref().or_else(|| {
+            if self.draft {
+                None
+            } else {
+                provider.default_model.as_ref()
+            }
+        })?;
         provider.models.iter().find(|m| &m.id == id)
     }
 
     fn effort(&self) -> Option<&str> {
-        self.agent
+        self.selection()
             .thinking
             .as_deref()
             .or_else(|| self.model()?.default_thinking.as_deref())
     }
 
-    fn open_picker(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+    fn mode(&self) -> Option<&Mode> {
+        let provider = self.provider()?;
+        let id = self
+            .selection()
+            .mode
+            .as_ref()
+            .or(provider.default_mode.as_ref());
+        provider
+            .modes
+            .iter()
+            .find(|mode| Some(&mode.id) == id)
+            .or_else(|| {
+                if self.selection().mode.is_none() && !self.draft && self.staged.is_none() {
+                    provider.modes.first()
+                } else {
+                    None
+                }
+            })
+    }
+
+    fn set_mode(&mut self, id: String) {
+        if self.draft || self.staged.is_some() {
+            self.staged.as_mut().unwrap_or(&mut self.agent).mode = Some(id);
+        } else {
+            self.sender
+                .send(json!({"type":"configure", "id":self.id, "mode":id}));
+        }
+    }
+
+    fn cycle_mode(&mut self, _: &input::OutdentInline, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(provider) = self.provider() else {
+            return;
+        };
+        if self.pending.is_some() || provider.modes.len() < 2 {
             return;
         }
+        let next = self
+            .mode()
+            .and_then(|mode| provider.modes.iter().position(|m| m.id == mode.id))
+            .map_or(0, |index| (index + 1) % provider.modes.len());
+        self.set_mode(provider.modes[next].id.clone());
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn new_picker(&self, menu: Menu) -> Picker {
         let mut choices = Vec::new();
-        let placeholder = match menu {
+        match menu {
             Menu::Model => {
                 for provider in &self.providers {
-                    if self.draft || provider.id == self.agent.provider {
+                    if self.draft || self.switching || provider.id == self.agent.provider {
                         for model in &provider.models {
                             choices.push(Choice::new(&model.id, &model.name, &provider.id));
                         }
                     }
                 }
-                "Find a model"
             }
             Menu::Effort => {
                 if let Some(model) = self.model() {
@@ -396,21 +535,43 @@ impl Composer {
                         choices.push(Choice::new(level, &display_effort(level), detail));
                     }
                 }
-                "Choose thinking effort"
             }
+            Menu::Mode => {
+                if let Some(provider) = self.provider() {
+                    for mode in &provider.modes {
+                        choices.push(Choice::new(&mode.id, &mode.name, ""));
+                    }
+                }
+            }
+            Menu::Resume => {}
+        }
+        Picker {
+            menu,
+            provider: (menu == Menu::Model).then(|| self.selection().provider.clone().into()),
+            loading: menu == Menu::Resume,
+            matches: Vec::new(),
+            choices,
+            cursor: 0,
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn open_picker(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let placeholder = match menu {
+            Menu::Model => "Search models...",
+            Menu::Effort => "Search thinking levels...",
+            Menu::Mode => "Search modes...",
             Menu::Resume => {
                 self.sender.send(json!({"type":"sessions", "id":self.id, "cwd":self.cwd, "provider":self.agent.provider}));
                 "Resume session · search by title or ID"
             }
         };
-        self.picker = Some(Picker {
-            menu,
-            loading: menu == Menu::Resume,
-            matches: (0..choices.len()).collect(),
-            choices,
-            cursor: 0,
-            scroll: UniformListScrollHandle::new(),
-        });
+        let mut picker = self.new_picker(menu);
+        picker.filter("");
+        self.picker = Some(picker);
         self.search.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value("", window, cx);
@@ -450,22 +611,34 @@ impl Composer {
         match picker.menu {
             Menu::Model => {
                 if self.draft {
+                    if self.agent.provider != choice.detail.as_str() {
+                        self.agent.mode = None;
+                    }
                     self.agent.provider = choice.detail.to_string();
                     self.agent.model = Some(choice.id.clone());
                     self.agent.thinking = None;
+                } else if choice.detail.as_str() != self.agent.provider {
+                    self.staged = Some(Agent {
+                        provider: choice.detail.to_string(),
+                        model: Some(choice.id.clone()),
+                        ..Default::default()
+                    });
                 } else {
+                    self.staged = None;
                     self.sender
                         .send(json!({"type":"configure", "id":self.id, "model":choice.id}));
                 }
             }
             Menu::Effort => {
-                if self.draft {
-                    self.agent.thinking = Some(choice.id.clone());
+                if self.draft || self.staged.is_some() {
+                    self.staged.as_mut().unwrap_or(&mut self.agent).thinking =
+                        Some(choice.id.clone());
                 } else {
                     self.sender
                         .send(json!({"type":"configure", "id":self.id, "thinking":choice.id}));
                 }
             }
+            Menu::Mode => self.set_mode(choice.id.clone()),
             Menu::Resume => {
                 self.pending = Some("resume");
                 self.sender.send(json!({"type":"resume", "id":self.id, "cwd":self.cwd, "provider":self.agent.provider, "sessionId":choice.id}));
@@ -585,8 +758,10 @@ impl Composer {
 
     fn ready(&self, cx: &App) -> bool {
         self.pending.is_none()
+            && self.audio == "idle"
             && self.staging == 0
-            && (!self.files.is_empty()
+            && (self.context.is_some()
+                || !self.files.is_empty()
                 || self
                     .input
                     .read(cx)
@@ -602,7 +777,7 @@ impl Composer {
         let text = self.input.read(cx).value();
         let command = text.trim();
         if matches!(command, "/resume" | "/fork") {
-            if !self.files.is_empty() {
+            if !self.files.is_empty() || self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
             } else if command == "/resume" {
                 self.open_picker(Menu::Resume, window, cx);
@@ -617,13 +792,20 @@ impl Composer {
             let files: Vec<_> = self.files.iter().map(Attachment::path).collect();
             let mut request =
                 json!({"type":kind, "id":self.id, "text":text.as_str(), "files":files});
-            if self.draft {
+            if self.draft || self.staged.is_some() {
+                let selected = self.selection();
                 request["cwd"] = json!(self.cwd);
-                request["provider"] = json!(self.agent.provider);
-                if let Some(model) = &self.agent.model {
+                request["provider"] = json!(selected.provider);
+                if let Some(context) = &self.context {
+                    request["context"] = context.clone();
+                }
+                if let Some(mode) = &selected.mode {
+                    request["mode"] = json!(mode);
+                }
+                if let Some(model) = &selected.model {
                     request["model"] = json!(model);
                 }
-                if let Some(thinking) = &self.agent.thinking {
+                if let Some(thinking) = &selected.thinking {
                     request["thinking"] = json!(thinking);
                 }
             }
@@ -642,7 +824,6 @@ impl Composer {
         if self.pending.is_some()
             || choices.is_empty()
             || input.cursor() != len
-            || !input.focus_handle(cx).is_focused(window)
             || !choices.iter().any(|s| s.len() >= len)
         {
             return None;
@@ -685,8 +866,83 @@ impl Composer {
         }
     }
 
-    fn render_picker(&self, picker: &Picker, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn choice_row(&self, picker: &Picker, row: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let choice = &picker.choices[picker.matches[row]];
+        let current = match picker.menu {
+            Menu::Model => {
+                choice.detail.as_str() == self.selection().provider
+                    && self.model().is_some_and(|m| m.id == choice.id)
+            }
+            Menu::Effort => self.effort() == Some(&choice.id),
+            Menu::Mode => self.mode().is_some_and(|m| m.id == choice.id),
+            Menu::Resume => false,
+        };
+        div()
+            .id(("composer-choice", row))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(ROW_HEIGHT))
+            .px(px(12.))
+            .when(row == picker.cursor, |el| el.bg(rgb(SELECTED)))
+            .hover(|el| el.bg(rgb(SELECTED)))
+            .cursor_pointer()
+            .when(picker.menu == Menu::Model, |el| {
+                el.child(icon(provider_icon(&choice.detail), 14.).text_color(rgb(SOFT)))
+            })
+            .when(picker.menu == Menu::Mode, |el| {
+                el.child(icon("shield-check", 14.).text_color(rgb(SOFT)))
+            })
+            .child(div().min_w_0().truncate().child(choice.title.clone()))
+            .when(
+                picker.menu == Menu::Model || !choice.detail.is_empty(),
+                |el| {
+                    let detail = if picker.menu == Menu::Model {
+                        if self.search.read(cx).text().len() == 0 {
+                            choice.id.clone().into()
+                        } else {
+                            provider_name(&choice.detail).to_owned().into()
+                        }
+                    } else {
+                        choice.detail.clone()
+                    };
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(SOFT))
+                            .child(detail),
+                    )
+                },
+            )
+            .when(current, |el| {
+                el.child(div().flex_1())
+                    .child(icon("check", 14.).text_color(rgb(SOFT)))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(row, window, cx)))
+    }
+
+    fn render_picker(
+        &self,
+        picker: &Picker,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let n = picker.matches.len();
+        let models = picker.menu == Menu::Model;
+        let width = match picker.menu {
+            Menu::Model | Menu::Resume => 560_f32,
+            Menu::Effort | Menu::Mode => 260.,
+        }
+        .min(f32::from(window.viewport_size().width) - 16.);
+        let height = if models {
+            342.
+        } else {
+            ROW_HEIGHT * n.clamp(1, 8) as f32
+        }
+        .min((f32::from(window.viewport_size().height) - 140.).max(ROW_HEIGHT));
         let message = if picker.loading {
             "Loading sessions…"
         } else if picker.menu == Menu::Resume && picker.choices.is_empty() {
@@ -694,14 +950,114 @@ impl Composer {
         } else {
             "No matches"
         };
-        div()
-            .w_full()
+        let searching = self.search.read(cx).text().len() > 0;
+        let mut content = div().flex().h(px(height)).w_full().min_h_0();
+        if models {
+            let mut providers = div()
+                .id("model-providers")
+                .flex_none()
+                .w(px((width * 0.345).min(192.)))
+                .border_r_1()
+                .border_color(rgb(LINE))
+                .overflow_y_scroll();
+            for (ix, provider) in self.providers.iter().enumerate() {
+                if !self.draft && !self.switching && self.agent.provider != provider.id {
+                    continue;
+                }
+                let id = provider.id.clone();
+                let selected = !searching && picker.provider.as_ref().is_some_and(|p| p == &id);
+                providers = providers.child(
+                    div()
+                        .id(("provider", ix))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(ROW_HEIGHT))
+                        .px(px(12.))
+                        .when(selected, |el| el.bg(rgb(SELECTED)))
+                        .hover(|el| el.bg(rgb(SELECTED)))
+                        .cursor_pointer()
+                        .child(icon(provider_icon(&id), 14.).text_color(rgb(SOFT)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(provider_name(&id).to_owned()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let Some(picker) = &mut this.picker else {
+                                return;
+                            };
+                            picker.provider = Some(id.clone().into());
+                            picker.filter("");
+                            this.search.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+            content = content.child(providers);
+        }
+        let mut results = div().min_w_0().flex_1().flex().flex_col();
+        if let Some(provider) = &picker.provider {
+            let heading = if searching {
+                "Search results"
+            } else {
+                provider_name(provider)
+            };
+            results = results.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(12.))
+                    .text_size(px(12.))
+                    .child(heading.to_owned()),
+            );
+        }
+        if n == 0 {
+            results = results.child(
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .text_color(rgb(SOFT))
+                    .child(message),
+            );
+        } else {
+            results = results.child(
+                uniform_list(
+                    "composer-choices",
+                    n,
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        let Some(picker) = &this.picker else {
+                            return vec![];
+                        };
+                        range.map(|row| this.choice_row(picker, row, cx)).collect()
+                    }),
+                )
+                .track_scroll(picker.scroll.clone())
+                .w_full()
+                .min_h_0()
+                .flex_1(),
+            );
+        }
+        let panel = div()
+            .id("composer-picker")
+            .w(px(width))
             .flex()
             .flex_col()
-            .gap_1()
-            .pb_2()
-            .border_b_1()
-            .border_color(rgb(BORDER))
+            .overflow_hidden()
+            .rounded(px(8.))
+            .bg(rgb(BG))
+            .text_size(px(14.))
+            .text_color(rgb(FG))
+            .border_1()
+            .border_color(rgb(LINE))
+            .shadow_md()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.picker = None;
                 cx.notify();
@@ -721,94 +1077,295 @@ impl Composer {
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .h(px(48.))
                     .items_center()
-                    .gap_1()
-                    .text_color(rgb(MUTED))
-                    .child(Icon::new(IconName::Search).size_4())
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(icon("search", 14.).text_color(rgb(DIM)))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.search)
                                 .appearance(false)
-                                .text_color(rgb(FOREGROUND)),
+                                .p_0()
+                                .text_size(px(14.))
+                                .text_color(rgb(FG)),
                         ),
-                    )
-                    .child(
-                        control("dismiss-picker", "Close (Esc)")
-                            .child(Icon::new(IconName::Close).size_4())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_picker(window, cx)),
-                            ),
                     ),
             )
-            .when(n == 0, |el| {
-                el.child(div().py_2().text_color(rgb(MUTED)).child(message))
+            .child(content.child(results))
+            .with_animation(
+                "picker-enter",
+                Animation::new(Duration::from_millis(110)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t),
+            );
+        deferred(
+            anchored()
+                .anchor(Corner::BottomLeft)
+                .offset(point(px(0.), px(-5.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(panel),
+        )
+        .with_priority(1)
+    }
+
+    fn features(&self, mut bar: Div, cx: &Context<Self>) -> Div {
+        if self.draft || self.staged.is_some() || self.width < 500. {
+            return bar;
+        }
+        for (ix, feature) in self.agent.features.iter().enumerate() {
+            let Some(key) = feature["id"].as_str() else {
+                continue;
+            };
+            let label = feature["label"].as_str().unwrap_or(key);
+            let (current, next, enabled) = if let Some(on) = feature["value"].as_bool() {
+                (if on { "On" } else { "Off" }, json!(!on), on)
+            } else if let Some(options) = feature["options"].as_array().filter(|a| !a.is_empty()) {
+                let selected = options.iter().position(|v| v["id"] == feature["value"]);
+                let index = selected.map_or(0, |n| (n + 1) % options.len());
+                (
+                    selected
+                        .and_then(|ix| options[ix]["label"].as_str())
+                        .unwrap_or("Default"),
+                    options[index]["id"].clone(),
+                    false,
+                )
+            } else {
+                continue;
+            };
+            let hint = format!("{label}: {current}");
+            let key = key.to_owned();
+            bar = bar.child(
+                div()
+                    .id(("provider-option", ix))
+                    .flex_none()
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
+                    .child(icon("settings-2", 14.).text_color(rgb(if enabled {
+                        ACCENT
+                    } else {
+                        SOFT
+                    })))
+                    .on_click(cx.listener(move |s, _, _, _| {
+                        s.sender.send(
+                            json!({"type":"configure","id":s.id,"options":{(key.clone()):next}}),
+                        )
+                    })),
+            );
+        }
+        bar
+    }
+
+    fn audio_button(
+        &self,
+        command: &'static str,
+        glyph: &'static str,
+        hint: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.audio != "idle";
+        control(command, hint)
+            .w(px(28.))
+            .flex_none()
+            .px_0()
+            .when(active, |el| el.bg(rgb(GREEN)))
+            .when(command == "voice.enable", |el| el.bg(rgb(BUBBLE)))
+            .child(icon(glyph, 16.).text_color(rgb(if active { FG } else { SOFT })))
+            .on_click(cx.listener(move |s, _, _, c| {
+                if matches!(command, "voice.start" | "voice.enable") {
+                    s.notice = None;
+                }
+                s.sender.send(json!({"type":command,"id":s.id}));
+                c.notify();
+            }))
+    }
+
+    fn context_meter(&self) -> Stateful<Div> {
+        let used = self.agent.context_used;
+        let total = self.agent.context_max;
+        let (hint, fraction) = match (used, total) {
+            (Some(n), Some(max)) if max > 0 => (
+                format!("Context window: {n} of {max} tokens"),
+                (n as f32 / max as f32).min(1.),
+            ),
+            _ => ("Context window: No context data".to_owned(), 0.),
+        };
+        div()
+            .id("context-window")
+            .size(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
+            .child(
+                div()
+                    .size(px(16.))
+                    .border_2()
+                    .border_color(rgb(BUBBLE))
+                    .rounded_full()
+                    .relative()
+                    .when(fraction > 0., |d| {
+                        d.child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, w, _| {
+                                    let mut path = gpui::PathBuilder::stroke(px(2.));
+                                    let center = bounds.center();
+                                    path.move_to(center - point(px(0.), px(7.)));
+                                    for n in 1..=32 {
+                                        let phase =
+                                            std::f32::consts::TAU * fraction * (n as f32) / 32.;
+                                        path.line_to(
+                                            center
+                                                + point(
+                                                    px(7. * phase.sin()),
+                                                    px(-7. * phase.cos()),
+                                                ),
+                                        );
+                                    }
+                                    if let Ok(path) = path.build() {
+                                        w.paint_path(path, rgb(ACCENT));
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    }),
+            )
+    }
+
+    fn menu_button(&self, menu: Menu, label: &str, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (id, hint, glyph) = match menu {
+            Menu::Model => (
+                "model",
+                "Select model",
+                provider_icon(&self.selection().provider),
+            ),
+            Menu::Effort => ("effort", "Thinking effort", "brain"),
+            Menu::Mode => (
+                "mode",
+                "Permission mode · Shift+Tab to cycle",
+                "shield-check",
+            ),
+            Menu::Resume => unreachable!(),
+        };
+        let open = self.picker.as_ref().filter(|p| p.menu == menu);
+        let show_label = match menu {
+            Menu::Model => self.width >= 250.,
+            Menu::Mode => self.width >= 390.,
+            _ => self.width >= 480.,
+        };
+        let show_icon = !show_label
+            || menu != Menu::Model
+            || self.model().is_some()
+            || self.selection().model.is_some();
+        let button = control(id, hint)
+            .min_w(px(28.))
+            .max_w(px(if menu == Menu::Model { 265. } else { 180. }))
+            .when(!show_label, |el| el.w(px(28.)).px_0())
+            .when(open.is_some(), |el| el.bg(rgb(SELECTED)))
+            .when(show_icon, |el| el.child(icon(glyph, 16.)))
+            .when(show_label, |el| {
+                el.child(div().min_w_0().truncate().child(label.to_owned()))
             })
-            .when(n > 0, |el| {
+            .when(self.width >= 480., |el| el.child(icon("chevron-down", 14.)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let was_open = open.is_some();
+                    move |this, _, window, cx| {
+                        window.prevent_default();
+                        if was_open {
+                            this.close_picker(window, cx);
+                        } else {
+                            this.open_picker(menu, window, cx);
+                        }
+                    }
+                }),
+            );
+        div()
+            .relative()
+            .flex()
+            .min_w(px(28.))
+            .child(button)
+            .when_some(open, |el, picker| {
                 el.child(
-                    uniform_list(
-                        "composer-choices",
-                        n,
-                        cx.processor(|this, range: Range<usize>, _, cx| {
-                            let Some(picker) = &this.picker else {
-                                return vec![];
-                            };
-                            range
-                                .map(|row| {
-                                    let choice = &picker.choices[picker.matches[row]];
-                                    let current = match picker.menu {
-                                        Menu::Model => {
-                                            choice.detail.as_str() == this.agent.provider
-                                                && this.model().is_some_and(|m| m.id == choice.id)
-                                        }
-                                        Menu::Effort => this.effort() == Some(&choice.id),
-                                        Menu::Resume => false,
-                                    };
-                                    div()
-                                        .id(("composer-choice", row))
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .h(px(32.))
-                                        .px_2()
-                                        .rounded_md()
-                                        .when(row == picker.cursor, |el| {
-                                            el.bg(rgb(0x29394f)).text_color(rgb(ACCENT))
-                                        })
-                                        .hover(|el| el.bg(rgb(0x304059)))
-                                        .cursor_pointer()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(choice.title.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(MUTED))
-                                                .child(choice.detail.clone()),
-                                        )
-                                        .when(current, |el| {
-                                            el.child(
-                                                Icon::new(IconName::Check)
-                                                    .size_4()
-                                                    .text_color(rgb(ACCENT)),
-                                            )
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.choose(row, window, cx)
-                                        }))
-                                })
-                                .collect()
-                        }),
-                    )
-                    .track_scroll(picker.scroll.clone())
-                    .w_full()
-                    .h(px(32. * n.min(6) as f32)),
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .child(self.render_picker(picker, window, cx)),
                 )
             })
+    }
+
+    fn attachments(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut chips = div()
+            .id("attachments")
+            .flex()
+            .gap(px(8.))
+            .overflow_x_scroll()
+            .w_full();
+        let uploads = self.files.iter().enumerate().map(|(ix, file)| {
+            let name = file
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            (Some(ix), name, file.path().display().to_string())
+        });
+        let context = self.context.as_ref().map(|file| {
+            let name = file["title"].as_str().unwrap_or("Conversation context");
+            (None, name.to_owned(), name.to_owned())
+        });
+        for (ix, name, path) in context.into_iter().chain(uploads) {
+            chips = chips.child(
+                div()
+                    .id(("attachment", ix.map_or(0, |i| i + 1)))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(8.))
+                    .bg(rgb(SELECTED))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .max_w(px(210.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .child(icon("file", 14.).text_color(rgb(SOFT)))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(icon("x", 12.))
+                    .hover(|el| el.bg(rgb(BORDER)))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(format!("Remove {path}")).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.pending.is_none() {
+                            if let Some(ix) = ix {
+                                this.files.remove(ix);
+                            } else {
+                                this.context = None;
+                            }
+                            this.notice = None;
+                            this.focus(window, cx);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        chips.when(self.staging > 0, |el| el.child("Preparing files…"))
     }
 }
 
@@ -816,22 +1373,22 @@ fn control(id: &'static str, hint: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(28.))
-        .px_2()
+        .px(px(8.))
         .flex()
         .items_center()
         .justify_center()
-        .gap_1()
-        .rounded_md()
+        .gap(px(4.))
+        .rounded_full()
         .cursor_pointer()
-        .text_color(rgb(0xbdc6d5))
-        .text_size(px(12.))
-        .hover(|el| el.bg(rgb(BORDER)).text_color(rgb(FOREGROUND)))
+        .text_color(rgb(SOFT))
+        .text_size(px(14.))
+        .hover(|el| el.bg(rgb(SELECTED)).text_color(rgb(FG)))
         .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
 }
 
 // Draw after the editor has shaped its lines. Reusing its caret bounds avoids
 // measuring the prefix a second time and respects Unicode and soft wraps.
-fn ghost(input: Entity<InputState>, suffix: SharedString) -> impl IntoElement {
+fn ghost(input: Entity<InputState>, suffix: SharedString, cycle: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
@@ -846,14 +1403,17 @@ fn ghost(input: Entity<InputState>, suffix: SharedString) -> impl IntoElement {
             let run = TextRun {
                 len: suffix.len(),
                 font: window.text_style().font(),
-                color: rgb(MUTED).into(),
+                color: rgb(DIM).into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
-            let line = window
-                .text_system()
-                .shape_line(suffix, px(14.), &[run], None);
+            let line = window.text_system().shape_line(
+                suffix,
+                px(if cycle { 12. } else { TEXT_SIZE }),
+                &[run],
+                None,
+            );
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let _ = line.paint(
                     caret.origin + point(px(1.), px(0.)),
@@ -875,27 +1435,31 @@ impl Render for Composer {
         let prediction = self.prediction(window, cx);
         let len = self.input.read(cx).text().len();
         let model = self.model();
-        let model_title = model
+        let model_label = model
             .map(|m| m.name.as_str())
-            .or(self.agent.model.as_deref())
-            .unwrap_or("Default model");
-        let model_label = if self.draft {
-            format!("{} · {model_title}", self.agent.provider)
-        } else {
-            model_title.to_owned()
-        };
+            .or(self.selection().model.as_deref())
+            .unwrap_or("Select model");
         let effort = self.effort().unwrap_or("default");
         let mut effort_label = display_effort(effort);
         if effort == "auto"
-            && let Some(actual) = &self.agent.auto_thinking
+            && let Some(actual) = &self.selection().auto_thinking
         {
             effort_label.push_str(" · ");
             effort_label.push_str(&display_effort(actual));
         }
         let has_effort = model.is_some_and(|m| !m.thinking.is_empty());
+        let has_mode = (!self.draft || model.is_some() || self.agent.mode.is_some())
+            && self.provider().is_some_and(|p| !p.modes.is_empty());
+        let mode_label = self
+            .mode()
+            .map(|m| m.name.as_str())
+            .or(self.selection().mode.as_deref())
+            .unwrap_or("Mode");
         let mut editor = div()
             .w_full()
             .relative()
+            .text_size(px(TEXT_SIZE))
+            .line_height(px(22.))
             .capture_action(cx.listener(Self::paste))
             .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
                 if !this.input.update(cx, |input, cx| {
@@ -911,6 +1475,7 @@ impl Render for Composer {
             .capture_action(cx.listener(|this, _: &input::MoveRight, window, cx| {
                 this.complete(false, window, cx)
             }))
+            .capture_action(cx.listener(Self::cycle_mode))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "enter" && key.modifiers.shift && this.pending.is_none() {
@@ -924,49 +1489,74 @@ impl Render for Composer {
                     .disabled(self.pending.is_some())
                     .appearance(false)
                     .p_0()
-                    .text_size(px(14.))
-                    .text_color(rgb(FOREGROUND)),
+                    .text_size(px(TEXT_SIZE))
+                    .line_height(px(22.))
+                    .text_color(rgb(FG)),
             );
-        if let Some((ix, false)) = prediction
-            && len > 0
-        {
-            let suffix = self.agent.predictions[ix][len..]
-                .lines()
-                .next()
-                .unwrap_or_default();
+        if len == 0 {
+            // The stock placeholder is shaped as one unwrapped line. A separate
+            // layer lets long predictions and the prompt wrap in narrow splits.
+            let hint = !focused && prediction.is_none() && self.width >= 360.;
+            let prompt: SharedString = prediction
+                .map(|(ix, _)| self.agent.predictions[ix].clone().into())
+                .unwrap_or_else(|| PLACEHOLDER.into());
+            editor = editor.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .gap(px(12.))
+                    .overflow_hidden()
+                    .text_color(rgb(DIM))
+                    .child(div().flex_1().min_w_0().child(prompt))
+                    .when(hint, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .child("Ctrl+L to focus"),
+                        )
+                    }),
+            );
+        } else if let Some((ix, cycle)) = prediction {
+            let suffix = if cycle {
+                format!("  Tab · {} more", self.agent.predictions.len() - 1)
+            } else {
+                self.agent.predictions[ix][len..]
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            };
             if !suffix.is_empty() {
-                editor = editor.child(ghost(self.input.clone(), suffix.to_owned().into()));
+                editor = editor.child(ghost(self.input.clone(), suffix.into(), cycle));
             }
         }
         let mut body = div()
             .id("composer")
             .w_full()
+            .max_w(px(MAX_WIDTH))
             .min_w_0()
-            .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
-            .rounded_xl()
+            .gap(px(10.))
+            .rounded(px(16.))
             .border_1()
             .border_color(rgb(if focused || self.picker.is_some() {
-                0x405777
+                BUBBLE
             } else {
                 BORDER
             }))
-            .bg(rgb(0x1c2028))
-            .p_3()
-            .text_color(rgb(FOREGROUND))
-            .text_size(px(13.))
-            .drag_over::<ExternalPaths>(|el, _, _, _| {
-                el.bg(rgb(0x233450)).border_color(rgb(ACCENT))
-            })
+            .bg(rgb(PANEL))
+            .p(px(10.))
+            .text_color(rgb(FG))
+            .drag_over::<ExternalPaths>(|el, _, _, _| el.bg(rgb(HOVER)).border_color(rgb(ACCENT)))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.attach(files.paths().iter().cloned(), cx);
                 this.focus(window, cx);
             }));
-        if let Some(picker) = &self.picker {
-            body = body.child(self.render_picker(picker, cx));
-        } else if focused && (1..=7).contains(&len) && self.pending.is_none() {
+        if self.picker.is_none() && focused && (1..=7).contains(&len) && self.pending.is_none() {
             let text = self.input.read(cx).value();
             let mut commands = div().flex().gap_2();
             let mut visible = false;
@@ -992,56 +1582,28 @@ impl Render for Composer {
                 body = body.child(commands);
             }
         }
-        if !self.files.is_empty() || self.staging > 0 {
-            let mut attachments = div()
-                .id("attachments")
-                .flex()
-                .gap_2()
-                .overflow_x_scroll()
-                .w_full();
-            for (ix, file) in self.files.iter().enumerate() {
-                let name = file
-                    .path()
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                let path = file.path().display().to_string();
-                attachments = attachments.child(
-                    div()
-                        .id(("attachment", ix))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .rounded_md()
-                        .bg(rgb(BORDER))
-                        .px_2()
-                        .py_1()
-                        .max_w(px(210.))
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .child(Icon::new(IconName::File).size_3().text_color(rgb(ACCENT)))
-                        .child(div().min_w_0().truncate().child(name))
-                        .child(Icon::new(IconName::Close).size_3())
-                        .hover(|el| el.bg(rgb(0x394252)))
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(format!("Remove {path}")).build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.pending.is_none() {
-                                this.files.remove(ix);
-                                this.notice = None;
-                                this.focus(window, cx);
-                                cx.notify();
-                            }
-                        })),
-                );
-            }
-            if self.staging > 0 {
-                attachments = attachments.child("Preparing files…");
-            }
-            body = body.child(attachments);
+        if !self.files.is_empty() || self.context.is_some() || self.staging > 0 {
+            body = body.child(self.attachments(cx));
+        }
+        if let Some(staged) = &self.staged {
+            let hint = format!("Switch to {} on send", provider_name(&staged.provider));
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(rgb(SOFT))
+                    .text_size(px(13.))
+                    .child(hint)
+                    .child(
+                        control("cancel-switch", "Keep current provider")
+                            .child(icon("x", 14.))
+                            .on_click(cx.listener(|s, _, _, c| {
+                                s.staged = None;
+                                c.notify();
+                            })),
+                    ),
+            );
         }
         if let Some(message) = &self.notice {
             body = body.child(
@@ -1051,99 +1613,196 @@ impl Render for Composer {
                     .child(message.clone()),
             );
         }
-        let mut bar =
-            div()
-                .flex()
-                .w_full()
-                .items_center()
-                .gap_1()
-                .child(
-                    control("attach", "Attach files · drop or paste here")
-                        .flex_none()
-                        .child(Icon::new(IconName::Plus).size_4())
-                        .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-                )
-                .child(
-                    control("model", "Select model")
-                        .min_w_0()
-                        .max_w(px(265.))
-                        .child(div().min_w_0().truncate().child(model_label))
-                        .child(Icon::new(IconName::ChevronDown).size_3())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_picker(Menu::Model, window, cx)
-                        })),
-                )
-                .when(has_effort, |bar| {
-                    bar.child(
-                        control("effort", "Thinking effort")
-                            .min_w_0()
-                            .child(div().min_w_0().truncate().child(effort_label))
-                            .child(Icon::new(IconName::ChevronDown).size_3())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_picker(Menu::Effort, window, cx)
-                            })),
-                    )
-                })
-                .child(div().flex_1());
-        if let Some((_, cycle)) = prediction {
+        let editing = div()
+            .w_full()
+            .min_h(px(56.))
+            .px(px(6.))
+            .pt(px(4.))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus(window, cx);
+                }),
+            )
+            .child(editor);
+        let mut bar = div()
+            .relative()
+            .flex()
+            .w_full()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                control("attach", "Attach files · drop or paste here")
+                    .w(px(28.))
+                    .px_0()
+                    .flex_none()
+                    .child(icon("plus", 16.))
+                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+            )
+            .child(self.menu_button(Menu::Model, model_label, window, cx))
+            .when(has_effort, |bar| {
+                bar.child(self.menu_button(Menu::Effort, &effort_label, window, cx))
+            })
+            .when(has_mode, |bar| {
+                bar.child(self.menu_button(Menu::Mode, mode_label, window, cx))
+            })
+            .map(|bar| self.features(bar, cx))
+            .child(div().flex_1());
+        if let Some(picker) = self.picker.as_ref().filter(|p| p.menu == Menu::Resume) {
             bar = bar.child(
-                control("complete", "Tab completes or cycles · Right completes")
-                    .min_w_0()
-                    .text_color(rgb(MUTED))
-                    .child(
-                        div()
-                            .truncate()
-                            .child(if cycle { "Tab · next" } else { "Tab" }),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus(window, cx);
-                        this.complete(true, window, cx);
-                    })),
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(self.render_picker(picker, window, cx)),
             );
         }
-        if self.agent.status == "running" {
+        if prediction.is_some() && focused && self.width >= 480. {
             bar = bar.child(
-                control("stop", "Stop agent")
+                control("complete", "Tab completes or cycles · Right completes")
+                    .text_size(px(12.))
+                    .text_color(rgb(DIM))
+                    .child("Tab")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            window.prevent_default();
+                            this.complete(true, window, cx);
+                        }),
+                    ),
+            );
+        }
+        let running = matches!(self.agent.status.as_str(), "running" | "waiting");
+        if !self.draft && self.width >= 480. {
+            bar = bar.child(self.context_meter());
+        }
+        bar = match self.audio.as_str() {
+            "voice" => bar.child(self.audio_button(
+                "voice.disable",
+                "audio-lines",
+                "Disable voice mode",
+                cx,
+            )),
+            "recording" => bar
+                .child(self.audio_button("voice.cancel", "x", "Cancel dictation", cx))
+                .child(self.audio_button("voice.finish", "check", "Finish dictation", cx)),
+            "processing" => {
+                bar.child(self.audio_button("voice.cancel", "x", "Cancel transcription", cx))
+            }
+            _ => bar
+                .child(self.audio_button("voice.start", "mic", "Start dictation", cx))
+                .when(
+                    !self.draft && !ready && !running && self.pending.is_none(),
+                    |b| {
+                        b.child(self.audio_button(
+                            "voice.enable",
+                            "audio-lines",
+                            "Enable voice mode",
+                            cx,
+                        ))
+                    },
+                ),
+        };
+        if running {
+            bar = bar.child(
+                div()
+                    .id("stop")
                     .flex_none()
-                    .bg(rgb(0x4a3037))
-                    .w(px(30.))
-                    .child(div().size(px(10.)).rounded_sm().bg(rgb(0xff9d9d)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Stop agent").build(window, cx))
+                    .bg(rgb(0xe32620))
+                    .hover(|el| el.bg(rgb(0xc51d18)))
+                    .child(div().size(px(13.)).rounded(px(2.)).bg(rgb(FG)))
                     .on_click(cx.listener(|this, _, _, _| {
                         this.sender.send(json!({"type":"stop", "id":this.id}))
                     })),
             );
         }
-        body.child(editor).child(
-            bar.child(
-                div()
-                    .id("send")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.))
-                    .rounded_full()
-                    .bg(rgb(if ready { ACCENT } else { BORDER }))
-                    .text_color(rgb(if ready { 0x101216 } else { MUTED }))
-                    .when(ready, |el| {
-                        el.cursor_pointer().hover(|el| el.bg(rgb(0xa4caff)))
-                    })
-                    .child(
-                        Icon::new(if self.pending.is_some() {
-                            IconName::LoaderCircle
+        if (self.draft && self.audio == "idle") || ready || self.pending.is_some() {
+            bar =
+                bar.child(
+                    div()
+                        .id("send")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.))
+                        .rounded_full()
+                        .bg(rgb(if ready {
+                            GREEN
+                        } else if self.draft {
+                            0x204b38
                         } else {
-                            IconName::ArrowUp
+                            BUBBLE
+                        }))
+                        .text_color(rgb(if ready { FG } else { SOFT }))
+                        .when(ready, |el| {
+                            el.cursor_pointer().hover(|el| el.bg(rgb(0x278655)))
                         })
-                        .size_4(),
-                    )
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Send (Enter) · Shift+Enter for a new line").build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus(window, cx);
-                        this.submit(window, cx);
-                    })),
-            ),
-        )
+                        .map(|el| {
+                            if self.pending.is_some() {
+                                el.child(icon("loader-circle", 16.).with_animation(
+                                    "sending",
+                                    Animation::new(Duration::from_millis(850)).repeat(),
+                                    |glyph, t| {
+                                        glyph.with_transformation(Transformation::rotate(radians(
+                                            t * std::f32::consts::TAU,
+                                        )))
+                                    },
+                                ))
+                            } else {
+                                el.child(
+                                    icon(
+                                        if self.draft {
+                                            "corner-down-left"
+                                        } else {
+                                            "arrow-up"
+                                        },
+                                        16.,
+                                    )
+                                    .text_color(rgb(if ready { FG } else { SOFT })),
+                                )
+                            }
+                        })
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Send (Enter) · Shift+Enter for a new line")
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus(window, cx);
+                            this.submit(window, cx);
+                        })),
+                );
+        }
+        let previous_width = self.width;
+        let composer = cx.weak_entity();
+        div()
+            .flex_none()
+            .flex()
+            .justify_center()
+            .w_full()
+            .min_w_0()
+            .px(px(16.))
+            .pb(px(16.))
+            .child(body.child(editing).child(bar))
+            .on_children_prepainted(move |children, window, _| {
+                let width = f32::from(children[0].size.width);
+                if width != previous_width {
+                    let composer = composer.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = composer.update(cx, |this, cx| {
+                            this.width = width;
+                            cx.notify();
+                        });
+                    });
+                }
+            })
     }
 }

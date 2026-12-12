@@ -1,3 +1,4 @@
+mod controls;
 mod navigation;
 mod sidebar;
 mod views;
@@ -6,12 +7,15 @@ use crate::{
     bridge::{self, Sender},
     chat::Chat,
     composer::Composer,
+    explorer::Explorer,
     plugins::{PluginAction, Plugins},
+    schedules::Schedules,
+    style::*,
     terminal::Terminal,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Icon, IconName, h_flex,
+    h_flex,
     input::{Input, InputEvent, InputState},
     resizable::{h_resizable, resizable_panel},
     v_flex,
@@ -25,19 +29,16 @@ use std::{
     path::Path,
 };
 
-const BG: u32 = 0x101216;
-const SIDE: u32 = 0x15181e;
-const LINE: u32 = 0x2a303b;
-const FG: u32 = 0xe3e7ef;
-const SOFT: u32 = 0x939dac;
-const ACCENT: u32 = 0x83b5ff;
-const GREEN: u32 = 0x57d6a2;
-const HOVER: u32 = 0x242932;
 const BOARD: &str = "paseo:projects";
 
 actions!(
     paseo,
     [
+        NewWorkspace,
+        FocusComposer,
+        ToggleExplorer,
+        Settings,
+        History,
         NewChat,
         NewTerminal,
         CloseTab,
@@ -53,6 +54,11 @@ actions!(
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewWorkspace, None),
+        KeyBinding::new("ctrl-l", FocusComposer, None),
+        KeyBinding::new("ctrl-,", Settings, None),
+        KeyBinding::new("ctrl-shift-h", History, None),
+        KeyBinding::new("ctrl-shift-e", ToggleExplorer, None),
         KeyBinding::new("ctrl-shift-a", NewChat, None),
         KeyBinding::new("ctrl-shift-t", NewTerminal, None),
         KeyBinding::new("alt-w", CloseTab, None),
@@ -118,7 +124,20 @@ pub struct Workspace {
     sidebar_hidden: bool,
     collapsed: HashSet<String>,
     rows: Vec<Row>,
-    list_scroll: UniformListScrollHandle,
+    list_scroll: ListState,
+    explorer: Entity<Explorer>,
+    explorer_open: bool,
+    schedules: Entity<Schedules>,
+    sidebar_panel: Option<&'static str>,
+    menu_target: String,
+    menu_pos: Point<Pixels>,
+    show_badges: bool,
+    show_status: bool,
+    hostname: String,
+    usage: Value,
+    new_workspace: Option<String>,
+    search_results: sidebar::SearchResults,
+    project_keys: HashMap<String, String>,
     tab_scroll: ScrollHandle,
 }
 
@@ -126,6 +145,8 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (sender, events) = bridge::connect();
         let plugins = cx.new(|cx| Plugins::new(sender.clone(), cx));
+        let explorer = cx.new(|_| Explorer::new(sender.clone()));
+        let schedules = cx.new(|cx| Schedules::new(sender.clone(), window, cx));
         cx.subscribe_in(
             &plugins,
             window,
@@ -135,21 +156,14 @@ impl Workspace {
             },
         )
         .detach();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a chat or folder"));
+        let search = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             InputEvent::Change => {
                 this.filter(cx);
-                this.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                this.list_scroll.scroll_to(ListOffset::default());
                 cx.notify();
             }
-            InputEvent::PressEnter { .. } => {
-                if let Some(id) = this.rows.iter().find_map(|row| match row {
-                    Row::Agent(id) => Some(id.clone()),
-                    _ => None,
-                }) {
-                    this.open(&id, false, window, cx);
-                }
-            }
+            InputEvent::PressEnter { .. } => this.search_submit(window, cx),
             _ => {}
         })
         .detach();
@@ -205,7 +219,20 @@ impl Workspace {
             sidebar_hidden: false,
             collapsed: HashSet::new(),
             rows: Vec::new(),
-            list_scroll: UniformListScrollHandle::new(),
+            list_scroll: ListState::new(0, ListAlignment::Top, px(96.)),
+            explorer,
+            explorer_open: false,
+            schedules,
+            sidebar_panel: None,
+            menu_target: String::new(),
+            menu_pos: Point::default(),
+            show_badges: true,
+            show_status: true,
+            hostname: String::new(),
+            usage: Value::Null,
+            new_workspace: None,
+            search_results: Default::default(),
+            project_keys: HashMap::new(),
             tab_scroll: ScrollHandle::new(),
         }
     }
@@ -222,7 +249,39 @@ impl Workspace {
                 }
             }
             "directory" => {
+                self.hostname = string(&event, "hostname").to_owned();
                 self.directory(event, window, cx);
+            }
+            "usage" => self.usage = event,
+            "voice.state" => {
+                if let Some(Tab {
+                    page: Page::Conversation(v),
+                    ..
+                }) = self.tabs.get(id)
+                {
+                    v.composer.update(cx, |v, cx| v.event(&event, window, cx));
+                }
+                return;
+            }
+            "forkDraft" => {
+                let Some(agent) = self.agents.get(id).cloned() else {
+                    return;
+                };
+                self.create(string(&agent, "cwd").into(), false, false, window, cx);
+                if let Some(view) = self.active_conversation() {
+                    view.composer.update(cx, |v, cx| {
+                        v.event(&agent, window, cx);
+                        v.attach_context(event["attachment"].clone(), cx)
+                    });
+                }
+            }
+            _ if kind.starts_with("explorer.") => {
+                self.explorer.update(cx, |v, cx| v.event(&event, cx));
+                return;
+            }
+            _ if kind.starts_with("schedules.") => {
+                self.schedules.update(cx, |v, cx| v.event(&event, cx));
+                return;
             }
             "layout" if self.tabs.is_empty() => self.restore(&event, window, cx),
             "archived" => self.close(id, window, cx),
@@ -284,6 +343,11 @@ impl Workspace {
                     }
                 }
                 if kind != "error" {
+                    return;
+                }
+                if event["command"] == "usage" {
+                    self.usage = json!({"error":event["message"]});
+                    cx.notify();
                     return;
                 }
                 self.error = Some(string(&event, "message").to_owned());
@@ -369,6 +433,11 @@ impl Workspace {
     }
 
     fn restore(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = &event["display"];
+        self.show_badges = prefs["badges"] != false;
+        self.show_status = prefs["status"] != false;
+        self.sidebar_hidden = prefs["hidden"] == true;
+        self.explorer_open = prefs["explorer"] == true;
         for entry in event["tabs"].as_array().into_iter().flatten() {
             let id = string(entry, "id");
             if self.tabs.contains_key(id) {
@@ -421,7 +490,7 @@ impl Workspace {
     }
 
     fn remember(&self) {
-        self.sender.send(json!({"type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active()}));
+        self.sender.send(json!({"type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active(), "display":{"badges":self.show_badges,"status":self.show_status,"hidden":self.sidebar_hidden,"explorer":self.explorer_open}}));
     }
 
     // Keep the rendered history for instant switches, but don't send hidden chats' tokens
@@ -449,6 +518,7 @@ impl Workspace {
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_panel(window, cx);
         self.confirm_archive = None;
         self.path_for_terminal = None;
         self.sync_visible();
@@ -458,8 +528,18 @@ impl Workspace {
             if !tab.cwd.is_empty() {
                 self.cwd.clone_from(&tab.cwd);
             }
+            if self
+                .agents
+                .get(id)
+                .is_some_and(|a| a["attention"] == true && a["status"] != "waiting")
+            {
+                self.sender.send(json!({"type":"read","id":id}));
+            }
             match &tab.page {
-                Page::Conversation(view) => view.composer.update(cx, |v, cx| v.focus(window, cx)),
+                Page::Conversation(view) if view.chat.is_none() => {
+                    view.composer.update(cx, |v, cx| v.focus(window, cx))
+                }
+                Page::Conversation(_) => (),
                 Page::Terminal(terminal) => terminal.update(cx, |v, cx| v.focus(window, cx)),
                 Page::Projects => (),
             }
@@ -467,6 +547,7 @@ impl Workspace {
                 self.tab_scroll.scroll_to_item(ix);
             }
         }
+        self.sync_explorer(cx);
         cx.notify();
     }
 

@@ -10,9 +10,8 @@ use std::{collections::HashMap, sync::Arc};
 
 const BOARD: &str = "verify-board";
 const STATS: &str = "machine-stats";
-const MUTED: u32 = 0x939dac;
-const BLUE: u32 = 0x83b5ff;
-const GREEN: u32 = 0x57d6a2;
+use crate::style::{self, ACCENT as GREEN, SOFT as MUTED};
+const BLUE: u32 = 0x8ab4e8;
 const RED: u32 = 0xff9299;
 const AMBER: u32 = 0xf2c178;
 
@@ -87,8 +86,8 @@ fn card() -> Div {
         .flex_none()
         .rounded_lg()
         .border_1()
-        .border_color(rgb(0x2a303b))
-        .bg(rgb(0x1c2028))
+        .border_color(rgb(style::LINE))
+        .bg(rgb(style::PANEL))
         .p_3()
 }
 fn hint(label: impl Into<SharedString>) -> Div {
@@ -109,7 +108,7 @@ fn badge(label: &str) -> Div {
         .px_2()
         .py_0p5()
         .rounded_md()
-        .bg(rgb(0x12161e))
+        .bg(rgb(style::SIDE))
 }
 fn button(
     cx: &Context<Plugins>,
@@ -125,8 +124,8 @@ fn button(
         .rounded_md()
         .py_1()
         .px_2()
-        .bg(rgb(0x272e39))
-        .hover(|s| s.bg(rgb(0x354259)))
+        .bg(rgb(style::SELECTED))
+        .hover(|s| s.bg(rgb(style::BUBBLE)))
         .cursor_pointer()
         .child(label)
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -146,13 +145,18 @@ fn link(cx: &Context<Plugins>, label: &str, url: &str) -> Option<Stateful<Div>> 
     )
 }
 fn gauge(ratio: f64, color: u32) -> Div {
-    div().w_full().h_1().rounded_md().bg(rgb(0x333945)).child(
-        div()
-            .rounded_md()
-            .h_full()
-            .w(relative(ratio.clamp(0., 1.) as f32))
-            .bg(rgb(color)),
-    )
+    div()
+        .w_full()
+        .h_1()
+        .rounded_md()
+        .bg(rgb(style::BUBBLE))
+        .child(
+            div()
+                .rounded_md()
+                .h_full()
+                .w(relative(ratio.clamp(0., 1.) as f32))
+                .bg(rgb(color)),
+        )
 }
 
 impl Plugins {
@@ -496,7 +500,7 @@ impl Plugins {
                 card()
                     .id(SharedString::from(repo.clone()))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x222b38)))
+                    .hover(|s| s.bg(rgb(style::HOVER)))
                     .child(head)
                     .when(!text(&project["activity"]).is_empty(), |d| {
                         d.child(hint(text(&project["activity"]).to_owned()))
@@ -1009,7 +1013,9 @@ impl Plugins {
                                 form.action[key] = json!(id);
                             }
                         })
-                        .when(selected, |d| d.bg(rgb(0x2b4464)).text_color(rgb(BLUE))),
+                        .when(selected, |d| {
+                            d.bg(rgb(style::SELECTED)).text_color(rgb(style::FG))
+                        }),
                     );
                 }
                 view = view.child(menu);
@@ -1193,7 +1199,7 @@ impl Render for Plugins {
             .py_2()
             .flex_none()
             .border_b_1()
-            .border_color(rgb(0x2a303b));
+            .border_color(rgb(style::LINE));
         for (id, label, icon) in [
             ("board", "Projects", IconName::LayoutDashboard),
             ("machine", "Machine", IconName::ChartPie),
@@ -1203,7 +1209,7 @@ impl Render for Plugins {
                 button(cx, label, move |s, _, cx| s.navigate(id, None, cx))
                     .child(Icon::new(icon))
                     .when(self.page == id, |d| {
-                        d.bg(rgb(0x243753)).text_color(rgb(BLUE))
+                        d.bg(rgb(style::SELECTED)).text_color(rgb(style::FG))
                     }),
             );
         }
@@ -1217,8 +1223,8 @@ impl Render for Plugins {
             .size_full()
             .min_h_0()
             .gap_0()
-            .bg(rgb(0x101216))
-            .text_color(rgb(0xe3e7ef))
+            .bg(rgb(style::BG))
+            .text_color(rgb(style::FG))
             .text_size(px(13.))
             .child(tabs);
         for (key, message) in &self.errors {

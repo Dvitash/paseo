@@ -1,0 +1,79 @@
+use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, rgba, svg};
+use gpui_component::Theme;
+use std::borrow::Cow;
+
+// Default dark tint in packages/app/src/styles/theme.ts.
+pub const BG: u32 = 0x181b1a;
+pub const SIDE: u32 = 0x141716;
+pub const LINE: u32 = 0x252b2a;
+pub const BORDER: u32 = 0x2f3534;
+pub const FG: u32 = 0xfafafa;
+pub const SOFT: u32 = 0xa1a5a4;
+pub const DIM: u32 = 0x717574;
+pub const ACCENT: u32 = 0x7ccba0;
+pub const GREEN: u32 = 0x20744a;
+pub const HOVER: u32 = 0x202322;
+pub const SELECTED: u32 = 0x272a29;
+pub const PANEL: u32 = 0x1e2120;
+pub const BUBBLE: u32 = 0x434645;
+pub const RED: u32 = 0xc64f43;
+
+pub fn apply(theme: &mut Theme) {
+    // Chromium resolves system-ui through fontconfig on Linux. GPUI would
+    // otherwise treat the alias as a literal family and pick a different face.
+    if let Ok(font) = std::process::Command::new("fc-match")
+        .args(["--format=%{family[0]}", "system-ui"])
+        .output()
+        && font.status.success()
+        && !font.stdout.is_empty()
+    {
+        theme.font_family = String::from_utf8_lossy(&font.stdout).into_owned().into();
+    }
+    theme.background = rgb(BG).into();
+    theme.foreground = rgb(FG).into();
+    theme.caret = rgb(FG).into();
+    theme.border = rgb(LINE).into();
+    theme.input = rgb(BORDER).into();
+    theme.muted = rgb(PANEL).into();
+    theme.muted_foreground = rgb(DIM).into();
+    theme.popover = rgb(SELECTED).into();
+    theme.popover_foreground = rgb(FG).into();
+    theme.accent = rgb(HOVER).into();
+    theme.accent_foreground = rgb(FG).into();
+    theme.primary = rgb(GREEN).into();
+    theme.primary_foreground = rgb(FG).into();
+    theme.ring = rgb(BUBBLE).into();
+    theme.selection = rgba(0xffffff33).into();
+    theme.scrollbar_thumb = rgba(0xffffff30).into();
+    theme.scrollbar_thumb_hover = rgba(0xffffff50).into();
+}
+
+pub struct Assets;
+static ICONS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/icons.rs"));
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, data)) = ICONS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(data)));
+        }
+        gpui_component_assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut names = gpui_component_assets::Assets.list(path)?;
+        names.extend(
+            ICONS
+                .iter()
+                .filter_map(|(name, _)| name.starts_with(path).then_some((*name).into())),
+        );
+        Ok(names)
+    }
+}
+
+pub fn icon(name: &'static str, size: f32) -> Svg {
+    svg()
+        .path(name)
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(SOFT))
+}
