@@ -1,9 +1,10 @@
+mod projects;
 use crate::bridge::Sender;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Icon, IconName,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
@@ -39,6 +40,7 @@ pub struct Plugins {
     page: &'static str,
     repo: Option<String>,
     board: Value,
+    projects: projects::Overview,
     stats: Value,
     usage: Value,
     errors: HashMap<String, String>,
@@ -110,6 +112,27 @@ fn badge(label: &str) -> Div {
         .rounded_md()
         .bg(rgb(style::SIDE))
 }
+fn progress(todo: &Value) -> Option<Div> {
+    let total = count(&todo["total"]);
+    if total == 0 {
+        return None;
+    }
+    let done = count(&todo["done"]);
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(hint(format!("{done} of {total} tasks")).flex_none())
+            .child(
+                div()
+                    .flex_1()
+                    .max_w(px(320.))
+                    .child(gauge(done as f64 / total as f64, GREEN)),
+            ),
+    )
+}
+
 fn button(
     cx: &Context<Plugins>,
     label: impl Into<SharedString>,
@@ -160,13 +183,14 @@ fn gauge(ratio: f64, color: u32) -> Div {
 }
 
 impl Plugins {
-    pub fn new(sender: Sender, _: &mut Context<Self>) -> Self {
+    pub fn new(sender: Sender, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             sender,
             page: "board",
             catalog: Value::Null,
             repo: None,
             board: Value::Null,
+            projects: projects::Overview::new(window, cx),
             stats: Value::Null,
             usage: Value::Null,
             errors: HashMap::new(),
@@ -196,6 +220,7 @@ impl Plugins {
                 self.catalog = e["plugins"].clone();
                 if !self.enabled(BOARD) {
                     self.board = Value::Null;
+                    self.projects.clear_images(cx);
                     self.errors.remove(BOARD);
                     if self.page == "board" {
                         self.clear_dialog(cx);
@@ -214,6 +239,7 @@ impl Plugins {
             "plugin.board" if e["focus"].as_str() == self.repo.as_deref() => {
                 self.errors.remove(BOARD);
                 self.board = e.clone();
+                self.projects.load_images(e, &self.sender, cx);
             }
             "plugin.stats" => {
                 if self.page != "machine" {
@@ -229,6 +255,9 @@ impl Plugins {
             "plugin.error" => {
                 self.errors
                     .insert(text(&e["source"]).into(), text(&e["message"]).into());
+            }
+            "plugin.result" if e["token"]["thumb"].is_string() => {
+                self.projects.receive(e, &self.sender);
             }
             "plugin.result" if count(&e["token"]) == self.token => {
                 let Some(req) = self.pending.take() else {
@@ -255,11 +284,8 @@ impl Plugins {
                             }
                         }
                         "media.image" => {
-                            if let (Some(format), Ok(bytes)) = (
-                                ImageFormat::from_mime_type(text(&out["mime"])),
-                                STANDARD.decode(text(&out["base64"])),
-                            ) {
-                                self.image = Some(Arc::new(Image::from_bytes(format, bytes)));
+                            if let Some(image) = projects::decode_image(out) {
+                                self.image = Some(image);
                             } else {
                                 self.errors
                                     .insert("request".into(), "Invalid image data".into());
@@ -300,6 +326,7 @@ impl Plugins {
     fn navigate(&mut self, page: &'static str, repo: Option<String>, cx: &mut Context<Self>) {
         self.clear_dialog(cx);
         self.expanded = None;
+        self.projects.gallery = None;
         self.merged = false;
         if self.repo != repo {
             self.board = Value::Null;
@@ -463,77 +490,17 @@ impl Plugins {
         view
     }
 
-    fn projects(&self, cx: &Context<Self>) -> Div {
-        let projects = list(&self.board["projects"]);
-        let needs = projects
-            .iter()
-            .filter(|p| count(&p["attention"]) > 0)
-            .count();
-        let mut view = col().gap_3().child(
-            row()
-                .child(
-                    button(
-                        cx,
-                        format!("All projects  {}", projects.len()),
-                        |s, _, _| s.needs_only = false,
-                    )
-                    .when(!self.needs_only, |d| d.text_color(rgb(BLUE))),
-                )
-                .child(
-                    button(cx, format!("Needs you  {needs}"), |s, _, _| {
-                        s.needs_only = true
-                    })
-                    .when(self.needs_only, |d| d.text_color(rgb(AMBER))),
-                ),
-        );
-        if projects.is_empty() {
-            return view.child(hint("No projects on this board."));
-        }
-        if self.needs_only && needs == 0 {
-            return view.child(hint("Nothing needs your attention."));
-        }
-        for project in projects {
-            if self.needs_only && count(&project["attention"]) == 0 {
-                continue;
-            }
-            let repo = text(&project["repo"]).to_owned();
-            let mut head = row()
-                .child(Icon::new(IconName::Folder))
-                .child(title(text(&project["name"]).to_owned()))
-                .child(badge(text(&project["status"])))
-                .child(hint(format!("{} open", count(&project["open"]))));
-            if count(&project["attention"]) > 0 {
-                head = head.child(
-                    hint(format!("{} need attention", count(&project["attention"])))
-                        .text_color(rgb(AMBER)),
-                );
-            }
-            view = view.child(
-                card()
-                    .id(SharedString::from(repo.clone()))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(style::HOVER)))
-                    .child(head)
-                    .when(!text(&project["activity"]).is_empty(), |d| {
-                        d.child(hint(text(&project["activity"]).to_owned()))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.navigate("board", Some(repo.clone()), cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        view
-    }
-
     fn worker(&self, worker: &Value, hub: bool, cx: &Context<Self>) -> Div {
         let name = text(&worker["title"]).to_owned();
         let mut head = row()
             .child(Icon::new(IconName::Bot))
             .child(title(name.clone()));
         if yes(&worker["busy"]) {
-            head = head.child(badge("working"));
+            head = head
+                .child(badge("working"))
+                .child(hint(text(&worker["elapsed"]).to_owned()));
         }
+        head = head.child(div().flex_1());
         if let Some(agent) = worker["agent"].as_str() {
             let agent = agent.to_owned();
             head = head.child(
@@ -585,8 +552,13 @@ impl Plugins {
         col()
             .child(head)
             .when(!text(&worker["activity"]).is_empty(), |d| {
-                d.child(hint(text(&worker["activity"]).to_owned()))
+                d.child(
+                    hint(text(&worker["activity"]).to_owned())
+                        .text_size(px(13.))
+                        .line_height(px(19.)),
+                )
             })
+            .when_some(progress(&worker["todo"]), |d, bar| d.child(bar))
     }
 
     fn project(&self, cx: &Context<Self>) -> Div {
@@ -603,7 +575,7 @@ impl Plugins {
             }));
         }
         head = head
-            .child(title(text(&b["name"]).to_owned()))
+            .child(div().flex_1())
             .child(
                 button(cx, "New slice", |s, w, cx| {
                     s.prompt(
@@ -633,7 +605,35 @@ impl Plugins {
         {
             workers = workers.child(self.worker(worker, false, cx).id(("worker", i)));
         }
-        let mut view = col().gap_3().child(head).child(workers);
+        let overview = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap_3()
+            .child(self.projects.logo(b))
+            .child(
+                col()
+                    .flex_1()
+                    .gap_1()
+                    .child(title(text(&b["name"]).to_owned()).text_size(px(20.)))
+                    .child(
+                        row()
+                            .child(projects::status(b))
+                            .child(hint(format!("{} open", count(&b["open"]))))
+                            .when(count(&b["attention"]) > 0, |d| {
+                                d.child(
+                                    hint(format!("{} waiting", count(&b["attention"])))
+                                        .text_color(rgb(AMBER)),
+                                )
+                            })
+                            .child(hint(format!("{} merged", count(&b["merged"])))),
+                    ),
+            );
+        let mut view = col()
+            .gap_3()
+            .child(head.flex_none())
+            .child(overview)
+            .child(workers);
         let mut shortcuts = row();
         for (i, a) in list(&b["actions"]).iter().enumerate() {
             let status = text(&a["run"]["status"]);
@@ -682,7 +682,12 @@ impl Plugins {
                 },
             ));
         }
-        view = view.child(shortcuts);
+        if !list(&b["actions"]).is_empty()
+            || !list(&b["copies"]).is_empty()
+            || !unreleased.is_null()
+        {
+            view = view.child(shortcuts);
+        }
         if list(&b["groups"]).is_empty() {
             view = view.child(hint("No slices yet."));
         }
@@ -701,11 +706,18 @@ impl Plugins {
                     continue;
                 }
             } else {
-                view = view.child(title(format!(
-                    "{}   {}",
-                    text(&group["title"]),
-                    list(&group["slices"]).len()
-                )));
+                view = view.child(
+                    row()
+                        .mt_2()
+                        .child(title(text(&group["title"]).to_owned()))
+                        .child(
+                            hint(list(&group["slices"]).len().to_string())
+                                .px_2()
+                                .rounded_full()
+                                .bg(rgb(style::SELECTED)),
+                        )
+                        .child(div().h(px(1.)).flex_1().bg(rgb(style::BORDER))),
+                );
             }
             for slice in list(&group["slices"]) {
                 view = view.child(
@@ -720,32 +732,124 @@ impl Plugins {
     fn slice(&self, sl: &Value, cx: &Context<Self>) -> Div {
         let id = text(&sl["id"]);
         let expanded = self.expanded.as_deref() == Some(id);
+        let state = text(&sl["status"]);
         let mut top = row()
-            .child(badge(text(&sl["status"])))
-            .child(title(text(&sl["title"]).to_owned()));
+            .child(badge(state))
+            .child(title(text(&sl["title"]).to_owned()).text_size(px(16.)))
+            .child(div().flex_1())
+            .child(hint(text(&sl["updated"]).to_owned()));
+        if !text(&sl["where"]).is_empty() {
+            top = top.child(badge(text(&sl["where"])));
+        }
+        let branch = text(&sl["branch"]);
+        let mut info = row()
+            .child(style::icon("git-branch", 14.))
+            .child(hint(id.to_owned()));
+        if !branch.is_empty() && branch != id {
+            info = info.child(hint(branch.to_owned()));
+        }
         let diff = &sl["diff"];
         if !diff.is_null() {
-            top = top.child(hint(format!(
-                "{} files   +{}  −{}",
-                count(&diff["files"]),
-                count(&diff["add"]),
-                count(&diff["del"])
-            )));
+            let files = count(&diff["files"]);
+            info = info
+                .child(hint(if files == 1 {
+                    "1 file".into()
+                } else {
+                    format!("{files} files")
+                }))
+                .child(hint(format!("+{}", count(&diff["add"]))).text_color(rgb(GREEN)))
+                .child(hint(format!("−{}", count(&diff["del"]))).text_color(rgb(RED)));
         }
         let mut item = card()
-            .child(top)
-            .child(hint(format!("{id}   {}", text(&sl["branch"]))));
+            .p_4()
+            .gap_3()
+            .border_l_2()
+            .border_color(rgba((tone(state) << 8) | 0x58))
+            .child(col().gap_1().child(top).child(info));
         for key in ["ask", "activity", "reason"] {
             let line = text(&sl[key]);
-            if !line.is_empty() {
+            if !line.is_empty() && (key != "activity" || line != text(&sl["ask"])) {
                 item = item.child(
                     div()
-                        .text_color(rgb(if key == "ask" { AMBER } else { MUTED }))
+                        .line_height(px(20.))
+                        .text_color(rgb(match key {
+                            "ask" => AMBER,
+                            "reason" => RED,
+                            _ => style::FG,
+                        }))
                         .child(line.to_owned()),
                 );
             }
         }
-        let mut buttons = row();
+        if let Some(bar) = progress(&sl["todo"]) {
+            item = item.child(bar);
+        }
+        let show_summary = yes(&sl["ready"]) && !yes(&sl["merged"]);
+        let mut has_details = false;
+        for (field, label) in [
+            ("changes", "Changes"),
+            ("tests", "How to test"),
+            ("checks", "Checks"),
+            ("note", "Note"),
+            ("feedback", "Feedback"),
+            ("stacked", "Depends on"),
+        ] {
+            let value = &sl[field];
+            let mut lines = list(value)
+                .iter()
+                .filter_map(Value::as_str)
+                .chain(value.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .peekable();
+            if lines.peek().is_none() {
+                continue;
+            }
+            let limit = match (show_summary, field) {
+                (false, _) | (_, "note") => 0,
+                (_, "changes") => 2,
+                _ => 1,
+            };
+            let mut section = col()
+                .gap_1()
+                .child(hint(label).font_weight(FontWeight::SEMIBOLD));
+            let mut shown = false;
+            for (i, line) in lines.enumerate() {
+                if i >= limit {
+                    has_details = true;
+                    if !expanded {
+                        break;
+                    }
+                }
+                shown = true;
+                section = section.child(div().line_height(px(19.)).child(line.to_owned()));
+            }
+            if shown {
+                item = item.child(section);
+            }
+        }
+        if let Some(todo) = sl["todo"]["phases"].as_array() {
+            for task in todo.iter().flat_map(|phase| list(&phase["tasks"])) {
+                has_details = true;
+                if !expanded {
+                    break;
+                }
+                let done = task["status"] == "completed";
+                item = item.child(
+                    row()
+                        .child(
+                            style::icon(if done { "circle-check" } else { "square" }, 14.)
+                                .text_color(rgb(if done { GREEN } else { MUTED })),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(text(&task["content"]).to_owned()),
+                        ),
+                );
+            }
+        }
+        let mut buttons = row().pt_3().border_t_1().border_color(rgb(style::BORDER));
         if let Some(agent) = sl["agent"].as_str() {
             let agent = agent.to_owned();
             buttons = buttons.child(
@@ -774,32 +878,8 @@ impl Plugins {
                 }
             }));
         }
-        if yes(&sl["ready"]) {
-            let stack = list(&sl["stacked"]).len();
-            let label = if stack > 0 {
-                format!("Approve + land {}", stack + 1)
-            } else {
-                "Approve".into()
-            };
-            let approve_id = id.to_owned();
-            let feedback_id = id.to_owned();
-            buttons = buttons
-                .child(
-                    button(cx, label, move |s, _, _| {
-                        s.act(json!({"op":"approve", "id":approve_id}));
-                    })
-                    .text_color(rgb(GREEN)),
-                )
-                .child(button(cx, "Needs changes", move |s, w, cx| {
-                    s.prompt(
-                        format!("Send {feedback_id} back · what should change?"),
-                        json!({"op":"feedback", "id":feedback_id}),
-                        Some(String::new()),
-                        w,
-                        cx,
-                    );
-                }));
-        } else if !yes(&sl["merged"])
+        if !yes(&sl["ready"])
+            && !yes(&sl["merged"])
             && let Some(pane) = sl["pane"].as_str()
         {
             let pane = pane.to_owned();
@@ -814,12 +894,14 @@ impl Plugins {
                 );
             }));
         }
-        let expand_id = id.to_owned();
-        buttons = buttons.child(button(
-            cx,
-            if expanded { "Less" } else { "Details" },
-            move |s, _, _| s.expanded = (!expanded).then(|| expand_id.clone()),
-        ));
+        if has_details {
+            let expand_id = id.to_owned();
+            buttons = buttons.child(button(
+                cx,
+                if expanded { "Show less" } else { "Details" },
+                move |s, _, _| s.expanded = (!expanded).then(|| expand_id.clone()),
+            ));
+        }
         for (label, method) in [("History", "slice.history"), ("Diff", "diff.meta")] {
             let id = id.to_owned();
             buttons = buttons.child(button(cx, label, move |s, _, _| {
@@ -832,33 +914,97 @@ impl Plugins {
                 s.act(json!({"op":"peek", "id":id}))
             }));
         }
-        item = item.child(buttons);
-        if expanded {
-            for field in ["changes", "tests", "checks", "note", "feedback"] {
-                if let Some(line) = sl[field].as_str().filter(|s| !s.is_empty()) {
-                    item = item.child(hint(field)).child(line.to_owned());
-                } else if !list(&sl[field]).is_empty() {
-                    item = item.child(hint(field));
-                    for line in list(&sl[field]) {
-                        item = item.child(text(line).to_owned());
-                    }
-                }
-            }
+        if show_summary {
+            let stack = list(&sl["stacked"]).len();
+            let label = if stack > 0 {
+                format!("Approve + land {}", stack + 1)
+            } else {
+                "Approve".into()
+            };
+            let approve_id = id.to_owned();
+            let feedback_id = id.to_owned();
+            buttons = buttons
+                .child(div().flex_1())
+                .child(button(cx, "Needs changes", move |s, w, cx| {
+                    s.prompt(
+                        format!("Send {feedback_id} back · what should change?"),
+                        json!({"op":"feedback","id":feedback_id}),
+                        Some(String::new()),
+                        w,
+                        cx,
+                    );
+                }))
+                .child(
+                    button(cx, label, move |s, _, _| {
+                        s.act(json!({"op":"approve","id":approve_id}))
+                    })
+                    .px_3()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(style::GREEN))
+                    .hover(|d| d.bg(rgb(0x258656)))
+                    .child(style::icon("check", 15.).text_color(rgb(style::FG))),
+                );
         }
         let mut media = row();
-        if let Some(sheet) = sl["sheet"].as_str() {
-            media = media.child(Self::image_button(cx, "Contact sheet", sheet));
-        }
-        for (i, shot) in list(&sl["shots"]).iter().enumerate() {
+        let shots = list(&sl["shots"]);
+        let gallery_open = self.projects.gallery.as_deref() == Some(id);
+        let visible = if gallery_open {
+            shots.len()
+        } else {
+            shots.len().min(3)
+        };
+        for (i, shot) in shots[..visible].iter().enumerate() {
             let name = shot["name"]
                 .as_str()
                 .map(String::from)
                 .unwrap_or_else(|| format!("Shot {}", i + 1));
-            media = media.child(div().id(("shot", i)).child(Self::image_button(
-                cx,
-                &name,
-                text(&shot["path"]),
-            )));
+            let path = text(&shot["path"]);
+            let control = if !yes(&sl["merged"]) {
+                let preview = div()
+                    .w_full()
+                    .h(px(88.))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(rgb(style::SIDE))
+                    .when_some(self.projects.thumbnail(path), |d, image| {
+                        d.child(image.object_fit(ObjectFit::Contain))
+                    });
+                let path = path.to_owned();
+                col()
+                    .id(("preview-shot", i))
+                    .w(px(164.))
+                    .max_w_full()
+                    .gap_1()
+                    .p_1()
+                    .cursor_pointer()
+                    .rounded_md()
+                    .bg(rgb(style::SELECTED))
+                    .hover(|d| d.bg(rgb(style::BUBBLE)))
+                    .child(preview)
+                    .child(hint(name).truncate().px_1())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.rpc("media.image", json!({"path":path,"size":"full"}));
+                        cx.notify();
+                    }))
+            } else {
+                Self::image_button(cx, &name, path)
+            };
+            media = media.child(div().id(("shot", i)).child(control));
+        }
+        if shots.len() > 3 {
+            let label = if gallery_open {
+                "Show fewer".to_owned()
+            } else {
+                format!("+{} more", shots.len() - 3)
+            };
+            let slice_id = id.to_owned();
+            media = media.child(button(cx, label, move |s, _, cx| {
+                s.projects.gallery = (!gallery_open).then(|| slice_id.clone());
+                s.projects.load_images(&s.board, &s.sender, cx);
+            }));
+        }
+        if let Some(sheet) = sl["sheet"].as_str() {
+            media = media.child(Self::image_button(cx, "Contact sheet", sheet));
         }
         for (i, preview) in list(&sl["previews"])
             .iter()
@@ -882,7 +1028,15 @@ impl Plugins {
         if let Some(pr) = link(cx, "Pull request", text(&sl["pr"])) {
             media = media.child(pr);
         }
-        item.child(media)
+        if sl["sheet"].is_string()
+            || sl["pr"].is_string()
+            || ["shots", "previews", "videos"]
+                .iter()
+                .any(|k| !list(&sl[*k]).is_empty())
+        {
+            item = item.child(media);
+        }
+        item.child(buttons)
     }
 
     fn image_button(cx: &Context<Self>, label: &str, path: &str) -> Stateful<Div> {
@@ -1199,39 +1353,34 @@ impl Plugins {
 
 impl Render for Plugins {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tabs = row()
-            .px_3()
-            .py_2()
-            .flex_none()
-            .border_b_1()
-            .border_color(rgb(style::LINE));
-        for (id, label, icon) in [
-            ("board", "Projects", IconName::LayoutDashboard),
-            ("machine", "Machine", IconName::ChartPie),
-            ("access", "Access", IconName::Settings),
-        ] {
-            tabs = tabs.child(
-                button(cx, label, move |s, _, cx| s.navigate(id, None, cx))
-                    .child(Icon::new(icon))
-                    .when(self.page == id, |d| {
-                        d.bg(rgb(style::SELECTED)).text_color(rgb(style::FG))
-                    }),
-            );
-        }
         let source = if self.page == "machine" { STATS } else { BOARD };
-        if self.page == "access" || !self.enabled(source) {
-            tabs = tabs.child(button(cx, "Refresh", |s, _, _| {
-                s.sender.send(json!({"type":"plugin.refresh"}))
-            }));
-        }
         let mut root = col()
             .size_full()
             .min_h_0()
             .gap_0()
             .bg(rgb(style::BG))
             .text_color(rgb(style::FG))
-            .text_size(px(13.))
-            .child(tabs);
+            .text_size(px(13.));
+        if self.page != "board" || !self.enabled(BOARD) {
+            let mut tools = row()
+                .px_3()
+                .py_2()
+                .flex_none()
+                .child(button(cx, "Back to projects", |s, _, cx| {
+                    s.navigate("board", None, cx)
+                }))
+                .child(title(if self.page == "machine" && self.enabled(STATS) {
+                    "Machine"
+                } else {
+                    "Plugin access"
+                }));
+            if self.page == "access" || !self.enabled(source) {
+                tools = tools.child(button(cx, "Refresh", |s, _, _| {
+                    s.sender.send(json!({"type":"plugin.refresh"}))
+                }));
+            }
+            root = root.child(tools);
+        }
         for (key, message) in &self.errors {
             if key == source
                 || key == "request"
@@ -1267,7 +1416,12 @@ impl Render for Plugins {
                             image.remove_asset(cx);
                         }
                     }))
-                    .child(img(image.clone()).w_full().h(px(590.))),
+                    .child(
+                        img(image.clone())
+                            .object_fit(ObjectFit::Contain)
+                            .w_full()
+                            .h(px(590.)),
+                    ),
             )
         } else if let Some(form) = &self.form {
             ("form", self.form(form, cx))
@@ -1287,7 +1441,11 @@ impl Render for Plugins {
         };
         root.child(
             div()
-                .id(key)
+                .id(if key == "project" {
+                    SharedString::from(format!("project:{}", text(&self.board["focus"])))
+                } else {
+                    key.into()
+                })
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

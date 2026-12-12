@@ -598,6 +598,7 @@ impl Card {
         key: &SharedString,
         index: usize,
         doc: &Document,
+        media: &mut Media,
         cx: &mut Context<Chat>,
     ) -> Div {
         let open = self.open;
@@ -798,7 +799,7 @@ impl Card {
                                 })
                                 .child(body.render(i))
                                 .into_any_element(),
-                            block => block.render(i),
+                            block => block.render(i, media, cx),
                         }
                     }));
                 let output = if self.patch.is_some() {
@@ -843,8 +844,7 @@ impl Card {
 pub(super) fn render(
     row: &mut Row,
     key: &SharedString,
-    id: &str,
-    sender: &Sender,
+    media: &mut Media,
     look_allowed: bool,
     awaiting_permission: bool,
     cx: &mut Context<Chat>,
@@ -862,11 +862,11 @@ pub(super) fn render(
     };
     if look_allowed && lookup && !msg.call_id.is_empty() && row.look.is_none() {
         let mut command =
-            json!({"type":"plugin.look", "id":id, "callId":msg.call_id, "running":running});
+            json!({"type":"plugin.look", "id":media.id, "callId":msg.call_id, "running":running});
         if msg.tool == "bash" {
             command["command"] = json!(msg.detail);
         }
-        sender.send(command);
+        media.sender.send(command);
         row.look = Some(Value::Null);
     }
     if row
@@ -895,6 +895,6 @@ pub(super) fn render(
         doc.cards
             .iter()
             .enumerate()
-            .map(|(i, card)| card.render(row, key, i, doc, cx)),
+            .map(|(i, card)| card.render(row, key, i, doc, media, cx)),
     )
 }

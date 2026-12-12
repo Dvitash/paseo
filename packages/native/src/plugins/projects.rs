@@ -1,0 +1,312 @@
+use super::*;
+use std::collections::{HashSet, VecDeque};
+
+pub(super) fn decode_image(out: &Value) -> Option<Arc<Image>> {
+    let format = ImageFormat::from_mime_type(out["mime"].as_str()?)?;
+    let bytes = STANDARD.decode(out["base64"].as_str()?).ok()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+pub(super) struct Overview {
+    search: Entity<InputState>,
+    columns: u16,
+    pub(super) gallery: Option<String>,
+    thumbnails: HashMap<String, Option<Arc<Image>>>,
+    waiting: VecDeque<String>,
+    loading: HashSet<String>,
+}
+
+impl Overview {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Plugins>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a project"));
+        cx.subscribe(&search, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            search,
+            columns: 1,
+            gallery: None,
+            thumbnails: HashMap::new(),
+            waiting: VecDeque::new(),
+            loading: HashSet::new(),
+        }
+    }
+
+    pub(super) fn clear_images(&mut self, cx: &mut App) {
+        self.waiting.clear();
+        self.loading.clear();
+        for image in self.thumbnails.drain().filter_map(|(_, image)| image) {
+            image.remove_asset(cx);
+        }
+    }
+
+    // Keep the list icons and only the current project's review media. Don't send
+    // base64 with every board update, or occupy the user's action request slot.
+    pub(super) fn load_images(&mut self, board: &Value, sender: &Sender, cx: &mut App) {
+        let paths = list(&board["projects"])
+            .iter()
+            .map(|p| &p["icon"])
+            .chain([&board["icon"]])
+            .chain(
+                list(&board["groups"])
+                    .iter()
+                    .filter(|g| g["id"] != "merged")
+                    .flat_map(|g| list(&g["slices"]))
+                    .flat_map(|s| {
+                        let shots = list(&s["shots"]);
+                        let limit = if self.gallery.as_deref() == s["id"].as_str() {
+                            shots.len()
+                        } else {
+                            3
+                        };
+                        shots.iter().take(limit).map(|shot| &shot["path"])
+                    }),
+            )
+            .filter_map(Value::as_str)
+            .filter(|path| !path.is_empty());
+        let mut current = HashSet::new();
+        self.waiting.clear();
+        for path in paths {
+            if !current.insert(path) {
+                continue;
+            }
+            if !self.thumbnails.contains_key(path) && !self.loading.contains(path) {
+                self.waiting.push_back(path.to_owned());
+            }
+        }
+        if board["focus"].is_null() || self.thumbnails.len() > 64 {
+            self.thumbnails.retain(|path, image| {
+                if current.contains(path.as_str()) {
+                    return true;
+                }
+                if let Some(image) = image.take() {
+                    image.remove_asset(cx);
+                }
+                false
+            });
+        }
+        self.fetch(sender);
+    }
+
+    fn fetch(&mut self, sender: &Sender) {
+        while self.loading.len() < 3 {
+            let Some(path) = self.waiting.pop_front() else {
+                break;
+            };
+            sender.send(json!({"type":"plugin.rpc", "token":{"thumb":path}, "method":"media.image", "input":{"path":path,"size":"thumb"}}));
+            self.loading.insert(path);
+        }
+    }
+
+    pub(super) fn receive(&mut self, e: &Value, sender: &Sender) {
+        let path = text(&e["token"]["thumb"]);
+        if self.loading.remove(path) {
+            self.thumbnails
+                .insert(path.to_owned(), decode_image(&e["output"]));
+            self.fetch(sender);
+        }
+    }
+
+    pub(super) fn thumbnail(&self, path: &str) -> Option<Img> {
+        self.thumbnails
+            .get(path)?
+            .as_ref()
+            .map(|image| img(image.clone()).size_full())
+    }
+
+    pub(super) fn logo(&self, project: &Value) -> Div {
+        let initials = text(&project["initials"]);
+        let tile = div()
+            .size(px(38.))
+            .flex_none()
+            .rounded(px(9.))
+            .overflow_hidden();
+        if let Some(image) = self.thumbnail(text(&project["icon"])) {
+            return tile.child(image.object_fit(ObjectFit::Cover));
+        }
+        let colors = [GREEN, BLUE, AMBER, 0xc4abed, 0xe79a8b, 0x75cece];
+        let index = text(&project["name"])
+            .bytes()
+            .map(usize::from)
+            .sum::<usize>()
+            % colors.len();
+        let color = colors[index];
+        tile.flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba((color << 8) | 0x20))
+            .text_color(rgb(color))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(15.))
+            .child(initials.to_owned())
+    }
+}
+
+pub(super) fn status(project: &Value) -> Div {
+    let state = text(&project["status"]);
+    let label = match state {
+        "needs" => "Needs you",
+        "working" => "Working",
+        "stalled" => "Stalled",
+        _ => "Idle",
+    };
+    let color = tone(state);
+    div()
+        .flex()
+        .flex_none()
+        .gap_1()
+        .items_center()
+        .child(div().size(px(6.)).bg(rgb(color)).rounded_full())
+        .child(hint(label).text_color(rgb(color)))
+}
+
+impl Plugins {
+    pub(super) fn projects(&self, cx: &Context<Self>) -> Div {
+        let projects = list(&self.board["projects"]);
+        let needs = projects
+            .iter()
+            .filter(|p| count(&p["attention"]) > 0)
+            .count();
+        let query = self.projects.search.read(cx).value().trim().to_lowercase();
+        let filters = row()
+            .flex_none()
+            .child(
+                button(
+                    cx,
+                    format!("All projects  {}", projects.len()),
+                    |s, _, _| s.needs_only = false,
+                )
+                .when(!self.needs_only, |d| d.bg(rgb(style::BUBBLE))),
+            )
+            .child(
+                button(cx, format!("Needs you  {needs}"), |s, _, _| {
+                    s.needs_only = true
+                })
+                .when(self.needs_only, |d| {
+                    d.bg(rgb(0x473923)).text_color(rgb(AMBER))
+                }),
+            )
+            .child(div().flex_1())
+            .child(
+                div().w(px(224.)).max_w_full().child(
+                    Input::new(&self.projects.search)
+                        .prefix(style::icon("search", 14.))
+                        .cleanable(true)
+                        .text_size(px(13.)),
+                ),
+            );
+        let columns = self.projects.columns;
+        let board = cx.weak_entity();
+        let mut view =
+            col()
+                .gap_3()
+                .child(filters)
+                .on_children_prepainted(move |children, window, _| {
+                    let width = f32::from(children[0].size.width);
+                    let next = (((width + 12.) / 292.).floor() as u16).max(1);
+                    if next != columns {
+                        let board = board.clone();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = board.update(cx, |this, cx| {
+                                this.projects.columns = next;
+                                cx.notify();
+                            });
+                        });
+                    }
+                });
+        let mut grid = div()
+            .grid()
+            .grid_cols(columns)
+            .gap(px(12.))
+            .w_full()
+            .flex_none();
+        let mut any = false;
+        for project in projects {
+            let attention = count(&project["attention"]);
+            if self.needs_only && attention == 0 {
+                continue;
+            }
+            let repo = text(&project["repo"]);
+            let name = text(&project["name"]);
+            if !query.is_empty()
+                && !name.to_lowercase().contains(&query)
+                && !repo.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            any = true;
+            let activity = text(&project["activity"]);
+            let mut meta = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(hint(format!("{} open", count(&project["open"]))))
+                .child(hint(format!("{} merged", count(&project["merged"]))));
+            if attention > 0 {
+                meta = meta.child(hint(format!("{attention} waiting")).text_color(rgb(AMBER)));
+            }
+            let repo = repo.to_owned();
+            grid = grid.child(
+                card()
+                    .id(SharedString::from(repo.clone()))
+                    .h(px(122.))
+                    .min_w_0()
+                    .cursor_pointer()
+                    .justify_between()
+                    .border_color(rgb(if attention > 0 {
+                        0x5b4932
+                    } else {
+                        style::BORDER
+                    }))
+                    .hover(|s| s.bg(rgb(style::SELECTED)).border_color(rgb(style::DIM)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .min_w_0()
+                            .child(self.projects.logo(project))
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .gap_0()
+                                    .child(title(name.to_owned()).truncate())
+                                    .child(status(project)),
+                            )
+                            .child(style::icon("chevron-right", 15.)),
+                    )
+                    .child(
+                        hint(if !activity.is_empty() {
+                            activity.to_owned()
+                        } else if !text(&project["lastActive"]).is_empty() {
+                            format!("Last active {}", text(&project["lastActive"]))
+                        } else {
+                            repo.clone()
+                        })
+                        .truncate(),
+                    )
+                    .child(meta)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.navigate("board", Some(repo.clone()), cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        if any {
+            view = view.child(grid);
+        } else {
+            view = view.child(hint(if projects.is_empty() {
+                "No projects on this board."
+            } else if self.needs_only && needs == 0 {
+                "Nothing needs your attention."
+            } else {
+                "No matching projects."
+            }));
+        }
+        view
+    }
+}

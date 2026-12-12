@@ -24,6 +24,7 @@ pub struct Preview {
     subtitle: SharedString,
     source: Option<PathBuf>,
     content: Content,
+    inline: bool,
 }
 
 enum Content {
@@ -135,6 +136,12 @@ impl Preview {
         Self::load(path, name, false, cx)
     }
 
+    pub fn inline(path: PathBuf, cx: &mut App) -> Entity<Self> {
+        let preview = Self::new(path, Some("Tool image"), cx);
+        preview.update(cx, |this, _| this.inline = true);
+        preview
+    }
+
     pub fn draft(path: &Path, cx: &mut App) -> Entity<Self> {
         Self::load(path.to_owned(), None, true, cx)
     }
@@ -202,6 +209,7 @@ impl Preview {
                 subtitle: kind.into(),
                 source: None,
                 content: Content::Loading,
+                inline: false,
             }
         })
     }
@@ -228,11 +236,13 @@ impl Render for Preview {
                 Viewer::open(preview.clone(), window, cx);
             });
         if let Content::Image(image) = &self.content {
-            card.w(px(80.)).child(
-                img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            )
+            card.when(self.inline, |d| d.size_full().bg(rgb(PANEL)))
+                .when(!self.inline, |d| d.w(px(80.)))
+                .child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
         } else {
             let glyph = if matches!(self.content, Content::Text(_)) {
                 "file-text"

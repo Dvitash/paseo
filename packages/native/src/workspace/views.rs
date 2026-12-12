@@ -101,6 +101,19 @@ impl Workspace {
             return bar.child(title);
         }
         let id = active.unwrap();
+        if id == BOARD {
+            return bar
+                .child("Projects")
+                .child(div().flex_1())
+                .child(
+                    tool("machine", "gauge", "Machine stats").on_click(
+                        cx.listener(|s, _, w, c| s.show_board("machine", None, false, w, c)),
+                    ),
+                )
+                .child(tool("access", "settings", "Plugin access").on_click(
+                    cx.listener(|s, _, w, c| s.show_board("access", None, false, w, c)),
+                ));
+        }
         let tab = &self.tabs[id];
         bar = bar.child(
             div()
@@ -128,95 +141,10 @@ impl Workspace {
             )),
         )
         .child(div().flex_1())
-        .when(id != BOARD, |bar| {
-            bar.child(
-                tool("explorer", "panel-right", "Toggle Explorer   Ctrl Shift E")
-                    .on_click(cx.listener(|s, _, _, c| s.toggle_explorer(c))),
-            )
-        })
-    }
-
-    fn tab_bar(&self, cx: &Context<Self>) -> Div {
-        let workspace = self
-            .nav
-            .active()
-            .and_then(|id| self.agents.get(id))
-            .and_then(|a| a["workspaceId"].as_str());
-        let tabs = self.nav.tabs.iter().enumerate().map(|(ix, id)| {
-            let label = self
-                .agents
-                .get(id)
-                .filter(|a| workspace.is_some() && a["workspaceId"].as_str() == workspace)
-                .and_then(|a| a["title"].as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.title(id));
-            let glyph = match self.tabs[id].page {
-                Page::Terminal(_) => "square-terminal",
-                Page::Projects => "layout-dashboard",
-                _ => "message-circle",
-            };
-            let select = id.clone();
-            let close = id.clone();
-            h_flex()
-                .id(("tab", ix))
-                .h(px(28.))
-                .flex_none()
-                .max_w(px(160.))
-                .gap(px(4.))
-                .pl(px(8.))
-                .rounded(px(6.))
-                .text_color(rgb(SOFT))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(HOVER)))
-                .when(self.nav.active() == Some(id), |s| {
-                    s.bg(rgb(SELECTED)).text_color(rgb(FG))
-                })
-                .child(icon(glyph, 14.))
-                .child(div().min_w_0().truncate().child(label))
-                .child(
-                    tool("close", "x", "Close tab   Alt W").on_click(cx.listener(
-                        move |s, _, w, c| {
-                            c.stop_propagation();
-                            s.close(&close, w, c);
-                        },
-                    )),
-                )
-                .on_click(cx.listener(move |s, e: &ClickEvent, w, c| {
-                    s.open(&select, e.modifiers().shift, w, c)
-                }))
-        });
-        h_flex()
-            .px(px(4.))
-            .w_full()
-            .h(px(36.))
-            .flex_none()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(
-                h_flex()
-                    .id("tabs")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .gap(px(4.))
-                    .track_scroll(&self.tab_scroll)
-                    .children(tabs)
-                    .child(tool("add-tab", "plus", "New chat   Ctrl Shift A").on_click(
-                        cx.listener(|s, _, w, c| s.create(s.cwd.clone(), false, false, w, c)),
-                    )),
-            )
-            .child(
-                tool(
-                    "new-terminal",
-                    "square-terminal",
-                    "New terminal   Ctrl Shift T",
-                )
-                .on_click(cx.listener(|s, _, w, c| s.create(s.cwd.clone(), true, false, w, c))),
-            )
-            .child(
-                tool("split", "columns-2", "Toggle split   Ctrl \\")
-                    .on_click(cx.listener(|s, _, w, c| s.toggle_split(w, c))),
-            )
+        .child(
+            tool("explorer", "panel-right", "Toggle Explorer   Ctrl Shift E")
+                .on_click(cx.listener(|s, _, _, c| s.toggle_explorer(c))),
+        )
     }
 
     fn welcome(&self, cx: &Context<Self>) -> Div {
@@ -534,22 +462,6 @@ impl Workspace {
         }
         if self.sidebar_panel == Some("schedules") {
             return area.child(self.schedules.clone());
-        }
-        let active = self.nav.active();
-        let workspace = active
-            .and_then(|id| self.agents.get(id))
-            .and_then(|a| a["workspaceId"].as_str());
-        let needs_tabs = self.nav.visible.len() > 1
-            || self.nav.tabs.iter().any(|id| {
-                let Some(agent) = self.agents.get(id) else {
-                    return true;
-                };
-                workspace.is_some()
-                    && Some(id.as_str()) != active
-                    && agent["workspaceId"].as_str() == workspace
-            });
-        if self.nav.tabs.len() > 1 && active != self.new_workspace.as_deref() && needs_tabs {
-            area = area.child(self.tab_bar(cx));
         }
         let body = match self.nav.visible.len() {
             0 => self.welcome(cx).into_any_element(),

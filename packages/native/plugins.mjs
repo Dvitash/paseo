@@ -10,6 +10,10 @@ import {
   MODELS,
   THINKING,
   SECTION_TITLES,
+  ago,
+  initials,
+  plainText,
+  short,
   attentionCount,
   boardName,
   doing,
@@ -66,17 +70,27 @@ function projectStrip(boards, focus) {
   return { type: "plugin.sidebar", projects, needs, focus };
 }
 
-// A board event may contain every project's recent merged slices and tool
-// traces. Only send the list OR the selected project's display data to GPUI.
+function projectInfo(b) {
+  const open = openSlices(b);
+  return {
+    name: boardName(b),
+    initials: initials(boardName(b)),
+    icon: b.icon,
+    status: gameState(b),
+    attention: attentionCount(b),
+    open: open.length,
+    activity: waitsOn(b) || doing(b) || open[0]?.title,
+    merged: b.merged_total,
+  };
+}
+
+// Only send the list or the selected project's display data, never the tool traces.
 function boardEvent({ boards }, focus) {
   if (focus == null) {
     const projects = boards.map((b) => ({
       repo: b.repo,
-      name: boardName(b),
-      status: gameState(b),
-      attention: attentionCount(b),
-      open: openSlices(b).length,
-      activity: waitsOn(b) || doing(b),
+      ...projectInfo(b),
+      lastActive: ago(b.idle_s),
     }));
     projects.sort(
       (a, b) => b.attention - a.attention || b.open - a.open || a.name.localeCompare(b.name),
@@ -91,7 +105,12 @@ function boardEvent({ boards }, focus) {
     pane: item.pane || item.live?.pane,
     agent: agent(item.pane || item.live?.pane),
     busy: !!item.live?.busy,
-    activity: oneLine(item.live?.ask?.text || item.live?.intent || item.live?.said),
+    activity: plainText(
+      item.live?.ask?.text || item.live?.todo?.current || item.live?.intent || item.live?.said,
+      320,
+    ),
+    elapsed: item.live?.busy && item.live.turn_s != null ? short(item.live.turn_s) : null,
+    todo: item.live?.todo && { done: item.live.todo.done, total: item.live.todo.total },
   });
   const groups = sections(b).map((group) => ({
     id: group.id,
@@ -110,7 +129,10 @@ function boardEvent({ boards }, focus) {
       ready: s.status === "ready",
       working: s.status === "working",
       ask: s.ask?.body || s.ask?.text || s.live?.ask?.body || s.live?.ask?.text,
-      activity: oneLine(s.live?.todo?.current || s.live?.intent || s.live?.said),
+      activity: plainText(s.live?.todo?.current || s.live?.intent || s.live?.said, 320),
+      updated: ago(s.updated_ago),
+      todo: s.live?.todo,
+      where: s.where,
       changes: s.changes,
       checks: s.checks,
       tests: typeof s.test === "string" ? [s.test] : s.test,
@@ -128,13 +150,12 @@ function boardEvent({ boards }, focus) {
   return {
     type: "plugin.board",
     focus,
-    name: boardName(b),
+    ...projectInfo(b),
     cwd: gameDir(b),
     groups,
     hub: worker({ ...b.hub, pane: hubPane(b) }, "Orchestrator"),
     sides: b.hub.sides.map((side, i) => worker(side, `Side agent ${i + 1}`)),
     spawns: b.spawns.map((sp) => worker(sp, sp.title || sp.id)),
-    merged: b.merged_total,
     actions: b.actions.filter((a) => !HIDDEN_ACTIONS[a.id]),
     copies: b.copies,
     unreleased: b.unreleased,

@@ -4,15 +4,29 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
+import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 import { getMimeTypeFromPath } from "../app/src/attachments/file-types.ts";
 import {
   FILE_UPLOAD_MAX_BYTES,
   IMAGE_UPLOAD_MAX_BYTES,
 } from "../app/src/attachments/upload-limit.ts";
 
-// Timeline projection and the SDK share one bridge process. Only a reference
-// actually projected from a user row can initiate a download, never a chat link.
+// Uploaded files must come from a user row. Tool images use the daemon's
+// content-addressed attachment directory, not arbitrary markdown file paths.
 const uploads = new Map();
+
+function providerImage(source) {
+  const parsed = parseLocalImagePath(source);
+  if (!parsed || !["posix", "drive"].includes(parsed.kind)) return;
+  const path = parsed.path;
+  if (path.length > 4096 || /[\p{Cc}\\]/u.test(path) || path !== posix.normalize(path)) return;
+  const match =
+    /\/paseo-attachments(?:-[\w-]+)?\/(?:user-\d+\/)?([a-f0-9]{64}\.(?:png|jpe?g|webp|gif|bmp|tiff?|bin))$/.exec(
+      path,
+    );
+  if (!match) return;
+  return { path, fileName: match[1], size: 0, mimeType: "image/*", provider: true };
+}
 
 function uploadPath(path) {
   if (!path || path.length > 4096 || /[\p{Cc}]/u.test(path)) return;
@@ -111,7 +125,11 @@ async function download(core, file, path, signal) {
   const endpoint = process.env.PASEO_URL || "ws://127.0.0.1:6767/ws";
   // SDK readFile assembles the complete buffer. Stream larger direct-daemon
   // downloads to disk instead; a relay only has the session binary channel.
-  if ((file.size && file.size <= 8 * 1024 ** 2) || isRelayClientWebSocketUrl(endpoint)) {
+  if (
+    file.provider ||
+    (file.size && file.size <= 8 * 1024 ** 2) ||
+    isRelayClientWebSocketUrl(endpoint)
+  ) {
     const cap = Math.min(limit, file.size || 64 * 1024 ** 2, 64 * 1024 ** 2);
     if (file.size > cap) throw new Error("Relay downloads are limited to 64 MB");
     const { bytes, size } = await core.readFile(cwd, file.path, undefined, cap);
@@ -176,7 +194,7 @@ export function installHistoryFiles(core, emit) {
   }
 
   function resolve(ref) {
-    const file = uploads.get(ref?.path);
+    const file = ref?.source ? providerImage(ref.source) : uploads.get(ref?.path);
     if (!file || file.id !== ref.id) throw new Error("Unknown attachment");
     const cached = cache.get(file.path);
     if (cached) {

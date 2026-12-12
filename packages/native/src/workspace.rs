@@ -155,13 +155,12 @@ pub struct Workspace {
     new_workspace: Option<String>,
     search_results: sidebar::SearchResults,
     project_keys: HashMap<String, String>,
-    tab_scroll: ScrollHandle,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (sender, events) = bridge::connect();
-        let plugins = cx.new(|cx| Plugins::new(sender.clone(), cx));
+        let plugins = cx.new(|cx| Plugins::new(sender.clone(), window, cx));
         let explorer = cx.new(|_| Explorer::new(sender.clone()));
         let schedules = cx.new(|cx| Schedules::new(sender.clone(), window, cx));
         cx.subscribe_in(
@@ -260,7 +259,6 @@ impl Workspace {
             new_workspace: None,
             search_results: Default::default(),
             project_keys: HashMap::new(),
-            tab_scroll: ScrollHandle::new(),
         }
     }
 
@@ -608,9 +606,6 @@ impl Workspace {
                 Page::Conversation(_) => (),
                 Page::Terminal(terminal) => terminal.update(cx, |v, cx| v.focus(window, cx)),
                 Page::Projects => (),
-            }
-            if let Some(ix) = self.nav.tabs.iter().position(|i| i == id) {
-                self.tab_scroll.scroll_to_item(ix);
             }
         }
         self.sync_explorer(cx);

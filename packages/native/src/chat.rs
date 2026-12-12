@@ -19,6 +19,8 @@ use std::{
 };
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
+mod media;
+use media::{Media, WorkingDots};
 mod patch;
 mod shell;
 mod tools;
@@ -176,6 +178,8 @@ struct Timeline {
     order: Vec<SharedString>,
     rows: HashMap<SharedString, Row>,
     list: ListState,
+    rendered_top: ListOffset,
+    following: bool,
     folds: HashMap<u64, Fold>,
     footers: HashMap<u64, usize>,
     marks: Vec<usize>,
@@ -188,6 +192,8 @@ impl Timeline {
             order: Vec::new(),
             rows: HashMap::new(),
             list: ListState::new(1, ListAlignment::Top, px(320.)),
+            rendered_top: ListOffset::default(),
+            following: true,
             folds: HashMap::new(),
             footers: HashMap::new(),
             marks: Vec::new(),
@@ -199,14 +205,35 @@ impl Timeline {
         &self.rows[&self.order[index - 1]]
     }
 
-    // Bottom alignment pushes a short transcript against the composer. Instead
-    // pin only overflowing content, and remember a reader's offset inside a row.
+    fn tail_visible(&self) -> bool {
+        let viewport = self.list.viewport_bounds();
+        viewport.size.height > px(0.)
+            && self
+                .list
+                .bounds_for_item(self.order.len())
+                .is_some_and(|last| last.bottom() <= viewport.bottom() + px(1.))
+    }
+
+    // GPUI resolves an end request to a concrete top row during layout. Only
+    // movement since that layout indicates scrolling; invalidating a row can
+    // change the estimated scrollbar range without the reader moving at all.
     fn at_end(&self) -> bool {
-        self.list.logical_scroll_top().item_ix == self.list.item_count()
-            || (self.list.viewport_bounds().size.height > px(0.)
-                && self.list.max_offset_for_scrollbar().height
-                    + self.list.scroll_px_offset_for_scrollbar().y
-                    <= px(1.))
+        let top = self.list.logical_scroll_top();
+        if top.item_ix == self.list.item_count() {
+            return true;
+        }
+        let current = (top.item_ix, top.offset_in_item);
+        let previous = (self.rendered_top.item_ix, self.rendered_top.offset_in_item);
+        if current == previous {
+            self.following
+        } else {
+            current > previous && self.tail_visible()
+        }
+    }
+
+    fn finish_layout(&mut self, was_following: bool) {
+        self.rendered_top = self.list.logical_scroll_top();
+        self.following = was_following || self.tail_visible();
     }
 
     fn latest(&self) {
@@ -335,6 +362,7 @@ impl Timeline {
             self.list.reset(self.order.len() + 1);
             self.layout_from(1);
             if let Some(row) = anchor.and_then(|id| self.rows.get(&id)) {
+                self.following = false;
                 self.list.scroll_to(ListOffset {
                     item_ix: row.index,
                     offset_in_item: top.offset_in_item,
@@ -377,11 +405,12 @@ pub struct Chat {
     copied: Option<SharedString>,
     copy_timer: Option<Task<()>>,
     files: HashMap<String, FileView>,
+    working: gpui::Entity<WorkingDots>,
     look_allowed: bool,
 }
 
 impl Chat {
-    pub fn new(id: String, sender: Sender, _: &mut Context<Self>) -> Self {
+    pub fn new(id: String, sender: Sender, cx: &mut Context<Self>) -> Self {
         Self {
             id,
             sender,
@@ -396,16 +425,20 @@ impl Chat {
             copied: None,
             copy_timer: None,
             files: HashMap::new(),
+            working: cx.new(|_| WorkingDots::default()),
             look_allowed: false,
         }
     }
 
     pub fn set_look(&mut self, allowed: bool, cx: &mut Context<Self>) {
         self.look_allowed = allowed;
+        let top = self.timeline.list.logical_scroll_top().item_ix;
         for row in self.timeline.rows.values_mut() {
             if row.look.take().is_some() {
                 row.document = None;
-                self.timeline.list.splice(row.index..row.index + 1, 1);
+                if row.index != top {
+                    self.timeline.list.splice(row.index..row.index + 1, 1);
+                }
             }
         }
         cx.notify();
@@ -444,6 +477,11 @@ impl Chat {
                 };
                 *file = if let Some(error) = event["error"].as_str() {
                     FileView::Failed(error.into())
+                } else if key.starts_with("image:") {
+                    FileView::Ready(crate::preview::Preview::inline(
+                        field(event, "path").into(),
+                        cx,
+                    ))
                 } else {
                     FileView::Ready(crate::preview::Preview::new(
                         field(event, "path").into(),
@@ -890,24 +928,22 @@ impl Chat {
                 }));
             }
             if finished {
-                column = column.child(self.footer(&key, cx));
+                column = column.child(self.footer(&key, cx).when(!last, |bar| bar.mb(px(32.))));
             }
         }
         if last {
             if self.timeline.active.is_some() {
                 column = column.child(
                     footer_bar()
-                        .child(icon("grip", 14.))
+                        .child(self.working.clone())
                         .child(self.fork(None, cx))
                         .child(self.elapsed.clone()),
                 );
             }
             if let Some(request) = self.requests.first() {
-                column = column.child(self.permission(request, cx)).pb(px(90.));
-            } else {
-                // The final footer already reserves 32px of the composer's breathing room.
-                column = column.pb(px(58.));
+                column = column.child(self.permission(request, cx));
             }
+            column = column.pb(px(32.));
         }
         let wrapper = wrap_column(column);
         if index == 0 {
@@ -921,12 +957,16 @@ impl Chat {
 
     fn message(&mut self, key: &SharedString, cx: &mut Context<Self>) -> Div {
         let row = self.timeline.rows.get_mut(key).unwrap();
+        let mut media = Media {
+            id: &self.id,
+            sender: &self.sender,
+            files: &mut self.files,
+        };
         if row.msg.is_tool() {
             return tools::render(
                 row,
                 key,
-                &self.id,
-                &self.sender,
+                &mut media,
                 self.look_allowed,
                 !self.requests.is_empty(),
                 cx,
@@ -981,7 +1021,13 @@ impl Chat {
                             .line_height(px(21.))
                     })
                     .when(msg.kind == "thought", |el| el.text_color(rgb(MUTED)))
-                    .children(document.blocks.iter().enumerate().map(|(i, b)| b.render(i))),
+                    .children(
+                        document
+                            .blocks
+                            .iter()
+                            .enumerate()
+                            .map(|(i, b)| b.render(i, &mut media, cx)),
+                    ),
             );
         }
         body
@@ -1001,8 +1047,7 @@ fn footer_bar() -> Div {
     div()
         .w_full()
         .mt(px(20.))
-        .h(px(56.))
-        .pb(px(32.))
+        .h(px(24.))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1170,7 +1215,14 @@ impl Chat {
 impl Render for Chat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.timeline.list;
-        let scrolled = !self.timeline.at_end();
+        let following = self.timeline.at_end();
+        let outline = self.outline(cx);
+        // Top alignment keeps short chats at the top. While following, lay
+        // out backwards from the end on every frame, including viewport-only
+        // changes and streaming text that grows taller than the viewport.
+        if following {
+            self.timeline.latest();
+        }
         div()
             .relative()
             .size_full()
@@ -1197,9 +1249,16 @@ impl Render for Chat {
                     )
                 },
             )
+            .on_children_prepainted(cx.processor(move |this, _, window, cx| {
+                this.timeline.finish_layout(following);
+                if !following && this.timeline.following {
+                    // The viewport grew or content shrank under a reader.
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
+                }
+            }))
             .child(Scrollbar::vertical(state))
-            .child(self.outline(cx))
-            .when(scrolled && !self.timeline.order.is_empty(), |el| {
+            .child(outline)
+            .when(!following && !self.timeline.order.is_empty(), |el| {
                 el.child(
                     div()
                         .id("latest")
@@ -1340,12 +1399,14 @@ enum Block {
         source: SharedString,
     },
     Table(Vec<Vec<RichText>>),
+    Images(Vec<SharedString>),
     Rule,
 }
 
 impl Block {
-    fn render(&self, index: usize) -> AnyElement {
+    fn render(&self, index: usize, media: &mut Media, cx: &mut Context<Chat>) -> AnyElement {
         match self {
+            Self::Images(images) => media.gallery(index, images, cx).into_any_element(),
             Self::Prose {
                 body,
                 heading,
@@ -1654,6 +1715,33 @@ fn markdown(text: &str) -> Document {
             Event::Start(Tag::TableHead | Tag::TableRow) => table.push(Vec::new()),
             Event::End(TagEnd::TableCell) => table.last_mut().unwrap().push(line.take()),
             Event::End(TagEnd::Table) => doc.blocks.push(Block::Table(mem::take(&mut table))),
+            Event::Start(Tag::Image { dest_url, .. })
+                if table.is_empty()
+                    && link.is_none()
+                    && dest_url.contains("/paseo-attachments") =>
+            {
+                flush(&mut doc, &mut line);
+                // Provider image paragraphs often merge into one assistant message.
+                let mut depth = 1;
+                for token in events.by_ref() {
+                    match token {
+                        Event::Start(Tag::Image { .. }) => depth += 1,
+                        Event::End(TagEnd::Image) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let url = SharedString::new(dest_url.as_ref());
+                if let Some(Block::Images(images)) = doc.blocks.last_mut() {
+                    images.push(url);
+                } else {
+                    doc.blocks.push(Block::Images(vec![url]));
+                }
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 flush(&mut doc, &mut line);
                 let language = match &kind {
@@ -1805,6 +1893,46 @@ mod tests {
         );
         assert!(t.rows["b"].open());
         assert_eq!(t.list.logical_scroll_top().item_ix, 4);
+    }
+
+    #[test]
+    fn measured_tail_follows_until_the_reader_scrolls_inside_the_same_row() {
+        let mut t = Timeline::new();
+        t.update(
+            &[
+                json!({"id":"a","kind":"assistant","text":"answer"}),
+                json!({"id":"b","kind":"tool"}),
+            ],
+            true,
+        );
+        // A top-aligned list resolves the end request to a pixel offset
+        // inside the tall answer. A late tool result invalidates the tail.
+        t.list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(900.),
+        });
+        t.finish_layout(true);
+        t.invalidate(2);
+        assert!(t.at_end());
+        t.update(&[json!({"id":"a","kind":"assistant","text":"more"})], false);
+        assert_eq!(t.list.logical_scroll_top().item_ix, t.list.item_count());
+
+        t.list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(950.),
+        });
+        t.finish_layout(true);
+        t.list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(925.),
+        });
+        t.update(&[json!({"id":"c","kind":"assistant"})], false);
+        assert_eq!(t.list.logical_scroll_top().offset_in_item, px(925.));
+        assert!(!t.at_end());
+
+        t.latest();
+        t.update(&[json!({"id":"d","kind":"tool"})], false);
+        assert_eq!(t.list.logical_scroll_top().item_ix, t.list.item_count());
     }
 
     #[test]
