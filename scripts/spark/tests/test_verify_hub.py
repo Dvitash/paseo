@@ -1685,8 +1685,36 @@ class Helpers(unittest.TestCase):
                 v.paseo_hub("demo", self.root, False)
                 self.assertEqual(launch.call_args.kwargs["model"], "saved/model")
 
+    def test_paseo_reuses_only_the_archived_chat_with_the_current_full_history(self):
+        v = self.v
+        v.WORKTREES = self.root / "worktrees"
+        v.PASEO_HOME = self.root / "paseo"
+        v.HUB_SESSIONS = self.root / "hubs"
+        aid = "00000000-0000-4000-8000-000000000001"
+        v.record_hub("demo", aid)
+        self.files(v.HUB_SESSIONS, {"demo/session.jsonl": '{"type":"model_change","model":"main/model"}\n'})
+        transcript = v.HUB_SESSIONS / "demo/session.jsonl"
+        os.utime(transcript, (100, 100))
+        labels = {"verify_role": "hub", "verify_repo": "demo"}
+        rec = {"id": aid, "cwd": str(self.root), "provider": "omp", "labels": labels,
+               "archivedAt": "2026-12-01T00:00:00Z", "persistence": {"nativeHandle": str(transcript)}}
+        record = f"agents/demo/{aid}.json"
+        self.files(v.PASEO_HOME, {record: json.dumps(rec)})
+        self.assertIsNone(v.archived_hub("demo", self.root, transcript))
+        labels["verify_history"] = "full"
+        self.files(v.PASEO_HOME, {record: json.dumps(rec)})
+        os.utime(transcript, (1796083201, 1796083201))  # session_exit after archivedAt
+        os.utime(v.PASEO_HOME / record, (1796083202, 1796083202))
+        with mock.patch.object(v, "paseo_cli") as cli:
+            self.assertEqual(v.paseo_hub("demo", self.root, False), aid)
+            cli.assert_called_once_with("agent", "reload", aid, timeout=120)
+        self.assertIsNone(v.archived_hub("demo", self.root, transcript.with_name("other.jsonl")))
+        os.utime(transcript, (1900000000, 1900000000))
+        self.assertIsNone(v.archived_hub("demo", self.root, transcript))
+
     def test_paseo_opens_the_card_transcript_and_keeps_side_chats_separate(self):
         v = self.v
+        v.WORKTREES = self.root / "worktrees"
         v.HUB_SESSIONS = self.root / "hubs"
         v.HUB_SIDE_SESSIONS = self.root / "sides"
         self.files(v.HUB_SESSIONS, {

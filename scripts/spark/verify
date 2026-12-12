@@ -7152,6 +7152,24 @@ def start_hub(repo: str, checkout: Path, board: int | str | None) -> int | str:
     return pane
 
 
+def archived_hub(repo: str, checkout: Path, transcript: Path) -> str | None:
+    """Reuse the last complete chat only while its native conversation is unchanged."""
+    aid = load_dict(hub_path(repo)).get("pane")
+    if not is_agent_id(aid):
+        return None
+    for path in (PASEO_HOME / "agents").glob(f"*/{aid}.json"):
+        rec = load_dict(path)
+        labels = rec.get("labels") or {}
+        # OMP writes session_exit after archivedAt but before Paseo saves the archive record.
+        if (rec.get("archivedAt") and rec.get("provider") == "omp" and rec.get("cwd") == str(checkout)
+                and labels.get("verify_role") == "hub" and labels.get("verify_repo") == repo
+                and labels.get("verify_history") == "full"
+                and (rec.get("persistence") or {}).get("nativeHandle") == str(transcript)
+                and transcript.stat().st_mtime_ns <= path.stat().st_mtime_ns):
+            return aid
+    return None
+
+
 def paseo_hub(repo: str, checkout: Path, side: bool) -> str:
     """`verify hub` as a Paseo agent: omp in the integration checkout with
     the hub extension and prompt, in its hub session directory, continuing
@@ -7165,13 +7183,17 @@ def paseo_hub(repo: str, checkout: Path, side: bool) -> str:
             die(f"missing {f}")
     sdir = (HUB_SIDE_SESSIONS if side else HUB_SESSIONS) / repo
     transcript = hub_transcript(repo)
+    if not side and transcript and (aid := archived_hub(repo, checkout, transcript)):
+        paseo_cli("agent", "reload", aid, timeout=120)
+        paseo_agents.cache_clear()
+        return aid
     sdir.mkdir(parents=True, exist_ok=True)
     model = last_session_model(transcript) or HUB_MODEL
     if not model:
         model = paseo_spawn_model("omp", None, None, checkout)
     name = game_name(repo)
     return paseo_start(checkout, f"Orchestrator{' 2' if side else ''} · {name}", None,
-                       labels={"role": "hub-side" if side else "hub", "repo": repo},
+                       labels={"role": "hub-side" if side else "hub", "repo": repo, "history": "full"},
                        omp_args=[*OMP_QUIET, "--session-dir", str(sdir), "-e", str(ext), "--append-system-prompt", str(prompt)],
                        fresh_args=["--session", str(transcript)] if transcript and not side else [],
                        env={"VERIFY_HUB": repo, "VERIFY_HUB_NAME": name, **({"VERIFY_HUB_SIDE": "1"} if side else {})},
@@ -7367,7 +7389,11 @@ def cmd_hub_tend(args) -> None:
                     started.append(repo)
             elif pane is not None and pane in alone and hub_runs_in(repo, pane):
                 f = hub_session(repo)[0]
-                last = f.stat().st_mtime if f else load_dict(hub_path(repo)).get("at")
+                opened = load_dict(hub_path(repo)).get("at")
+                last = f.stat().st_mtime if f else opened
+                # Reopening a Paseo chat need not write to its old transcript.
+                if is_agent_id(pane) and isinstance(opened, (int, float)):
+                    last = max(opened, last)
                 if f and (agents := background_agents(f)):
                     last = max(last, now - min(a["idle_s"] for a in agents))
                 if f and background_jobs(f):
