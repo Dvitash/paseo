@@ -1368,7 +1368,8 @@ impl Composer {
         let text = self.input.read(cx).value();
         let command = text.trim();
         let clear = command == "/clear" && self.selection().provider == "omp";
-        let session_command = clear || matches!(command, "/resume" | "/fork");
+        let restart = command == "/restart" && self.selection().provider == "omp";
+        let session_command = clear || restart || matches!(command, "/resume" | "/fork");
         if queue && self.draft {
             self.notice = Some("Start a chat with Enter before queueing a message".into());
         } else if queue && session_command {
@@ -1378,7 +1379,23 @@ impl Composer {
         } else if clear && matches!(self.agent.status.as_str(), "running" | "waiting") {
             self.notice =
                 Some("Wait for the current turn to finish before clearing context".into());
-        } else if session_command && !clear {
+        } else if restart && (self.draft || self.staged.is_some()) {
+            self.notice = Some("Start an OMP session before restarting".into());
+        } else if restart && !matches!(self.agent.status.as_str(), "running" | "waiting") {
+            self.notice = Some("Nothing is running to restart".into());
+        } else if restart {
+            if self.context.is_some() {
+                self.notice = Some("Remove attachments before running a session command".into());
+            } else {
+                // Interrupt the stuck turn, then queue a continue message behind it: the
+                // same recovery the daemon runs itself after a real process restart.
+                self.pending = Some("send");
+                self.sender.send(json!({"type":"stop", "id":self.id}));
+                self.sender.send(
+                    json!({"type":"send", "id":self.id, "text":"Resume working.", "queue":true}),
+                );
+            }
+        } else if session_command && !clear && !restart {
             if self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
             } else if command == "/resume" {
@@ -1796,7 +1813,7 @@ impl Render for Composer {
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.attach(files.paths().iter().cloned(), window, cx);
             }));
-        if !self.menus.is_open() && focused && (1..=7).contains(&len) && self.pending.is_none() {
+        if !self.menus.is_open() && focused && (1..=8).contains(&len) && self.pending.is_none() {
             let text = self.input.read(cx).value();
             let mut commands = div().flex().gap_2();
             let mut visible = false;
@@ -1804,6 +1821,7 @@ impl Render for Composer {
                 ("/resume", "Resume a session"),
                 ("/fork", "Fork this chat"),
                 ("/clear", "Clear context, keep this session"),
+                ("/restart", "Interrupt a stuck turn and continue"),
             ] {
                 if name.starts_with(text.as_str())
                     && (name == "/resume"
