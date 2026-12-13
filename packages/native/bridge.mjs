@@ -104,8 +104,9 @@ const terminal = installTerminal(
     emit(event);
   },
   core,
+  openWorkspace,
 );
-const plugins = installPlugins(client, emit, core, upload);
+const plugins = installPlugins(openWorkspace, emit, core, upload);
 let voiceId;
 const voice = installVoice(core, (event) => {
   if (event.state === "idle" && voiceId === event.id) voiceId = undefined;
@@ -115,12 +116,34 @@ const chats = new Map();
 const configurations = new Map();
 const agents = new Map();
 const workspaces = new Map();
+let workspacesReady = false;
+let startingAgent;
 const projects = new Map();
 let cwd;
 let directoryTimer;
 let directorySource;
 let agentsReady = false;
 let trackFeed;
+
+async function openWorkspace(path) {
+  // Only reuse an unambiguous public directory. Let the host resolve aliases,
+  // multiple workspaces at the same path, and cold or reconnecting directories.
+  if (workspacesReady) {
+    let match;
+    for (const workspace of workspaces.values()) {
+      if (workspace.background || workspace.workspaceDirectory !== path) continue;
+      if (match || workspace.archivingAt) {
+        match = undefined;
+        break;
+      }
+      match = workspace;
+    }
+    if (match) return match;
+  }
+  const { workspace, error } = await core.openProject(path);
+  if (error || !workspace?.workspaceDirectory) throw new Error(error ?? `Could not open ${path}`);
+  return workspace;
+}
 
 function publishDirectory() {
   clearTimeout(directoryTimer);
@@ -277,6 +300,7 @@ async function watchDirectory(signal, kind) {
       projects.clear();
       for (const workspace of entries) workspaces.set(workspace.id, workspace);
       for (const project of emptyProjects) projects.set(project.projectId, project);
+      workspacesReady = true;
     }
   } finally {
     if (!signal.aborted) {
@@ -530,6 +554,7 @@ async function watchTracks(signal) {
 function refreshDirectory() {
   directorySource?.abort();
   agentsReady = false;
+  workspacesReady = false;
   trackFeed = null;
   directorySource = new AbortController();
   const { signal } = directorySource;
@@ -576,10 +601,14 @@ async function prompt({ text, files, refs }) {
   return withHistoryFiles(text, await upload(files), refs);
 }
 
-function created(id, agent, fork = false) {
+function publishCreated(agent) {
   const current = agents.get(agent.id);
   if (!current || agent.updatedAt > current.updatedAt) setAgent(agent);
   publishDirectory();
+}
+
+function created(id, agent, fork = false) {
+  publishCreated(agent);
   emit({ type: "created", id, agentId: agent.id, fork });
 }
 
@@ -651,7 +680,23 @@ async function handle(command) {
     if (type === "voice.start" || type === "voice.enable") voiceId = id;
     return voice.handle(command);
   }
-  if (type.startsWith("plugin.") || type.startsWith("adhoc.")) return plugins.handle(command);
+  if (type.startsWith("plugin.")) return plugins.handle(command);
+  if (type === "adhoc.create") {
+    const ready = plugins.handle(command);
+    startingAgent = { id, ready };
+    try {
+      publishCreated(await ready);
+      emit({ type: "adhoc.ready", id });
+    } finally {
+      startingAgent = undefined;
+    }
+    return;
+  }
+  // The editor is live before OMP starts. Resume its commands in input order
+  // so a model change reaches configure() before a following send.
+  if (startingAgent && startingAgent.id === id) {
+    if (!(await startingAgent.ready.catch(() => null))) return;
+  }
   if (type.startsWith("explorer.")) return handleExplorer(core, command, emit);
   if (type.startsWith("schedules.")) return handleSchedules(core, command, emit);
   if (type === "attachment.fetch") return historyFiles.handle(command);
@@ -804,6 +849,7 @@ async function handle(command) {
 core.subscribeConnectionStatus(({ status, reason }) => {
   const connected = status === "connected";
   if (!connected) {
+    workspacesReady = false;
     directorySource?.abort();
     trackFeed = null;
     voice.close();

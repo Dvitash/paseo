@@ -313,7 +313,15 @@ impl Workspace {
     fn chat_body(&self, id: &str, view: &Conversation, cx: &Context<Self>) -> Div {
         let body = v_flex().w_full().flex_1().min_h_0().min_w_0();
         let timeline = div().w_full().flex_1().min_h_0();
-        let body = if let Some(chat) = &view.chat {
+        let body = if self.adhoc_spawning.as_deref() == Some(id) {
+            body.child(timeline).child(
+                h_flex()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(rgb(SOFT))
+                    .child("Starting OMP…"),
+            )
+        } else if let Some(chat) = &view.chat {
             body.child(timeline.child(chat.clone()))
                 .children(self.queue_track(id, &view.tracks.queue, cx))
                 .children(self.composer_tracks(id, &view.tracks, cx))

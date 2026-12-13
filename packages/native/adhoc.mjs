@@ -59,13 +59,12 @@ function terminalRow({ id, cwd, name, title, activity }) {
   };
 }
 
-export function installAdhoc(core, emit, query) {
-  let session, poll, timer, pendingOpen;
+export function installAdhoc(core, emit, query, openWorkspace) {
+  let session, poll, timer;
   let agents = [],
     terminals = [],
     titleIds = [],
     titles = {};
-  let spawning = false;
 
   function publish() {
     const rows = agents.map((row) => {
@@ -73,7 +72,7 @@ export function installAdhoc(core, emit, query) {
       return title ? { ...row, title } : row;
     });
     rows.push(...terminals);
-    emit({ type: "adhoc", rows, spawning });
+    emit({ type: "adhoc", rows });
   }
 
   function watchTitles(agentIds) {
@@ -133,13 +132,6 @@ export function installAdhoc(core, emit, query) {
     }
   }
 
-  // The directory push and the creation response can arrive in either order.
-  function openWhenListed() {
-    if (!pendingOpen || !titleIds.includes(pendingOpen)) return;
-    emit({ type: "adhoc.open", id: pendingOpen });
-    pendingOpen = undefined;
-  }
-
   function sync(enabled, directory) {
     if (!enabled) return close();
     const starting = !session;
@@ -153,44 +145,28 @@ export function installAdhoc(core, emit, query) {
     const ids = agents.map((a) => a.id);
     if (!isDeepStrictEqual(ids, titleIds)) watchTitles(ids);
     publish();
-    openWhenListed();
   }
 
-  async function handle({ type }) {
-    if (type !== "adhoc.create" || spawning) return;
+  async function defaultModel(signal) {
+    const { model } = await query(BOARD, "omp.default-model", {}, signal).catch(() => ({}));
+    if (model) return model;
+    signal.throwIfAborted();
+    const { models } = await core.listProviderModels("omp");
+    const fallback = models?.find((m) => m.isDefault)?.id;
+    if (!fallback) throw new Error("OMP did not report a default model.");
+    return fallback;
+  }
+
+  async function handle({ id }) {
     if (!session) throw new Error("Projects & Terminals is not connected");
     const { signal } = session;
-    spawning = true;
-    publish();
-    try {
-      const { workspace, error } = await core.openProject("/tmp");
-      if (error || !workspace?.workspaceDirectory) throw new Error(error ?? "Could not open /tmp");
-      let { model } = await query(BOARD, "omp.default-model", {}, signal).catch(() => ({
-        model: null,
-      }));
-      signal.throwIfAborted();
-      if (!model) {
-        const { models } = await core.listProviderModels("omp");
-        model = models?.find((m) => m.isDefault)?.id;
-        if (!model) throw new Error("OMP did not report a default model.");
-      }
-      signal.throwIfAborted();
-      const agent = await core.createAgent({
-        workspaceId: workspace.id,
-        config: { provider: "omp", model, cwd: workspace.workspaceDirectory },
-      });
-      if (!signal.aborted) pendingOpen = agent.id;
-    } catch (error) {
-      if (!signal.aborted) {
-        throw new Error(`Could not start agent: ${error.message}`, { cause: error });
-      }
-    } finally {
-      if (!signal.aborted) {
-        spawning = false;
-        publish();
-        openWhenListed();
-      }
-    }
+    const [workspace, model] = await Promise.all([openWorkspace("/tmp"), defaultModel(signal)]);
+    signal.throwIfAborted();
+    return core.createAgent({
+      agentId: id,
+      workspaceId: workspace.id,
+      config: { provider: "omp", model, cwd: workspace.workspaceDirectory },
+    });
   }
 
   function close() {
@@ -200,8 +176,6 @@ export function installAdhoc(core, emit, query) {
     watchTitles([]);
     agents = [];
     terminals = [];
-    pendingOpen = undefined;
-    spawning = false;
     publish();
   }
 

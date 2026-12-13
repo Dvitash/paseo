@@ -312,7 +312,7 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
   };
 }
 
-export function install(_client, emit, core, upload) {
+export function install(openWorkspace, emit, core, upload) {
   let visible = false,
     page = "board",
     focus = null;
@@ -330,7 +330,7 @@ export function install(_client, emit, core, upload) {
   let latestBoard, lastStrip;
   const pinned = new Set();
   let warmed = new Set();
-  const adhoc = installAdhoc(core, emit, query);
+  const adhoc = installAdhoc(core, emit, query, openWorkspace);
   const preferences = desktopSettings(core, emit);
   const needDetail = () => visible && page === "machine" && allowed(STATS);
   const report = (source, message) =>
@@ -620,7 +620,7 @@ export function install(_client, emit, core, upload) {
   });
 
   async function handle(c) {
-    if (c.type.startsWith("adhoc.")) {
+    if (c.type === "adhoc.create") {
       if (!allowed(BOARD))
         throw new Error("Allow Projects in plugin access first.");
       return adhoc.handle(c);

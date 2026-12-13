@@ -27,6 +27,7 @@ fn spawn_button(glyph: &'static str, hint: &'static str, busy: bool) -> Stateful
 impl Workspace {
     pub(super) fn terminals(&self, cx: &Context<Self>) -> Div {
         let count = self.adhoc.as_array().map_or(0, Vec::len);
+        let spawning = self.adhoc_spawning.is_some();
         v_flex()
             .flex_1()
             .min_h_0()
@@ -45,14 +46,9 @@ impl Workspace {
                     })
                     .child(div().flex_1())
                     .child(
-                        spawn_button("bot", "New agent in /tmp", self.adhoc_spawning).when(
-                            !self.adhoc_spawning,
-                            |s| {
-                                s.on_click(cx.listener(|this, _, _, _| {
-                                    this.sender.send(json!({ "type": "adhoc.create" }));
-                                }))
-                            },
-                        ),
+                        spawn_button("bot", "New agent in /tmp", spawning).when(!spawning, |s| {
+                            s.on_click(cx.listener(|this, _, w, c| this.start_agent(w, c)))
+                        }),
                     )
                     .child(
                         spawn_button("terminal", "New terminal in /tmp", false)
@@ -84,6 +80,17 @@ impl Workspace {
                 .min_h_0()
                 .flex_1(),
             )
+    }
+
+    fn start_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The daemon accepts caller-selected IDs. Keep the same tab and editor
+        // even if the directory push arrives before the creation response.
+        let id = uuid::Uuid::new_v4().to_string();
+        self.adhoc_spawning = Some(id.clone());
+        self.sender.send(json!({"type":"adhoc.create", "id":id}));
+        let tab = self.conversation(&id, "/tmp", false, window, cx);
+        self.tabs.insert(id.clone(), tab);
+        self.open(&id, false, window, cx);
     }
 
     fn adhoc_row(&self, ix: usize, cx: &Context<Self>) -> AnyElement {

@@ -4103,6 +4103,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "url",
+ "uuid",
  "vt100",
 ]
 

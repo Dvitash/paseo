@@ -548,7 +548,12 @@ impl Composer {
             }
             Some("error") => {
                 let command = event["command"].as_str();
-                if command.is_none() || command == self.pending {
+                if command == Some("adhoc.create") {
+                    // Keep typed text and attachments available for a draft retry.
+                    self.draft = true;
+                    self.staged = None;
+                    self.pending = None;
+                } else if command.is_none() || command == self.pending {
                     self.pending = None;
                 }
                 if command == Some("sessions")

@@ -2,7 +2,7 @@
 // exposes the PTY's binary stream, replay and size ownership protocol.
 const defaultColors = { foreground: "#e3e7ef", background: "#101216", cursor: "#83b5ff" };
 
-export function install(client, emit, core) {
+export function install(client, emit, core, openWorkspace) {
   const tabs = new Map();
   const pendingKills = new Set();
   let online = false;
@@ -111,7 +111,7 @@ export function install(client, emit, core) {
         }
       }
       if (!tab.terminalId) {
-        const workspace = await client.workspaces.open(tab.cwd);
+        const workspace = await openWorkspace(tab.cwd);
         if (!current()) return;
         const result = await core.createTerminal(tab.cwd, undefined, undefined, {
           workspaceId: workspace.id,

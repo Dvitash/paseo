@@ -158,7 +158,7 @@ pub struct Workspace {
     project_scroll: ScrollHandle,
     adhoc: Value,
     adhoc_scroll: UniformListScrollHandle,
-    adhoc_spawning: bool,
+    adhoc_spawning: Option<String>,
     pty_tabs: HashMap<String, String>,
     agents: HashMap<String, Value>,
     children: HashMap<String, Vec<usize>>,
@@ -297,7 +297,7 @@ impl Workspace {
             project_scroll: ScrollHandle::new(),
             adhoc: Value::Null,
             adhoc_scroll: UniformListScrollHandle::default(),
-            adhoc_spawning: false,
+            adhoc_spawning: None,
             pty_tabs: HashMap::new(),
             agents: HashMap::new(),
             children: HashMap::new(),
@@ -480,6 +480,16 @@ impl Workspace {
             }
             "error" | "history" | "rows" | "permissions" | "plugin.look" | "attachment.file"
             | "sessions" | "sent" => {
+                if event["command"] == "adhoc.create" {
+                    self.adhoc_spawning = None;
+                    if let Some(Tab {
+                        page: Page::Conversation(view),
+                        ..
+                    }) = self.tabs.get_mut(id)
+                    {
+                        view.chat = None;
+                    }
+                }
                 if kind == "error"
                     && event["command"] == "open"
                     && !self.watching.iter().any(|key| key == id)
@@ -521,11 +531,11 @@ impl Workspace {
                     self.error = Some(string(&event, "message").to_owned());
                 }
             }
-            "adhoc" => {
-                self.adhoc_spawning = event["spawning"] == true;
-                self.adhoc = event["rows"].take();
+            "adhoc" => self.adhoc = event["rows"].take(),
+            "adhoc.ready" => {
+                self.adhoc_spawning = None;
+                self.sync_visible();
             }
-            "adhoc.open" => self.open(id, false, window, cx),
             "terminal.bound" => {
                 if self.tabs.contains_key(id) {
                     self.pty_tabs.retain(|_, tab| tab != id);
@@ -872,7 +882,8 @@ impl Workspace {
             .chain(self.docked_agent())
             .chain(self.board_chat.as_deref())
         {
-            if matches!(&self.tabs[id].page, Page::Conversation(view) if view.chat.is_some())
+            if self.adhoc_spawning.as_deref() != Some(id)
+                && matches!(&self.tabs[id].page, Page::Conversation(view) if view.chat.is_some())
                 && !next.iter().any(|other| other == id)
             {
                 next.push(id.to_owned());
@@ -922,7 +933,9 @@ impl Workspace {
             }
             self.mark_read(id);
             match &tab.page {
-                Page::Conversation(view) if view.chat.is_none() => {
+                Page::Conversation(view)
+                    if view.chat.is_none() || self.adhoc_spawning.as_deref() == Some(id) =>
+                {
                     view.composer.update(cx, |v, cx| v.focus(window, cx))
                 }
                 Page::Conversation(_) => (),
