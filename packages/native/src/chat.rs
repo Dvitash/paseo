@@ -7,7 +7,7 @@ use gpui::{
     InteractiveText, ListAlignment, ListOffset, ListState, SharedString, Stateful,
     StrikethroughStyle, StyledText, Task, Window, div, list, prelude::*, relative, rgb,
 };
-use gpui_component::{clipboard::Clipboard, scroll::Scrollbar, tooltip::Tooltip};
+use gpui_component::{clipboard::Clipboard, tooltip::Tooltip};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +23,7 @@ mod media;
 use media::Media;
 pub(crate) use media::WorkingDots;
 mod patch;
+mod scrollbar;
 mod shell;
 mod tools;
 
@@ -430,6 +431,7 @@ pub struct Chat {
     id: String,
     sender: Sender,
     timeline: Timeline,
+    scrollbar: gpui::Entity<scrollbar::ChatScrollbar>,
     measured_zoom: i64,
     loaded: bool,
     has_more: bool,
@@ -447,10 +449,13 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(id: String, sender: Sender, cx: &mut Context<Self>) -> Self {
+        let timeline = Timeline::new();
+        let scrollbar = cx.new(|cx| scrollbar::ChatScrollbar::new(timeline.list.clone(), cx));
         Self {
             id,
             sender,
-            timeline: Timeline::new(),
+            timeline,
+            scrollbar,
             measured_zoom: zoom(),
             loaded: false,
             has_more: false,
@@ -1088,7 +1093,8 @@ fn wrap_column(column: Div) -> Div {
         .w_full()
         .flex()
         .justify_center()
-        .px(px(24.))
+        .pl(px(24.))
+        .pr(px(32.))
         .child(column)
 }
 
@@ -1177,8 +1183,8 @@ impl Chat {
             .absolute()
             .top(px(4.))
             .bottom(px(4.))
-            .right_0()
-            .w(px(28.));
+            .right(px(scrollbar::TRACK_WIDTH))
+            .w(px(20.));
         let Some(first) = marks
             .iter()
             .position(|&i| timeline.row(i).msg.kind == "user")
@@ -1199,11 +1205,11 @@ impl Chat {
             let prompt = msg.kind == "user";
             let current = active == Some(&index);
             let width = if !prompt {
-                8.
+                6.
             } else if current {
-                20.
-            } else {
                 14.
+            } else {
+                10.
             };
             let offset =
                 msg.end.saturating_sub(start) as f32 / end.saturating_sub(start).max(1) as f32;
@@ -1224,7 +1230,7 @@ impl Chat {
                 .flex()
                 .items_center()
                 .justify_end()
-                .pr(px(4.))
+                .pr(px(2.))
                 .cursor_pointer()
                 .child(
                     div()
@@ -1239,7 +1245,7 @@ impl Chat {
                             0x7295bc
                         }))
                         .group_hover("mark", |s| {
-                            s.w(px(width + 6.))
+                            s.w(px(width + 4.))
                                 .bg(rgb(if prompt { 0x3b82f6 } else { MUTED }))
                         }),
                 )
@@ -1255,6 +1261,7 @@ impl Chat {
                         item_ix: target,
                         offset_in_item: px(0.),
                     });
+                    this.scrollbar.update(cx, scrollbar::ChatScrollbar::flash);
                     cx.notify();
                 }))
         }))
@@ -1343,7 +1350,13 @@ impl Render for Chat {
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
             }))
-            .child(Scrollbar::vertical(state))
+            .id("chat-viewport")
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                if *inside {
+                    this.scrollbar.update(cx, scrollbar::ChatScrollbar::flash);
+                }
+            }))
+            .child(self.scrollbar.clone())
             .child(outline)
             .when(!following && !self.timeline.order.is_empty(), |el| {
                 el.child(
@@ -1369,6 +1382,7 @@ impl Render for Chat {
                         .tooltip(|w, cx| Tooltip::new("Scroll to bottom").build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.timeline.latest();
+                            this.scrollbar.update(cx, scrollbar::ChatScrollbar::flash);
                             cx.notify();
                         })),
                 )
