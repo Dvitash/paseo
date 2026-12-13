@@ -1,8 +1,9 @@
 import type { Dirent } from "node:fs";
-import { open, readdir, readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { existsSync } from "node:fs";
+import { LRUCache } from "lru-cache";
 
 import type {
   ImportableProviderSession,
@@ -24,6 +25,14 @@ const FULL_SCAN_LINE_LIMIT = 2_000;
 // remains recursive rather than applying Pi's historical parent-only depth cap.
 const IMPORT_CANDIDATE_OVERSCAN = 40;
 const IMPORT_CANDIDATE_MIN = 400;
+const IMPORT_READ_BATCH = 8;
+
+// Keep previews, never transcript chunks. The manager annotates returned rows with a provider.
+const previews = new LRUCache<string, ImportableProviderSession>({
+  max: 1_000,
+  maxSize: 8 * 1024 * 1024,
+  sizeCalculation: (row, key) => 128 + 2 * (JSON.stringify(row).length + key.length),
+});
 
 export interface OmpSessionDescriptorOptions extends ListImportableSessionsOptions {
   sessionDir?: string;
@@ -65,7 +74,8 @@ interface OmpSessionDescriptor {
 }
 interface RankedSessionFile {
   file: string;
-  mtime: Date;
+  mtimeMs: number;
+  cacheKey: string;
 }
 
 interface OmpSessionFileReader {
@@ -89,9 +99,13 @@ export interface OmpImportSessionConfig {
 export async function listOmpImportableSessions(
   options: OmpSessionDescriptorOptions = {},
 ): Promise<ImportableProviderSession[]> {
-  const sessionsDir = await resolveOmpSessionsDir(options);
-  const files = await walkJsonlFiles(sessionsDir);
-  const matchesCwd = options.cwd ? createRealpathAwarePathMatcher(options.cwd) : null;
+  const { root, projectBuckets } = await resolveOmpSessionsDir(options);
+  const buckets =
+    projectBuckets && options.cwd
+      ? await workspaceBuckets(options.cwd, options.homeDir ?? homedir())
+      : undefined;
+  const files = await walkJsonlFiles(root, buckets);
+  const matchesCwd = options.cwd ? workspaceMatcher(options.cwd) : null;
   const limit = options.limit ?? 20;
   const ranked = await rankSessionFilesByMtime(files);
   const candidateLimit = Math.min(
@@ -102,17 +116,30 @@ export async function listOmpImportableSessions(
     options.scanLimit === undefined && matchesCwd ? ranked : ranked.slice(0, candidateLimit);
   const sessions: ImportableProviderSession[] = [];
 
-  for (const entry of candidates) {
-    const session = await readOmpImportableSession({
-      filePath: entry.file,
-      reader: options.reader,
-      matchesCwd,
-    });
-    if (!session) continue;
-    sessions.push(session);
-    if (sessions.length >= limit) {
-      break;
+  // Commit batches in mtime order, even if an older file finishes first.
+  for (let start = 0; start < candidates.length && sessions.length < limit; ) {
+    options.signal?.throwIfAborted();
+    const count = Math.min(IMPORT_READ_BATCH, limit - sessions.length);
+    const batch = candidates.slice(start, start + count);
+    const rows = await Promise.all(
+      batch.map(async (entry) => {
+        const cached = !options.reader && previews.get(entry.cacheKey);
+        if (cached) {
+          return !matchesCwd || matchesCwd(cached.cwd) ? structuredClone(cached) : null;
+        }
+        const session = await readOmpImportableSession({
+          filePath: entry.file,
+          reader: options.reader,
+          matchesCwd,
+        });
+        if (session && !options.reader) previews.set(entry.cacheKey, structuredClone(session));
+        return session;
+      }),
+    );
+    for (const row of rows) {
+      if (row) sessions.push(row);
     }
+    start += batch.length;
   }
 
   return sessions.sort(
@@ -152,8 +179,8 @@ export async function resolveOmpSessionFile(
   if (!trimmed) return null;
   if (await isReadableFile(trimmed)) return trimmed;
 
-  const sessionsDir = await resolveOmpSessionsDir(options);
-  const files = await walkJsonlFiles(sessionsDir);
+  const { root } = await resolveOmpSessionsDir(options);
+  const files = await walkJsonlFiles(root);
   // OMP names session files `<timestamp>_<id>.jsonl`; try those first so the
   // common case opens a single file instead of scanning the directory.
   const nameSuffix = `_${trimmed}.jsonl`;
@@ -182,31 +209,22 @@ async function headerSessionIdMatches(filePath: string, sessionId: string): Prom
   return parseSessionHeaderFromChunk(headChunk)?.sessionId === sessionId;
 }
 
-async function resolveOmpSessionsDir(options: OmpSessionDescriptorOptions): Promise<string> {
+async function resolveOmpSessionsDir(
+  options: OmpSessionDescriptorOptions,
+): Promise<{ root: string; projectBuckets: boolean }> {
   const env = { ...(options.env ?? process.env), ...options.runtimeSettings?.env };
   const homeDir = options.homeDir ?? homedir();
   const baseDir = options.cwd ?? process.cwd();
 
-  if (options.sessionDir?.trim()) {
-    return resolveConfigPath(options.sessionDir, { baseDir, homeDir });
-  }
-
   const agentDir = resolveOmpAgentDir({ env, homeDir });
-
-  const envSessionDir = env[OMP_SESSION_DIR_ENV];
-  if (envSessionDir?.trim()) {
-    return resolveConfigPath(envSessionDir, { baseDir, homeDir });
+  const configured =
+    options.sessionDir?.trim() ||
+    env[OMP_SESSION_DIR_ENV]?.trim() ||
+    (await readConfiguredSessionDir({ agentDir, cwd: options.cwd }));
+  if (configured) {
+    return { root: resolveConfigPath(configured, { baseDir, homeDir }), projectBuckets: false };
   }
-
-  const settingsSessionDir = await readConfiguredSessionDir({
-    agentDir,
-    cwd: options.cwd,
-  });
-  if (settingsSessionDir?.trim()) {
-    return resolveConfigPath(settingsSessionDir, { baseDir, homeDir });
-  }
-
-  return resolveOmpDefaultSessionsDir(env, agentDir);
+  return { root: resolveOmpDefaultSessionsDir(env, agentDir), projectBuckets: true };
 }
 
 function resolveOmpDefaultSessionsDir(env: NodeJS.ProcessEnv, agentDir: string): string {
@@ -273,7 +291,46 @@ function resolveConfigPath(value: string, options: { baseDir: string; homeDir: s
   return path.isAbsolute(value) ? value : path.resolve(options.baseDir, value);
 }
 
-async function walkJsonlFiles(root: string): Promise<string[]> {
+// OMP's default store encodes project paths in the first directory only. Include
+// both spellings of symlinks and the absolute names used before relative buckets.
+// Distinct paths can encode to the same name, so still check every session header.
+async function workspaceBuckets(cwd: string, home: string): Promise<Set<string>> {
+  const canonical = (dir: string) => realpath(dir).catch(() => path.resolve(dir));
+  const [workspace, user, temp] = await Promise.all([
+    canonical(cwd),
+    canonical(home),
+    canonical(tmpdir()),
+  ]);
+  const names = new Set<string>();
+  const encode = (value: string) => value.replace(/[/\\:]/g, "-");
+  for (const dir of new Set([path.resolve(cwd), workspace])) {
+    names.add(`--${encode(dir.replace(/^[/\\]/, ""))}--`);
+    for (const [base, prefix] of [
+      [user, "-"],
+      [temp, "-tmp"],
+    ] as const) {
+      const relative = path.relative(base, dir);
+      if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`))
+        continue;
+      names.add(relative ? `${prefix === "-" ? "-" : "-tmp-"}${encode(relative)}` : prefix);
+    }
+  }
+  return names;
+}
+
+function workspaceMatcher(cwd: string): (candidate: string) => boolean {
+  const matches = createRealpathAwarePathMatcher(cwd);
+  const results = new Map<string, boolean>();
+  return (candidate) => {
+    const known = results.get(candidate);
+    if (known !== undefined) return known;
+    const result = matches(candidate);
+    results.set(candidate, result);
+    return result;
+  };
+}
+
+async function walkJsonlFiles(root: string, buckets?: Set<string>): Promise<string[]> {
   let entries: Dirent[];
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -283,11 +340,12 @@ async function walkJsonlFiles(root: string): Promise<string[]> {
 
   const files = await Promise.all(
     entries.map(async (entry) => {
-      const entryPath = path.join(root, entry.name);
       if (entry.isDirectory()) {
-        return await walkJsonlFiles(entryPath);
+        // Custom and old hashed directories have no leading dash. Keep them searchable.
+        if (buckets && entry.name.startsWith("-") && !buckets.has(entry.name)) return [];
+        return walkJsonlFiles(path.join(root, entry.name));
       }
-      return entry.isFile() && entry.name.endsWith(".jsonl") ? [entryPath] : [];
+      return entry.isFile() && entry.name.endsWith(".jsonl") ? [path.join(root, entry.name)] : [];
     }),
   );
   return files.flat();
@@ -296,13 +354,18 @@ async function walkJsonlFiles(root: string): Promise<string[]> {
 async function rankSessionFilesByMtime(files: string[]): Promise<RankedSessionFile[]> {
   const ranked = await Promise.all(
     files.map(async (file) => {
-      const mtime = await readFileMtime(file);
-      return mtime ? { file, mtime } : null;
+      const info = await stat(file).catch(() => null);
+      if (!info) return null;
+      return {
+        file,
+        mtimeMs: info.mtimeMs,
+        cacheKey: `${file}\0${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`,
+      };
     }),
   );
   return ranked
     .filter((entry): entry is RankedSessionFile => entry !== null)
-    .sort((left, right) => right.mtime.getTime() - left.mtime.getTime());
+    .sort((left, right) => right.mtimeMs - left.mtimeMs);
 }
 
 async function readOmpImportableSession(

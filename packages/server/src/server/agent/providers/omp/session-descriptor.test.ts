@@ -17,6 +17,63 @@ async function writeSession(root: string, relativePath: string, lines: unknown[]
 }
 
 describe("OMP session descriptor", () => {
+  test("workspace lookup skips other OMP buckets but verifies colliding paths and nested sessions", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-omp-buckets-"));
+    try {
+      const root = path.join(home, ".omp", "agent");
+      const cwd = path.join(home, "repo", "one");
+      const child = await writeSession(root, "-repo-one/parent/child.jsonl", [
+        { type: "session", id: "child", cwd },
+      ]);
+      const collision = await writeSession(root, "-repo-one/collision.jsonl", [
+        { type: "session", id: "collision", cwd: path.join(home, "repo-one") },
+      ]);
+      const other = await writeSession(root, "-other/other.jsonl", [
+        { type: "session", id: "other", cwd: path.join(home, "other") },
+      ]);
+      const reads: string[] = [];
+      const rows = await listOmpImportableSessions({
+        homeDir: home,
+        env: {},
+        cwd,
+        reader: {
+          readHead: async (file) => {
+            reads.push(file);
+            return readFile(file, "utf8");
+          },
+          readTail: (file) => readFile(file, "utf8"),
+        },
+      });
+      expect(rows.map((row) => row.providerHandleId)).toEqual([child]);
+      expect(reads.sort()).toEqual([child, collision].sort());
+      expect(await resolveOmpSessionFile("other", { homeDir: home, env: {}, cwd })).toBe(other);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("reopening a custom store picks up changed titles without leaking cached rows across workspaces", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-refresh-"));
+    try {
+      const options = { sessionDir: path.join(root, "sessions"), cwd: root };
+      const header = { type: "session", id: "first", cwd: root };
+      const file = await writeSession(root, "-custom/first.jsonl", [
+        header,
+        { type: "title", title: "Before" },
+      ]);
+      const [row] = await listOmpImportableSessions(options);
+      row.title = "Mutated";
+      expect((await listOmpImportableSessions(options))[0].title).toBe("Before");
+      expect(
+        await listOmpImportableSessions({ ...options, cwd: path.join(root, "other") }),
+      ).toEqual([]);
+      await writeFile(file, JSON.stringify(header) + '\n{"type":"title","title":"After"}\n');
+      expect((await listOmpImportableSessions(options))[0].title).toBe("After");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("cwd filtering continues past the global candidate overscan", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-cwd-limit-"));
     const sessionsDir = path.join(root, "sessions");
