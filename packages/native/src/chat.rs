@@ -314,6 +314,36 @@ impl Timeline {
         }
     }
 
+    // Only the last existing turn can change when rows arrive. Rebuild its
+    // measurements if work folded or reopened, even far above the viewport.
+    // Otherwise GPUI can scroll into a hidden row at its old pixel offset
+    // and apply that offset to the reply below it.
+    fn relayout_tail(&mut self) {
+        let last = self.list.item_count() - 1;
+        if last == 0 {
+            self.layout_from(1);
+            return;
+        }
+        let turn = self.row(last).msg.turn;
+        let work = |fold: &Fold| fold.first..fold.reply;
+        let before = self.folds.get(&turn).map(work);
+        self.layout_from(self.turn_start(last));
+        let after = self.folds.get(&turn).map(work);
+        if before != after {
+            for range in before.into_iter().chain(after) {
+                self.invalidate_work(range);
+            }
+        }
+    }
+
+    fn invalidate_work(&self, range: Range<usize>) {
+        // Appended rows don't have list slots yet.
+        let cached = range.start..range.end.min(self.list.item_count());
+        if !cached.is_empty() {
+            self.list.splice(cached.clone(), cached.len());
+        }
+    }
+
     fn invalidate(&self, index: usize) {
         // Splicing the top item resets its pixel offset. It is already measured
         // every frame, so leave it alone when the user is reading a long answer.
@@ -366,17 +396,19 @@ impl Timeline {
             self.layout_from(1);
             if let Some(row) = anchor.and_then(|id| self.rows.get(&id)) {
                 self.following = false;
+                let folded = self.folds.get(&row.msg.turn).filter(|fold| {
+                    (fold.first..fold.reply).contains(&row.index) && !self.row(fold.first).show_work
+                });
                 self.list.scroll_to(ListOffset {
-                    item_ix: row.index,
-                    offset_in_item: top.offset_in_item,
+                    item_ix: folded.map_or(row.index, |fold| fold.first),
+                    offset_in_item: folded.map_or(top.offset_in_item, |_| px(0.)),
                 });
             } else {
                 self.latest();
             }
         } else {
             if first_new <= self.order.len() {
-                let start = self.turn_start(first_new.saturating_sub(1).max(1));
-                self.layout_from(start);
+                self.relayout_tail();
                 self.list
                     .splice(first_new..first_new, self.order.len() + 1 - first_new);
                 self.invalidate(first_new - 1);
@@ -466,13 +498,11 @@ impl Chat {
                 if history {
                     self.epoch = SharedString::new(field(event, "epoch"));
                 }
+                let count = self.timeline.order.len();
                 self.timeline.update(array(event, "rows"), history);
-                if changed && !history && !self.timeline.order.is_empty() {
-                    let end = self.timeline.order.len();
-                    let start = self.timeline.turn_start(end);
-                    self.timeline.layout_from(start);
-                    self.timeline.invalidate(start);
-                    self.timeline.invalidate(end);
+                if changed && !history && count > 0 && count == self.timeline.order.len() {
+                    self.timeline.relayout_tail();
+                    self.timeline.invalidate(self.timeline.order.len());
                 }
             }
             "attachment.file" => {
@@ -838,9 +868,7 @@ impl Chat {
                                 let Some(fold) = this.timeline.folds.get(&row.msg.turn) else {
                                     return;
                                 };
-                                for i in fold.first..fold.reply {
-                                    this.timeline.invalidate(i);
-                                }
+                                this.timeline.invalidate_work(fold.first..fold.reply);
                                 cx.notify();
                             })),
                     );
@@ -2018,6 +2046,40 @@ mod tests {
         t.update(&[json!({"id":"new-epoch","kind":"assistant"})], true);
         assert!(!t.rows.contains_key("a"));
         assert_eq!(t.list.logical_scroll_top().item_ix, t.list.item_count());
+    }
+
+    #[test]
+    fn folding_work_drops_hidden_offsets_but_keeps_the_reader_in_the_reply() {
+        for (index, expected) in [(3, px(0.)), (4, px(735.))] {
+            let mut t = Timeline::new();
+            t.active = Some("".into());
+            let rows = [
+                json!({"id":"prompt","kind":"user"}),
+                json!({"id":"read","kind":"tool","toolType":"read","file":"main.rs"}),
+                json!({"id":"work","kind":"assistant"}),
+                json!({"id":"reply","kind":"assistant"}),
+            ];
+            t.update(&rows, true);
+            t.list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(735.),
+            });
+            t.finish_layout(false);
+            t.active = None;
+            t.relayout_tail();
+            let top = t.list.logical_scroll_top();
+            assert_eq!(top.item_ix, if index == 3 { 2 } else { 4 });
+            assert_eq!(top.offset_in_item, expected);
+            assert!(!t.at_end());
+
+            t.list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(735.),
+            });
+            t.update(&rows, true);
+            assert_eq!(t.list.logical_scroll_top().item_ix, top.item_ix);
+            assert_eq!(t.list.logical_scroll_top().offset_in_item, expected);
+        }
     }
 
     #[test]
