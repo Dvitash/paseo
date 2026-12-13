@@ -3,7 +3,7 @@ use gpui_component::tooltip::Tooltip;
 use sidebar::Status;
 use std::ops::Range;
 
-fn spawn_button(glyph: &'static str, hint: &'static str, busy: bool) -> Stateful<Div> {
+fn spawn_button(glyph: &'static str, hint: &'static str) -> Stateful<Div> {
     h_flex()
         .id(hint)
         .size(px(26.))
@@ -14,20 +14,14 @@ fn spawn_button(glyph: &'static str, hint: &'static str, busy: bool) -> Stateful
         .border_color(rgb(BORDER))
         .bg(rgb(PANEL))
         .tooltip(move |w, c| Tooltip::new(hint).build(w, c))
-        .when(!busy, |s| {
-            s.cursor_pointer()
-                .hover(|s| s.bg(rgb(SELECTED)))
-                .child(icon(glyph, 15.).text_color(rgb(FG)))
-        })
-        .when(busy, |s| {
-            s.opacity(0.6).child(spinner("starting", 14., SOFT))
-        })
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(SELECTED)))
+        .child(icon(glyph, 15.).text_color(rgb(FG)))
 }
 
 impl Workspace {
     pub(super) fn terminals(&self, cx: &Context<Self>) -> Div {
         let count = self.adhoc.as_array().map_or(0, Vec::len);
-        let spawning = self.adhoc_spawning.is_some();
         v_flex()
             .flex_1()
             .min_h_0()
@@ -46,12 +40,14 @@ impl Workspace {
                     })
                     .child(div().flex_1())
                     .child(
-                        spawn_button("bot", "New agent in /tmp", spawning).when(!spawning, |s| {
-                            s.on_click(cx.listener(|this, _, w, c| this.start_agent(w, c)))
-                        }),
+                        spawn_button("bot", "New agent in /tmp").on_click(cx.listener(
+                            |this, _, w, c| {
+                                this.create("/tmp".into(), false, false, w, c);
+                            },
+                        )),
                     )
                     .child(
-                        spawn_button("terminal", "New terminal in /tmp", false)
+                        spawn_button("terminal", "New terminal in /tmp")
                             .ml(px(4.))
                             .on_click(cx.listener(|this, _, w, c| {
                                 this.create("/tmp".into(), true, false, w, c);
@@ -80,17 +76,6 @@ impl Workspace {
                 .min_h_0()
                 .flex_1(),
             )
-    }
-
-    fn start_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The daemon accepts caller-selected IDs. Keep the same tab and editor
-        // even if the directory push arrives before the creation response.
-        let id = uuid::Uuid::new_v4().to_string();
-        self.adhoc_spawning = Some(id.clone());
-        self.sender.send(json!({"type":"adhoc.create", "id":id}));
-        let tab = self.conversation(&id, "/tmp", false, window, cx);
-        self.tabs.insert(id.clone(), tab);
-        self.open(&id, false, window, cx);
     }
 
     fn adhoc_row(&self, ix: usize, cx: &Context<Self>) -> AnyElement {

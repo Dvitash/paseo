@@ -91,6 +91,7 @@ export const ActOpSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("spawn"),
     text: z.string(),
+    provider: z.string().optional(),
     model: z.string(),
     thinking: z.string(),
     files: z.array(z.string()),
@@ -182,6 +183,16 @@ export const prChecks = defineRpc({
   name: "pr.checks",
   input: z.object({ url: z.string() }),
   output: z.object({ pass: z.number(), fail: z.number(), pending: z.number(), skip: z.number() }),
+});
+
+export const ompRouteChat = defineRpc({
+  name: "omp.route-chat",
+  input: z.object({ cwd: z.string(), text: z.string().max(4096), images: z.boolean() }),
+  output: z.object({
+    provider: z.literal("omp"),
+    model: z.string(),
+    thinking: z.string().nullable(),
+  }),
 });
 
 export const ompDefaultModel = defineRpc({

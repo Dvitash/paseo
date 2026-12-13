@@ -6248,6 +6248,51 @@ def paseo_spawn_model(provider, model, thinking, checkout):
     return paseo_request(action="validate", cwd=str(checkout), provider=provider, model=model, thinking=thinking)
 
 
+def paseo_slice_selection(provider, model, thinking, checkout, prompt, files):
+    """Only new, unpinned OMP slices use the router. Hubs and resumed chats keep their model."""
+    router = HOME / ".omp/agent/router/slice.ts"
+    if provider != "omp" or model or not router.is_file():
+        return paseo_spawn_model(provider, model, thinking, checkout), thinking
+    images = any(Path(f).suffix.lower() in IMAGE_EXTS for f in files)
+    decision = paseo_route(checkout, prompt, images, "slice", thinking)
+    return decision["model"], decision["thinking"]
+
+
+def cmd_route_chat(args) -> None:
+    request = json.load(sys.stdin)
+    print(json.dumps(paseo_route(request["cwd"], request["text"], request["images"], "chat")))
+
+
+def paseo_route(checkout, prompt, images, kind, thinking=None):
+    router = HOME / ".omp/agent/router/slice.ts"
+    if not router.is_file():
+        die("Jev is not installed on this host. Choose a model manually.")
+    catalog = paseo_request(action="catalog", cwd=str(checkout), provider="omp", timeout=20)
+    entry = next((p for p in catalog if p["provider"] == "omp"), {})
+    allowed = {m["id"]: m["thinking"] for m in entry.get("models", []) if not thinking or thinking in m["thinking"]}
+    if not allowed:
+        die(entry.get("error") or "No OMP models available for this thinking level")
+    request = {"task": prompt[:4096], "images": images, "kind": kind, "thinking": thinking, "models": allowed}
+    # Run only the routing extension, with no chat turn and no project extensions.
+    with tempfile.TemporaryDirectory(prefix="verify-route-") as folder:
+        Path(folder, "request.json").write_text(json.dumps(request))
+        try:
+            subprocess.run(["omp", "--mode", "rpc", "--no-session", "--no-ui", "--no-lsp",
+                            "--no-skills", "--no-context-files", "--no-rules", "--no-extensions",
+                            "-e", str(router)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=True, timeout=20, cwd=folder, env=paseo_env())
+            decision = json.loads(Path(folder, "decision.json").read_text())
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            die(f"Jev router failed: {exc}. Choose a model manually.")
+    if decision.get("model") not in allowed:
+        die(decision.get("error") or "Router returned an unavailable model")
+    effort = decision.get("thinking")
+    if effort and effort not in allowed[decision["model"]]:
+        die("Router returned an unavailable effort")
+    print(f"verify: {decision['note']}", file=sys.stderr)
+    return {"provider": "omp", "model": decision["model"], "thinking": effort}
+
+
 def cmd_spawn(args) -> None:
     """Start a slice agent: omp on PROMPT, with each --file attached (omp's
     `@PATH` arguments), in a tab of its own named after it (open_tab).
@@ -6269,7 +6314,8 @@ def cmd_spawn(args) -> None:
     title = (" ".join((args.title or "").split()) or clip(" ".join(prompt.split()[:6]).rstrip(".,;:!?"), 40)
              or "New slice")
     if backend() == "paseo":
-        args.model = paseo_spawn_model(args.provider or "omp", args.model, args.thinking, checkout)
+        args.model, args.thinking = paseo_slice_selection(args.provider or "omp", args.model, args.thinking,
+                                                         checkout, prompt, files)
     elif args.provider not in (None, "omp") or (args.thinking and args.thinking not in OMP_THINKING):
         die("This backend only supports OMP and its thinking levels")
     if args.slice:
@@ -8471,7 +8517,7 @@ def cmd_hub_digest(args) -> None:
         return
     print("\n".join(digest_lines(view, os.path.realpath(args.me) if args.me else None)))
     if backend() == "paseo":
-        print("Paseo: omit provider, model and thinking in hub_spawn to use the current defaults. "
+        print("Paseo: omit provider, model and thinking in hub_spawn to let the slice router choose. "
               "Only override on explicit request for this task. Use hub_models for choices and hub_model for live settings.")
 
 
@@ -10371,6 +10417,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pane", type=parse_pane, help="the board's Tern pane: the tab opens in its session")
     p.add_argument("--json", action="store_true", help='print {"ok": true, "pane": ...}')
     p.set_defaults(fn=cmd_resume_tab)
+
+    p = sub.add_parser("route-chat", help="select a model and effort for a new Paseo chat from JSON on stdin")
+    p.set_defaults(fn=cmd_route_chat)
 
     p = sub.add_parser("hub-models", help="live Paseo providers, models and thinking levels")
     p.add_argument("--provider")

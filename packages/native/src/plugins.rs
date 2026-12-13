@@ -5,7 +5,7 @@ mod spawn;
 mod trace;
 use crate::bridge::Sender;
 use crate::chat::{WorkingDots, duration};
-use crate::composer::FileInput;
+use crate::composer::{FileInput, ModelCatalog};
 use crate::preview::Viewer;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
@@ -106,6 +106,7 @@ pub struct Plugins {
     view: BoardView,
     cache: BoardCache,
     project_view: Entity<trace::Project>,
+    pub(crate) models: std::rc::Rc<ModelCatalog>,
     model_labels: HashMap<String, SharedString>,
     quick_choice: Option<String>,
     projects: projects::Overview,
@@ -282,6 +283,7 @@ impl Plugins {
             view: BoardView::default(),
             cache: BoardCache::default(),
             project_view: trace::Project::new(cx),
+            models: Default::default(),
             model_labels: HashMap::new(),
             quick_choice: None,
             projects: projects::Overview::new(window, cx),

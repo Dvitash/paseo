@@ -12,7 +12,7 @@ use crate::style::px;
 use crate::{
     bridge::{self, Sender},
     chat::Chat,
-    composer::Composer,
+    composer::{Composer, ModelCatalog, PickerHost},
     explorer::Explorer,
     plugins::{PluginAction, Plugins},
     schedules::Schedules,
@@ -27,6 +27,7 @@ use gpui_component::{
     v_flex,
 };
 use navigation::Navigation;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sidebar::Row;
 use std::{
@@ -159,7 +160,6 @@ pub struct Workspace {
     project_scroll: ScrollHandle,
     adhoc: Value,
     adhoc_scroll: UniformListScrollHandle,
-    adhoc_spawning: Option<String>,
     pty_tabs: HashMap<String, String>,
     agents: HashMap<String, Value>,
     children: HashMap<String, Vec<usize>>,
@@ -299,7 +299,6 @@ impl Workspace {
             project_scroll: ScrollHandle::new(),
             adhoc: Value::Null,
             adhoc_scroll: UniformListScrollHandle::default(),
-            adhoc_spawning: None,
             pty_tabs: HashMap::new(),
             agents: HashMap::new(),
             children: HashMap::new(),
@@ -420,15 +419,35 @@ impl Workspace {
                 self.close(id, window, cx);
             }
             "models" => {
+                let Ok(catalog) = ModelCatalog::deserialize(&event) else {
+                    return;
+                };
+                let catalog = std::rc::Rc::new(catalog);
                 for tab in self.tabs.values() {
                     if let Page::Conversation(view) = &tab.page {
                         view.composer
-                            .update(cx, |v, cx| v.event(&event, window, cx));
+                            .update(cx, |v, cx| v.set_catalog(catalog.clone(), cx));
                     }
                 }
                 self.models = event;
-                self.plugins
-                    .update(cx, |v, cx| v.update_models(&self.agents, &self.models, cx));
+                self.plugins.update(cx, |v, cx| {
+                    if let Some(prompt) = &v.slice_prompt {
+                        prompt.update(cx, |s, cx| s.set_catalog(catalog.clone(), cx));
+                    }
+                    v.models = catalog;
+                    v.update_models(&self.agents, &self.models, cx);
+                });
+                return;
+            }
+            "models.refreshed" => {
+                for tab in self.tabs.values() {
+                    if let Page::Conversation(view) = &tab.page {
+                        view.composer.update(cx, |v, cx| v.refreshed(cx));
+                    }
+                }
+                if let Some(prompt) = &self.slice_prompt {
+                    prompt.update(cx, |s, cx| s.refreshed(cx));
+                }
                 return;
             }
             "created" => {
@@ -482,16 +501,6 @@ impl Workspace {
             }
             "error" | "history" | "rows" | "permissions" | "plugin.look" | "attachment.file"
             | "sessions" | "sent" => {
-                if event["command"] == "adhoc.create" {
-                    self.adhoc_spawning = None;
-                    if let Some(Tab {
-                        page: Page::Conversation(view),
-                        ..
-                    }) = self.tabs.get_mut(id)
-                    {
-                        view.chat = None;
-                    }
-                }
                 if kind == "error"
                     && event["command"] == "open"
                     && !self.watching.iter().any(|key| key == id)
@@ -534,10 +543,6 @@ impl Workspace {
                 }
             }
             "adhoc" => self.adhoc = event["rows"].take(),
-            "adhoc.ready" => {
-                self.adhoc_spawning = None;
-                self.sync_visible();
-            }
             "terminal.bound" => {
                 if self.tabs.contains_key(id) {
                     self.pty_tabs.retain(|_, tab| tab != id);
@@ -649,14 +654,12 @@ impl Workspace {
                 cwd.into(),
                 draft,
                 self.sender.clone(),
+                self.plugins.read(cx).models.clone(),
                 window,
                 cx,
             )
         });
         composer.update(cx, |v, cx| {
-            if !self.models.is_null() {
-                v.event(&self.models, window, cx);
-            }
             if let Some(agent) = self.agents.get(id) {
                 v.event(agent, window, cx);
             }
@@ -891,8 +894,7 @@ impl Workspace {
             .chain(self.docked_agent())
             .chain(self.board_chat.as_deref())
         {
-            if self.adhoc_spawning.as_deref() != Some(id)
-                && matches!(&self.tabs[id].page, Page::Conversation(view) if view.chat.is_some())
+            if matches!(&self.tabs[id].page, Page::Conversation(view) if view.chat.is_some())
                 && !next.iter().any(|other| other == id)
             {
                 next.push(id.to_owned());
@@ -942,9 +944,7 @@ impl Workspace {
             }
             self.mark_read(id);
             match &tab.page {
-                Page::Conversation(view)
-                    if view.chat.is_none() || self.adhoc_spawning.as_deref() == Some(id) =>
-                {
+                Page::Conversation(view) if view.chat.is_none() => {
                     view.composer.update(cx, |v, cx| v.focus(window, cx))
                 }
                 Page::Conversation(_) => (),

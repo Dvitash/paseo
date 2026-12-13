@@ -178,6 +178,21 @@ class Detect(unittest.TestCase):
         with self.assertRaises(SystemExit):
             v.paseo_spawn_model("omp", None, None, self.dir)
 
+    def test_slice_picker_bypasses_router_and_honors_unavailable_choices(self):
+        v = self.v
+        v.HOME = self.dir
+        router = self.dir / ".omp/agent/router/slice.ts"
+        router.parent.mkdir(parents=True)
+        router.touch()
+        with mock.patch.object(v, "paseo_request", side_effect=lambda **kw: kw["model"]):
+            self.assertEqual(v.paseo_slice_selection("omp", "custom/model", None, self.dir, "work", []),
+                             ("custom/model", None))
+            self.assertEqual(v.paseo_slice_selection("codex", "chosen", "high", self.dir, "work", []),
+                             ("chosen", "high"))
+        with mock.patch.object(v, "paseo_request", return_value=[{"provider": "omp", "models": [
+                {"id": "unavailable-effort", "thinking": ["low"]}]}]), self.assertRaises(SystemExit):
+            v.paseo_slice_selection("omp", None, "high", self.dir, "work", [])
+
     def test_native_spawn_tracks_provider_and_unlisted_effort(self):
         v = self.v
         rec = {"id": "chat", "provider": "custom", "lastStatus": "running",

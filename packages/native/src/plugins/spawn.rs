@@ -1,12 +1,12 @@
 use super::*;
-use crate::composer::FileInput;
+use crate::composer::{Choice, Menu, ModelPicker, ModelSelection, PickerHost};
 use gpui_component::{h_flex, input};
 
 pub(crate) struct NewSlice {
     owner: WeakEntity<Plugins>,
     editor: Entity<InputState>,
-    model: String,
-    thinking: String,
+    menus: ModelPicker,
+    selection: ModelSelection,
     files: Entity<FileInput>,
     sending: bool,
     error: Option<String>,
@@ -24,9 +24,15 @@ impl Plugins {
         self.slice_prompt = Some(cx.new(|cx| NewSlice {
             owner,
             files: FileInput::for_slice(&editor, cx),
+            menus: ModelPicker::new(
+                &editor,
+                self.sender.clone(),
+                self.models.clone(),
+                window,
+                cx,
+            ),
             editor,
-            model: String::new(),
-            thinking: String::new(),
+            selection: ModelSelection::routed(),
             sending: false,
             error: None,
         }));
@@ -55,10 +61,33 @@ impl Plugins {
     }
 }
 
+impl PickerHost for NewSlice {
+    fn menus(&self) -> &ModelPicker {
+        &self.menus
+    }
+    fn menus_mut(&mut self) -> &mut ModelPicker {
+        &mut self.menus
+    }
+    fn busy(&self) -> bool {
+        self.sending
+    }
+    fn draft(&self) -> bool {
+        true
+    }
+    fn selection(&self) -> &ModelSelection {
+        &self.selection
+    }
+    fn pick(&mut self, menu: Menu, choice: Choice) {
+        self.selection.pick(menu, choice);
+    }
+}
+
 impl NewSlice {
-    pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        if !self.sending {
+        if self.menus.is_open() {
+            self.close_picker(window, cx);
+        } else if !self.sending {
             let _ = self.owner.update(cx, |owner, cx| {
                 owner.slice_prompt = None;
                 cx.notify();
@@ -75,8 +104,10 @@ impl NewSlice {
             self.error = Some("Describe the work or attach a file first.".into());
         } else if let Some(owner) = self.owner.upgrade() {
             let board = owner.read(cx);
-            let mut action =
-                json!({"op":"spawn", "model":self.model, "thinking":self.thinking, "files":[]});
+            let mut action = json!({"op":"spawn", "model":"", "thinking":"", "files":[]});
+            if !self.selection.is_routed() {
+                self.selection.encode(&mut action);
+            }
             self.files
                 .read(cx)
                 .encode(message.trim(), &mut action, "text");
@@ -112,42 +143,24 @@ impl Render for NewSlice {
                 .border_1()
                 .border_color(rgb(style::BUBBLE))
                 .p_3()
+                .capture_action(cx.listener(|s, _: &input::Enter, w, c| {
+                    if s.editor
+                        .update(c, |i, c| i.marked_text_range(w, c).is_none())
+                    {
+                        c.stop_propagation();
+                        s.submit(c);
+                    }
+                }))
+                .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+                    if e.keystroke.key == "enter" && e.keystroke.modifiers.shift && !s.sending {
+                        c.stop_propagation();
+                        s.editor.update(c, |i, c| i.replace("\n", w, c));
+                    }
+                }))
                 .child(field),
         );
-        for (key, label, selected) in [
-            ("models", "Model", &self.model),
-            ("thinking", "Thinking", &self.thinking),
-        ] {
-            let mut options = row().id(key).gap_1().child(hint(label).w(px(70.)));
-            for choice in list(&board[key]) {
-                let id = text(&choice["id"]).to_owned();
-                let active = &id == selected;
-                options = options.child(
-                    div()
-                        .id(SharedString::from(format!("{key}:{id}")))
-                        .rounded_md()
-                        .px_2()
-                        .py_1()
-                        .cursor_pointer()
-                        .child(text(&choice["label"]).to_owned())
-                        .hover(|d| d.bg(rgb(style::SELECTED)))
-                        .when(active, |d| d.bg(rgb(0x253e34)).text_color(rgb(GREEN)))
-                        .on_click(cx.listener(move |s, _, w, c| {
-                            if s.sending {
-                                return;
-                            }
-                            if key == "models" {
-                                s.model.clone_from(&id)
-                            } else {
-                                s.thinking.clone_from(&id)
-                            }
-                            s.editor.update(c, |i, c| i.focus(w, c));
-                            c.notify();
-                        })),
-                );
-            }
-            panel = panel.child(options);
-        }
+        let width = (window.viewport_size().width / px(1.) - 64.).min(618.);
+        panel = panel.child(self.model_buttons(h_flex().gap_1(), width, window, cx));
         if let Some(error) = &self.error {
             panel = panel.child(hint(error.clone()).text_color(rgb(RED)));
         }
@@ -188,21 +201,7 @@ impl Render for NewSlice {
             header,
             panel,
             cx,
-            (!self.sending).then_some(|s, _, c| s.dismiss(c)),
+            (!self.sending).then_some(Self::dismiss),
         )
-        .capture_action(cx.listener(|s, _: &input::Enter, w, c| {
-            if s.editor
-                .update(c, |i, c| i.marked_text_range(w, c).is_none())
-            {
-                c.stop_propagation();
-                s.submit(c);
-            }
-        }))
-        .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
-            if e.keystroke.key == "enter" && e.keystroke.modifiers.shift && !s.sending {
-                c.stop_propagation();
-                s.editor.update(c, |i, c| i.replace("\n", w, c));
-            }
-        }))
     }
 }

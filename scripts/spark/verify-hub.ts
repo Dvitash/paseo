@@ -866,7 +866,7 @@ export default function (pi) {
     register({
       name: "hub_spawn",
       label: "Hub spawn",
-      description: `Start work using the user's current defaults. Omit provider, model and thinking unless the user requests an override for this task. Give each build a focused \`slice\` name, goal, scope and acceptance criteria. The board creates its worktree and card and supplies paths, checks, tool schemas and project rules. Only omit \`slice\` for a question or work that needs no worktree: that agent runs in the ${REPO} integration checkout.`,
+      description: `Let the slice router choose a model. Omit provider, model and thinking unless the user requests an override for this task. Give each build a focused \`slice\` name, goal, scope and acceptance criteria. The board creates its worktree and card and supplies paths, checks, tool schemas and project rules. Only omit \`slice\` for a question or work that needs no worktree: that agent runs in the ${REPO} integration checkout.`,
       parameters: z.object({
         prompt: z.string().describe("the full brief for the new slice agent"),
         title: z

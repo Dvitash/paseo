@@ -7,8 +7,6 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   HIDDEN_ACTIONS,
-  MODELS,
-  THINKING,
   SECTION_TITLES,
   ago,
   initials,
@@ -255,8 +253,6 @@ function boardEvent({ boards, now }, focus) {
     actions: b.actions.filter((a) => !HIDDEN_ACTIONS[a.id]),
     copies: b.copies,
     unreleased: b.unreleased,
-    models: MODELS,
-    thinking: THINKING,
   };
 }
 
@@ -312,7 +308,7 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
   };
 }
 
-export function install(openWorkspace, emit, core, upload) {
+export function install(emit, core, upload) {
   let visible = false,
     page = "board",
     focus = null;
@@ -330,7 +326,7 @@ export function install(openWorkspace, emit, core, upload) {
   let latestBoard, lastStrip;
   const pinned = new Set();
   let warmed = new Set();
-  const adhoc = installAdhoc(core, emit, query, openWorkspace);
+  const adhoc = installAdhoc(core, emit, query);
   const preferences = desktopSettings(core, emit);
   const needDetail = () => visible && page === "machine" && allowed(STATS);
   const report = (source, message) =>
@@ -620,11 +616,6 @@ export function install(openWorkspace, emit, core, upload) {
   });
 
   async function handle(c) {
-    if (c.type === "adhoc.create") {
-      if (!allowed(BOARD))
-        throw new Error("Allow Projects in plugin access first.");
-      return adhoc.handle(c);
-    }
     if (c.type === "plugin.visible") {
       visible = c.visible;
       sync();
@@ -769,6 +760,11 @@ export function install(openWorkspace, emit, core, upload) {
   }
   return {
     handle,
+    async routeChat(input) {
+      if (!connection || !allowed(BOARD))
+        throw new Error("Allow Projects in plugin access or pick a model manually.");
+      return query(BOARD, "omp.route-chat", input, connection.signal);
+    },
     directory(list) {
       agents = list;
       adhoc.sync(allowed(BOARD), list);

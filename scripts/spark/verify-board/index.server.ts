@@ -10,6 +10,7 @@ import {
   tendHubs,
   writeNotes,
 } from "./server/board";
+import { run, VERIFY } from "./server/exec";
 import { readAudio, readImage } from "./server/media";
 import { readOmpAgentTitles, readOmpDefaultModel } from "./server/omp-meta";
 import { desktopPreferences } from "./server/preferences";
@@ -29,6 +30,7 @@ import {
   prChecks,
   ompAgentTitles,
   ompDefaultModel,
+  ompRouteChat,
   sliceHistory,
 } from "./shared/rpc";
 
@@ -51,7 +53,7 @@ export default function contribute(server: PluginServerContext) {
       "Use verify hub-digest for current slices. Before selecting settings run verify hub-models (optional --provider ID) for live providers, exact model IDs and per-model thinking levels.",
       "Inspect with verify hub-model SLICE. Add --model ID or --thinking ID to change settings in place.",
       "Changing providers requires --provider ID --model ID --prompt TEXT and starts a turn in the same chat. Respect pauses and approval gates.",
-      "Start new slices with verify spawn --slice NAME --provider ID --model ID --thinking ID -- BRIEF.",
+      "Start new slices with verify spawn --slice NAME -- BRIEF. Let Router choose unless the user requests an override.",
       "Honor the exact provider. Verify each result with verify hub-model SLICE. Queued changes are pending.",
       "Paseo owns crash recovery. Never retry, resume, message or replace a stopped or recovering agent to restart it. Only the user may override a stop.",
     ].join("\n");
@@ -79,6 +81,14 @@ export default function contribute(server: PluginServerContext) {
   server.handle(notesWrite, writeNotes);
   server.handle(sliceHistory, readHistory);
   server.handle(prChecks, readPrChecks);
+  server.handle(ompRouteChat, async (input) => {
+    const result = await run(VERIFY, ["route-chat"], {
+      input: JSON.stringify(input),
+      timeoutMs: 45_000,
+    });
+    if (result.code) throw new Error(result.stderr.trim() || "Could not choose a model");
+    return JSON.parse(result.stdout);
+  });
   server.handle(ompDefaultModel, readOmpDefaultModel);
   server.handle(ompAgentTitles, readOmpAgentTitles);
   const stopTending = tendHubs(server);

@@ -75,6 +75,13 @@ From a project checkout, run `verify hub-digest` to see its open slices and `ver
 the live provider catalog. Use `verify hub-model SLICE` to check a chat's settings. A provider
 switch starts a turn and requires a continuation prompt.
 
+New chats and slices start with **Auto-routed**. On the first send, the composer shows the
+chosen model and thinking level. Follow-ups keep that choice unless you change it.
+On Spark, the OMP Jev router chooses a model from the
+available subscriptions for the task. Pick a provider and model in the New slice dialog to
+override it, or use `verify spawn --provider PROVIDER --model MODEL`. This doesn't change
+the orchestrator or existing chats. Installations without the OMP slice router use the OMP default.
+
 The Spark launcher needs `cc` to build its Linux signal guard on first use. New OMP sessions
 block accidental `kill` and `pkill` commands against the agent, its parents and peer agents.
 Use the job handle to stop a child. This is not a sandbox: static binaries and programs that

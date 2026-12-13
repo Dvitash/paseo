@@ -5,6 +5,7 @@ pub(crate) use pills::sent_pills;
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -38,7 +39,7 @@ const ROW_HEIGHT: f32 = 36.;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Provider {
+pub(crate) struct Provider {
     id: String,
     default_model: Option<String>,
     models: Vec<Model>,
@@ -55,21 +56,102 @@ struct Mode {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Model {
+pub(crate) struct Model {
     id: String,
     name: String,
     thinking: Vec<String>,
     default_thinking: Option<String>,
 }
 
+// This is a draft choice, not a daemon provider. Keep it available before the
+// first provider snapshot, and out of existing chats and session imports.
+static ROUTER: std::sync::LazyLock<Provider> = std::sync::LazyLock::new(|| Provider {
+    id: "router".into(),
+    default_model: None,
+    models: vec![Model {
+        id: "auto".into(),
+        name: "Auto-routed".into(),
+        thinking: Vec::new(),
+        default_thinking: None,
+    }],
+    modes: Vec::new(),
+    default_mode: None,
+});
+
+#[derive(Default, Deserialize)]
+pub(crate) struct ModelCatalog {
+    providers: Vec<Provider>,
+    #[serde(default)]
+    switching: bool,
+}
+
 #[derive(Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct Agent {
+pub(crate) struct ModelSelection {
     provider: String,
     model: Option<String>,
     mode: Option<String>,
     thinking: Option<String>,
     auto_thinking: Option<String>,
+}
+
+impl ModelSelection {
+    pub(crate) fn routed() -> Self {
+        Self {
+            provider: ROUTER.id.clone(),
+            model: Some(ROUTER.models[0].id.clone()),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn is_routed(&self) -> bool {
+        self.provider == "router"
+    }
+
+    fn session_provider(&self) -> &str {
+        if self.is_routed() {
+            "omp"
+        } else {
+            &self.provider
+        }
+    }
+
+    pub(crate) fn encode(&self, request: &mut Value) {
+        request["provider"] = json!(self.provider);
+        if let Some(mode) = &self.mode {
+            request["mode"] = json!(mode);
+        }
+        if let Some(model) = &self.model {
+            request["model"] = json!(model);
+        }
+        if let Some(thinking) = &self.thinking {
+            request["thinking"] = json!(thinking);
+        }
+    }
+
+    pub(crate) fn pick(&mut self, menu: Menu, choice: Choice) {
+        match menu {
+            Menu::Model => {
+                if self.provider != choice.detail.as_str() {
+                    self.mode = None;
+                    self.provider = choice.detail.to_string();
+                }
+                self.model = Some(choice.id);
+                self.thinking = None;
+                self.auto_thinking = None;
+            }
+            Menu::Effort => self.thinking = Some(choice.id),
+            Menu::Mode => self.mode = Some(choice.id),
+            Menu::Resume => unreachable!(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Agent {
+    #[serde(flatten)]
+    selection: ModelSelection,
     #[serde(default)]
     predictions: Vec<String>,
     #[serde(default)]
@@ -80,14 +162,14 @@ struct Agent {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Menu {
+pub(crate) enum Menu {
     Model,
     Effort,
     Mode,
     Resume,
 }
 
-struct Choice {
+pub(crate) struct Choice {
     id: String,
     title: SharedString,
     detail: SharedString,
@@ -106,7 +188,7 @@ impl Choice {
     }
 }
 
-struct Picker {
+pub(crate) struct Picker {
     menu: Menu,
     provider: Option<SharedString>,
     loading: bool,
@@ -133,6 +215,48 @@ impl Picker {
         if !self.matches.is_empty() {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
+    }
+}
+
+pub(crate) struct ModelPicker {
+    input: Entity<InputState>,
+    search: Entity<InputState>,
+    sender: Sender,
+    catalog: Rc<ModelCatalog>,
+    refreshing: bool,
+    picker: Option<Picker>,
+}
+
+impl ModelPicker {
+    pub(crate) fn new<T: PickerHost>(
+        input: &Entity<InputState>,
+        sender: Sender,
+        catalog: Rc<ModelCatalog>,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&search, |this, search, event, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(picker) = &mut this.menus_mut().picker
+            {
+                picker.filter(&search.read(cx).value());
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            input: input.clone(),
+            search,
+            sender,
+            catalog,
+            refreshing: false,
+            picker: None,
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.picker.is_some()
     }
 }
 
@@ -340,6 +464,7 @@ fn linux_clipboard() -> io::Result<Option<Paste>> {
 
 fn provider_name(id: &str) -> &str {
     match id {
+        "router" => "Router",
         "claude" => "Claude",
         "codex" => "Codex",
         "opencode" => "OpenCode",
@@ -367,19 +492,15 @@ pub struct Composer {
     draft: bool,
     sender: Sender,
     input: Entity<InputState>,
-    search: Entity<InputState>,
     agent: Agent,
-    providers: Vec<Provider>,
-    refreshing: bool,
-    picker: Option<Picker>,
+    menus: ModelPicker,
     files: Entity<FileInput>,
     context: Option<Value>,
     width: f32,
     pending: Option<&'static str>,
     notice: Option<SharedString>,
     audio: String,
-    switching: bool,
-    staged: Option<Agent>,
+    staged: Option<ModelSelection>,
 }
 
 impl Composer {
@@ -388,11 +509,11 @@ impl Composer {
         cwd: String,
         draft: bool,
         sender: Sender,
+        catalog: Rc<ModelCatalog>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).auto_grow(2, 8));
-        let search = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.notice = None;
@@ -400,43 +521,37 @@ impl Composer {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&search, |this, search, event, cx| {
-            if matches!(event, InputEvent::Change)
-                && let Some(picker) = &mut this.picker
-            {
-                picker.filter(&search.read(cx).value());
-                cx.notify();
-            }
-        })
-        .detach();
         Self {
             id,
             cwd,
             draft,
+            menus: ModelPicker::new(&input, sender.clone(), catalog, window, cx),
             sender,
             files: FileInput::new(&input, cx),
             input,
-            search,
             agent: Agent {
-                provider: "omp".into(),
+                selection: if draft {
+                    ModelSelection::routed()
+                } else {
+                    ModelSelection {
+                        provider: "omp".into(),
+                        ..Default::default()
+                    }
+                },
                 ..Default::default()
             },
-            providers: Vec::new(),
-            refreshing: false,
-            picker: None,
             context: None,
             width: MAX_WIDTH,
             pending: None,
             notice: None,
             audio: "idle".into(),
-            switching: false,
             staged: None,
         }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = if self.picker.is_some() {
-            &self.search
+        let target = if self.menus.is_open() {
+            &self.menus.search
         } else {
             &self.input
         };
@@ -444,7 +559,7 @@ impl Composer {
     }
 
     pub(crate) fn picker_open(&self) -> bool {
-        self.picker.is_some()
+        self.menus.is_open()
     }
 
     pub fn set_cwd(&mut self, cwd: &str, cx: &mut Context<Self>) {
@@ -452,14 +567,22 @@ impl Composer {
             return;
         }
         cwd.clone_into(&mut self.cwd);
-        if self.picker.as_ref().is_some_and(|p| p.menu == Menu::Resume) {
-            self.picker = None;
+        if self
+            .menus
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.menu == Menu::Resume)
+        {
+            self.menus.picker = None;
         }
         cx.notify();
     }
 
     pub fn import_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_picker(Menu::Resume, window, cx);
+        if self.pending.is_none() {
+            self.sender.send(json!({"type":"sessions", "id":self.id, "cwd":self.cwd, "provider":self.agent.selection.session_provider()}));
+            self.open_picker(Menu::Resume, window, cx);
+        }
     }
 
     pub fn attach_context(&mut self, file: Value, cx: &mut Context<Self>) {
@@ -484,42 +607,10 @@ impl Composer {
                 if self.agent == agent {
                     return;
                 }
-                if self.agent.provider != agent.provider {
+                if self.agent.selection.provider != agent.selection.provider {
                     self.staged = None;
                 }
                 self.agent = agent;
-            }
-            Some("models.refreshed") => self.refreshing = false,
-            Some("models") => {
-                let Ok(providers) = Vec::<Provider>::deserialize(&event["providers"]) else {
-                    return;
-                };
-                self.providers = providers;
-                self.switching = event["switching"] == true;
-                if self.draft
-                    && self.provider().is_none()
-                    && let Some(provider) = self.providers.first()
-                {
-                    self.agent.provider.clone_from(&provider.id);
-                    self.agent.model = None;
-                    self.agent.thinking = None;
-                    self.agent.mode = None;
-                }
-                if let Some(picker) = &self.picker
-                    && picker.menu != Menu::Resume
-                {
-                    let menu = picker.menu;
-                    let provider = picker
-                        .provider
-                        .clone()
-                        .filter(|p| self.providers.iter().any(|item| item.id == p.as_str()));
-                    let mut refreshed = self.new_picker(menu);
-                    if let Some(provider) = provider {
-                        refreshed.provider = Some(provider);
-                    }
-                    refreshed.filter(&self.search.read(cx).value());
-                    self.picker = Some(refreshed);
-                }
             }
             Some("sent" | "created") if self.pending.is_some() => {
                 self.staged = None;
@@ -531,7 +622,12 @@ impl Composer {
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
             Some("sessions") => {
-                let Some(picker) = self.picker.as_mut().filter(|p| p.menu == Menu::Resume) else {
+                let Some(picker) = self
+                    .menus
+                    .picker
+                    .as_mut()
+                    .filter(|p| p.menu == Menu::Resume)
+                else {
                     return;
                 };
                 picker.loading = false;
@@ -547,20 +643,19 @@ impl Composer {
                         ))
                     })
                     .collect();
-                picker.filter(&self.search.read(cx).value());
+                picker.filter(&self.menus.search.read(cx).value());
             }
             Some("error") => {
                 let command = event["command"].as_str();
-                if command == Some("adhoc.create") {
-                    // Keep typed text and attachments available for a draft retry.
-                    self.draft = true;
-                    self.staged = None;
-                    self.pending = None;
-                } else if command.is_none() || command == self.pending {
+                if command.is_none() || command == self.pending {
                     self.pending = None;
                 }
                 if command == Some("sessions")
-                    && self.picker.as_ref().is_some_and(|p| p.menu == Menu::Resume)
+                    && self
+                        .menus
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.menu == Menu::Resume)
                 {
                     self.close_picker(window, cx);
                 }
@@ -568,36 +663,6 @@ impl Composer {
             _ => return,
         }
         cx.notify();
-    }
-
-    // Picking another provider changes only this draft until the next send.
-    fn selection(&self) -> &Agent {
-        self.staged.as_ref().unwrap_or(&self.agent)
-    }
-
-    fn provider(&self) -> Option<&Provider> {
-        self.providers
-            .iter()
-            .find(|p| p.id == self.selection().provider)
-    }
-
-    fn model(&self) -> Option<&Model> {
-        let provider = self.provider()?;
-        let id = self.selection().model.as_ref().or_else(|| {
-            if self.draft {
-                None
-            } else {
-                provider.default_model.as_ref()
-            }
-        })?;
-        provider.models.iter().find(|m| &m.id == id)
-    }
-
-    fn effort(&self) -> Option<&str> {
-        self.selection()
-            .thinking
-            .as_deref()
-            .or_else(|| self.model()?.default_thinking.as_deref())
     }
 
     fn mode(&self) -> Option<&Mode> {
@@ -622,7 +687,10 @@ impl Composer {
 
     fn set_mode(&mut self, id: String) {
         if self.draft || self.staged.is_some() {
-            self.staged.as_mut().unwrap_or(&mut self.agent).mode = Some(id);
+            self.staged
+                .as_mut()
+                .unwrap_or(&mut self.agent.selection)
+                .mode = Some(id);
         } else {
             self.sender
                 .send(json!({"type":"configure", "id":self.id, "mode":id}));
@@ -644,16 +712,135 @@ impl Composer {
         cx.stop_propagation();
         cx.notify();
     }
+}
+
+impl PickerHost for Composer {
+    fn menus(&self) -> &ModelPicker {
+        &self.menus
+    }
+    fn menus_mut(&mut self) -> &mut ModelPicker {
+        &mut self.menus
+    }
+    fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    fn draft(&self) -> bool {
+        self.draft
+    }
+    fn selection(&self) -> &ModelSelection {
+        self.staged.as_ref().unwrap_or(&self.agent.selection)
+    }
+    fn current_mode(&self) -> Option<&str> {
+        self.mode().map(|m| m.id.as_str())
+    }
+    fn pick(&mut self, menu: Menu, choice: Choice) {
+        match menu {
+            Menu::Model | Menu::Effort if self.draft => self.agent.selection.pick(menu, choice),
+            Menu::Model if choice.detail.as_str() != self.agent.selection.provider => {
+                // Picking another provider changes only this draft until the next send.
+                let mut staged = ModelSelection::default();
+                staged.pick(menu, choice);
+                self.staged = Some(staged);
+            }
+            Menu::Model => {
+                self.staged = None;
+                self.sender
+                    .send(json!({"type":"configure", "id":self.id, "model":choice.id}));
+            }
+            Menu::Effort => {
+                if let Some(staged) = &mut self.staged {
+                    staged.pick(menu, choice);
+                } else {
+                    self.sender
+                        .send(json!({"type":"configure", "id":self.id, "thinking":choice.id}));
+                }
+            }
+            Menu::Mode => self.set_mode(choice.id),
+            Menu::Resume => {
+                self.pending = Some("resume");
+                self.sender.send(json!({"type":"resume", "id":self.id, "cwd":self.cwd, "provider":self.agent.selection.session_provider(), "sessionId":choice.id}));
+            }
+        }
+    }
+}
+
+// The host owns its form state and decides how to apply a pick. Model discovery,
+// focus, keyboard handling and rendering are identical for chat and New slice.
+pub(crate) trait PickerHost: Sized + 'static {
+    fn menus(&self) -> &ModelPicker;
+    fn menus_mut(&mut self) -> &mut ModelPicker;
+    fn selection(&self) -> &ModelSelection;
+    fn busy(&self) -> bool;
+    fn draft(&self) -> bool;
+    fn pick(&mut self, menu: Menu, choice: Choice);
+    fn current_mode(&self) -> Option<&str> {
+        None
+    }
+    fn set_catalog(&mut self, catalog: Rc<ModelCatalog>, cx: &mut Context<Self>) {
+        self.menus_mut().catalog = catalog;
+        if let Some(picker) = &self.menus().picker
+            && picker.menu != Menu::Resume
+        {
+            let mut refreshed = self.new_picker(picker.menu);
+            if let Some(provider) = &picker.provider
+                && self.providers().any(|p| p.id == provider.as_str())
+            {
+                refreshed.provider = Some(provider.clone());
+            }
+            refreshed.filter(&self.menus().search.read(cx).value());
+            self.menus_mut().picker = Some(refreshed);
+        }
+        cx.notify();
+    }
+
+    fn refreshed(&mut self, cx: &mut Context<Self>) {
+        if self.menus().refreshing {
+            self.menus_mut().refreshing = false;
+            cx.notify();
+        }
+    }
+
+    fn providers(&self) -> impl Iterator<Item = &Provider> {
+        let catalog = &self.menus().catalog;
+        let draft = self.draft();
+        draft.then(|| &*ROUTER).into_iter().chain(
+            catalog
+                .providers
+                .iter()
+                .filter(move |p| draft || catalog.switching || p.id == self.selection().provider),
+        )
+    }
+
+    fn provider(&self) -> Option<&Provider> {
+        self.providers().find(|p| p.id == self.selection().provider)
+    }
+
+    fn model(&self) -> Option<&Model> {
+        let provider = self.provider()?;
+        let id = self.selection().model.as_ref().or_else(|| {
+            if self.draft() {
+                None
+            } else {
+                provider.default_model.as_ref()
+            }
+        })?;
+        provider.models.iter().find(|m| &m.id == id)
+    }
+
+    fn effort(&self) -> Option<&str> {
+        self.selection()
+            .thinking
+            .as_deref()
+            .or_else(|| self.model()?.default_thinking.as_deref())
+    }
 
     fn new_picker(&self, menu: Menu) -> Picker {
         let mut choices = Vec::new();
         match menu {
             Menu::Model => {
-                for provider in &self.providers {
-                    if self.draft || self.switching || provider.id == self.agent.provider {
-                        for model in &provider.models {
-                            choices.push(Choice::new(&model.id, &model.name, &provider.id));
-                        }
+                for provider in self.providers() {
+                    for model in &provider.models {
+                        choices.push(Choice::new(&model.id, &model.name, &provider.id));
                     }
                 }
             }
@@ -680,7 +867,13 @@ impl Composer {
         }
         Picker {
             menu,
-            provider: (menu == Menu::Model).then(|| self.selection().provider.clone().into()),
+            provider: (menu == Menu::Model).then(|| {
+                self.provider()
+                    .or_else(|| self.providers().next())
+                    .map_or(&self.selection().provider, |p| &p.id)
+                    .clone()
+                    .into()
+            }),
             loading: menu == Menu::Resume,
             matches: Vec::new(),
             choices,
@@ -690,37 +883,36 @@ impl Composer {
     }
 
     fn open_picker(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.busy() {
             return;
         }
         let placeholder = match menu {
             Menu::Model => "Search models...",
             Menu::Effort => "Search thinking levels...",
             Menu::Mode => "Search modes...",
-            Menu::Resume => {
-                self.sender.send(json!({"type":"sessions", "id":self.id, "cwd":self.cwd, "provider":self.agent.provider}));
-                "Resume session · search by title or ID"
-            }
+            Menu::Resume => "Resume session · search by title or ID",
         };
         let mut picker = self.new_picker(menu);
         picker.filter("");
-        self.picker = Some(picker);
-        self.search.update(cx, |input, cx| {
+        self.menus_mut().picker = Some(picker);
+        self.menus().search.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value("", window, cx);
+            input.focus(window, cx);
         });
-        self.focus(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker = None;
-        self.focus(window, cx);
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menus_mut().picker = None;
+        self.menus()
+            .input
+            .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let Some(picker) = &mut self.picker else {
+        let Some(picker) = &mut self.menus_mut().picker else {
             return;
         };
         let count = picker.matches.len();
@@ -736,50 +928,387 @@ impl Composer {
     }
 
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = &self.picker else { return };
+        let Some(picker) = &mut self.menus_mut().picker else {
+            return;
+        };
         let Some(&ix) = picker.matches.get(index) else {
             return;
         };
-        let choice = &picker.choices[ix];
-        match picker.menu {
-            Menu::Model => {
-                if self.draft {
-                    if self.agent.provider != choice.detail.as_str() {
-                        self.agent.mode = None;
-                    }
-                    self.agent.provider = choice.detail.to_string();
-                    self.agent.model = Some(choice.id.clone());
-                    self.agent.thinking = None;
-                } else if choice.detail.as_str() != self.agent.provider {
-                    self.staged = Some(Agent {
-                        provider: choice.detail.to_string(),
-                        model: Some(choice.id.clone()),
-                        ..Default::default()
-                    });
-                } else {
-                    self.staged = None;
-                    self.sender
-                        .send(json!({"type":"configure", "id":self.id, "model":choice.id}));
-                }
-            }
-            Menu::Effort => {
-                if self.draft || self.staged.is_some() {
-                    self.staged.as_mut().unwrap_or(&mut self.agent).thinking =
-                        Some(choice.id.clone());
-                } else {
-                    self.sender
-                        .send(json!({"type":"configure", "id":self.id, "thinking":choice.id}));
-                }
-            }
-            Menu::Mode => self.set_mode(choice.id.clone()),
-            Menu::Resume => {
-                self.pending = Some("resume");
-                self.sender.send(json!({"type":"resume", "id":self.id, "cwd":self.cwd, "provider":self.agent.provider, "sessionId":choice.id}));
-            }
-        }
+        let menu = picker.menu;
+        let choice = picker.choices.swap_remove(ix);
+        self.pick(menu, choice);
         self.close_picker(window, cx);
     }
 
+    fn choice_row(&self, picker: &Picker, row: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let choice = &picker.choices[picker.matches[row]];
+        let current = match picker.menu {
+            Menu::Model => {
+                choice.detail.as_str() == self.selection().provider
+                    && self.model().is_some_and(|m| m.id == choice.id)
+            }
+            Menu::Effort => self.effort() == Some(&choice.id),
+            Menu::Mode => self.current_mode() == Some(&choice.id),
+            Menu::Resume => false,
+        };
+        div()
+            .id(("composer-choice", row))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(ROW_HEIGHT))
+            .px(px(12.))
+            .when(row == picker.cursor, |el| el.bg(rgb(SELECTED)))
+            .hover(|el| el.bg(rgb(SELECTED)))
+            .cursor_pointer()
+            .when(picker.menu == Menu::Model, |el| {
+                el.child(icon(provider_icon(&choice.detail), 14.).text_color(rgb(SOFT)))
+            })
+            .when(picker.menu == Menu::Mode, |el| {
+                el.child(icon("shield-check", 14.).text_color(rgb(SOFT)))
+            })
+            .child(div().min_w_0().truncate().child(choice.title.clone()))
+            .when(
+                picker.menu == Menu::Model || !choice.detail.is_empty(),
+                |el| {
+                    let detail = if picker.menu == Menu::Model {
+                        if self.menus().search.read(cx).text().len() == 0 {
+                            choice.id.clone().into()
+                        } else {
+                            provider_name(&choice.detail).to_owned().into()
+                        }
+                    } else {
+                        choice.detail.clone()
+                    };
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(SOFT))
+                            .child(detail),
+                    )
+                },
+            )
+            .when(current, |el| {
+                el.child(div().flex_1())
+                    .child(icon("check", 14.).text_color(rgb(SOFT)))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(row, window, cx)))
+    }
+
+    fn render_picker(
+        &self,
+        picker: &Picker,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<Self> {
+        let n = picker.matches.len();
+        let models = picker.menu == Menu::Model;
+        let width = match picker.menu {
+            Menu::Model | Menu::Resume => 560_f32,
+            Menu::Effort | Menu::Mode => 260.,
+        }
+        .min(window.viewport_size().width / px(1.) - 16.);
+        let height = if models {
+            342.
+        } else {
+            ROW_HEIGHT * n.clamp(1, 8) as f32
+        }
+        .min((window.viewport_size().height / px(1.) - 140.).max(ROW_HEIGHT));
+        let message = if picker.loading {
+            "Loading sessions…"
+        } else if picker.menu == Menu::Resume && picker.choices.is_empty() {
+            "No sessions in this workspace"
+        } else {
+            "No matches"
+        };
+        let searching = self.menus().search.read(cx).text().len() > 0;
+        let mut content = div().flex().h(px(height)).w_full().min_h_0();
+        if models {
+            let mut providers = div()
+                .id("model-providers")
+                .flex_none()
+                .w(px((width * 0.345).min(192.)))
+                .border_r_1()
+                .border_color(rgb(LINE))
+                .overflow_y_scroll();
+            for (ix, provider) in self.providers().enumerate() {
+                let id = provider.id.clone();
+                let selected = !searching && picker.provider.as_ref().is_some_and(|p| p == &id);
+                providers = providers.child(
+                    div()
+                        .id(("provider", ix))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(ROW_HEIGHT))
+                        .px(px(12.))
+                        .when(selected, |el| el.bg(rgb(SELECTED)))
+                        .hover(|el| el.bg(rgb(SELECTED)))
+                        .cursor_pointer()
+                        .child(icon(provider_icon(&id), 14.).text_color(rgb(SOFT)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(provider_name(&id).to_owned()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let Some(picker) = &mut this.menus_mut().picker else {
+                                return;
+                            };
+                            picker.provider = Some(id.clone().into());
+                            picker.filter("");
+                            this.menus().search.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+            content = content.child(providers);
+        }
+        let mut results = div().min_w_0().flex_1().flex().flex_col();
+        if let Some(provider) = &picker.provider {
+            let heading = if searching {
+                "Search results"
+            } else {
+                provider_name(provider)
+            };
+            results = results.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(12.))
+                    .text_size(px(12.))
+                    .child(heading.to_owned()),
+            );
+        }
+        if n == 0 {
+            results = results.child(
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .text_color(rgb(SOFT))
+                    .child(message),
+            );
+        } else {
+            results = results.child(
+                uniform_list(
+                    "composer-choices",
+                    n,
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        let Some(picker) = &this.menus().picker else {
+                            return vec![];
+                        };
+                        range.map(|row| this.choice_row(picker, row, cx)).collect()
+                    }),
+                )
+                .track_scroll(picker.scroll.clone())
+                .w_full()
+                .min_h_0()
+                .flex_1(),
+            );
+        }
+        let panel = div()
+            .id("composer-picker")
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(8.))
+            .bg(rgb(BG))
+            .text_size(px(14.))
+            .text_color(rgb(FG))
+            .border_1()
+            .border_color(rgb(LINE))
+            .shadow_md()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menus_mut().picker = None;
+                cx.notify();
+            }))
+            .capture_action(cx.listener(|this, _: &input::MoveUp, _, cx| this.step(-1, cx)))
+            .capture_action(cx.listener(|this, _: &input::MoveDown, _, cx| this.step(1, cx)))
+            .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
+                cx.stop_propagation();
+                this.close_picker(window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
+                cx.stop_propagation();
+                if let Some(picker) = &this.menus().picker {
+                    this.choose(picker.cursor, window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .h(px(48.))
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(icon("search", 14.).text_color(rgb(DIM)))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.menus().search)
+                                .appearance(false)
+                                .p_0()
+                                .text_size(px(14.))
+                                .text_color(rgb(FG)),
+                        ),
+                    )
+                    .when(models, |bar| {
+                        let refreshing = self.menus().refreshing;
+                        bar.child(
+                            div()
+                                .id("refresh-providers")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(28.))
+                                .rounded(px(6.))
+                                .when(!refreshing, |el| {
+                                    el.cursor_pointer().hover(|el| el.bg(rgb(SELECTED)))
+                                })
+                                .child(if refreshing {
+                                    spinner("refresh-providers-spin", 14., SOFT)
+                                } else {
+                                    icon("rotate-ccw", 14.)
+                                        .text_color(rgb(SOFT))
+                                        .into_any_element()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.menus().refreshing {
+                                        this.menus_mut().refreshing = true;
+                                        this.menus()
+                                            .sender
+                                            .send(json!({"type":"providers.refresh"}));
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .child(content.child(results))
+            .with_animation(
+                "picker-enter",
+                Animation::new(Duration::from_millis(110)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t),
+            );
+        deferred(
+            anchored()
+                .anchor(Corner::BottomLeft)
+                .offset(point(px(0.), px(-5.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(panel),
+        )
+        .with_priority(1)
+    }
+
+    fn model_buttons(&self, bar: Div, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+        let model = self.model();
+        let model_label = model
+            .map(|m| m.name.as_str())
+            .or(self.selection().model.as_deref())
+            .unwrap_or("Select model");
+        let bar = bar.child(self.menu_button(Menu::Model, model_label, width, window, cx));
+        if !model.is_some_and(|m| !m.thinking.is_empty()) {
+            return bar;
+        }
+        let effort = self.effort().unwrap_or("default");
+        let mut effort_label = display_effort(effort);
+        if effort == "auto"
+            && let Some(actual) = &self.selection().auto_thinking
+        {
+            effort_label.push_str(" · ");
+            effort_label.push_str(&display_effort(actual));
+        }
+        bar.child(self.menu_button(Menu::Effort, &effort_label, width, window, cx))
+    }
+
+    fn menu_button(
+        &self,
+        menu: Menu,
+        label: &str,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (id, hint, glyph) = match menu {
+            Menu::Model => (
+                "model",
+                "Select model",
+                provider_icon(&self.selection().provider),
+            ),
+            Menu::Effort => ("effort", "Thinking effort", "brain"),
+            Menu::Mode => (
+                "mode",
+                "Permission mode · Shift+Tab to cycle",
+                "shield-check",
+            ),
+            Menu::Resume => unreachable!(),
+        };
+        let open = self.menus().picker.as_ref().filter(|p| p.menu == menu);
+        let show_label = match menu {
+            Menu::Model => width >= 250.,
+            Menu::Mode => width >= 390.,
+            _ => width >= 480.,
+        };
+        let show_icon = !show_label
+            || menu != Menu::Model
+            || self.model().is_some()
+            || self.selection().model.is_some();
+        let button = control(id, hint)
+            .min_w(px(28.))
+            .max_w(px(if menu == Menu::Model { 265. } else { 180. }))
+            .when(!show_label, |el| el.w(px(28.)).px_0())
+            .when(open.is_some(), |el| el.bg(rgb(SELECTED)))
+            .when(show_icon, |el| el.child(icon(glyph, 16.)))
+            .when(show_label, |el| {
+                el.child(div().min_w_0().truncate().child(label.to_owned()))
+            })
+            .when(width >= 480., |el| el.child(icon("chevron-down", 14.)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let was_open = open.is_some();
+                    move |this, _, window, cx| {
+                        window.prevent_default();
+                        if was_open {
+                            this.close_picker(window, cx);
+                        } else {
+                            this.open_picker(menu, window, cx);
+                        }
+                    }
+                }),
+            );
+        div()
+            .relative()
+            .flex()
+            .min_w(px(28.))
+            .child(button)
+            .when_some(open, |el, picker| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .child(self.render_picker(picker, window, cx)),
+                )
+            })
+    }
+}
+
+impl Composer {
     fn attach(
         &mut self,
         paths: impl IntoIterator<Item = PathBuf>,
@@ -853,12 +1382,12 @@ impl Composer {
             if self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
             } else if command == "/resume" {
-                self.open_picker(Menu::Resume, window, cx);
-            } else if self.draft || self.agent.provider != "omp" {
+                self.import_session(window, cx);
+            } else if self.draft || self.agent.selection.provider != "omp" {
                 self.notice = Some("Fork is available in an existing OMP chat".into());
             } else {
                 self.pending = Some("fork");
-                self.sender.send(json!({"type":"fork", "id":self.id, "cwd":self.cwd, "provider":self.agent.provider}));
+                self.sender.send(json!({"type":"fork", "id":self.id, "cwd":self.cwd, "provider":self.agent.selection.provider}));
             }
         } else {
             let kind = if self.draft { "create" } else { "send" };
@@ -868,20 +1397,10 @@ impl Composer {
                 request["queue"] = Value::Bool(true);
             }
             if self.draft || self.staged.is_some() {
-                let selected = self.selection();
                 request["cwd"] = json!(self.cwd);
-                request["provider"] = json!(selected.provider);
+                self.selection().encode(&mut request);
                 if let Some(context) = &self.context {
                     request["context"] = context.clone();
-                }
-                if let Some(mode) = &selected.mode {
-                    request["mode"] = json!(mode);
-                }
-                if let Some(model) = &selected.model {
-                    request["model"] = json!(model);
-                }
-                if let Some(thinking) = &selected.thinking {
-                    request["thinking"] = json!(thinking);
                 }
             }
             self.pending = Some(kind);
@@ -940,282 +1459,9 @@ impl Composer {
             cx.stop_propagation();
         }
     }
+}
 
-    fn choice_row(&self, picker: &Picker, row: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let choice = &picker.choices[picker.matches[row]];
-        let current = match picker.menu {
-            Menu::Model => {
-                choice.detail.as_str() == self.selection().provider
-                    && self.model().is_some_and(|m| m.id == choice.id)
-            }
-            Menu::Effort => self.effort() == Some(&choice.id),
-            Menu::Mode => self.mode().is_some_and(|m| m.id == choice.id),
-            Menu::Resume => false,
-        };
-        div()
-            .id(("composer-choice", row))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(ROW_HEIGHT))
-            .px(px(12.))
-            .when(row == picker.cursor, |el| el.bg(rgb(SELECTED)))
-            .hover(|el| el.bg(rgb(SELECTED)))
-            .cursor_pointer()
-            .when(picker.menu == Menu::Model, |el| {
-                el.child(icon(provider_icon(&choice.detail), 14.).text_color(rgb(SOFT)))
-            })
-            .when(picker.menu == Menu::Mode, |el| {
-                el.child(icon("shield-check", 14.).text_color(rgb(SOFT)))
-            })
-            .child(div().min_w_0().truncate().child(choice.title.clone()))
-            .when(
-                picker.menu == Menu::Model || !choice.detail.is_empty(),
-                |el| {
-                    let detail = if picker.menu == Menu::Model {
-                        if self.search.read(cx).text().len() == 0 {
-                            choice.id.clone().into()
-                        } else {
-                            provider_name(&choice.detail).to_owned().into()
-                        }
-                    } else {
-                        choice.detail.clone()
-                    };
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(SOFT))
-                            .child(detail),
-                    )
-                },
-            )
-            .when(current, |el| {
-                el.child(div().flex_1())
-                    .child(icon("check", 14.).text_color(rgb(SOFT)))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(row, window, cx)))
-    }
-
-    fn render_picker(
-        &self,
-        picker: &Picker,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let n = picker.matches.len();
-        let models = picker.menu == Menu::Model;
-        let width = match picker.menu {
-            Menu::Model | Menu::Resume => 560_f32,
-            Menu::Effort | Menu::Mode => 260.,
-        }
-        .min(window.viewport_size().width / px(1.) - 16.);
-        let height = if models {
-            342.
-        } else {
-            ROW_HEIGHT * n.clamp(1, 8) as f32
-        }
-        .min((window.viewport_size().height / px(1.) - 140.).max(ROW_HEIGHT));
-        let message = if picker.loading {
-            "Loading sessions…"
-        } else if picker.menu == Menu::Resume && picker.choices.is_empty() {
-            "No sessions in this workspace"
-        } else {
-            "No matches"
-        };
-        let searching = self.search.read(cx).text().len() > 0;
-        let mut content = div().flex().h(px(height)).w_full().min_h_0();
-        if models {
-            let mut providers = div()
-                .id("model-providers")
-                .flex_none()
-                .w(px((width * 0.345).min(192.)))
-                .border_r_1()
-                .border_color(rgb(LINE))
-                .overflow_y_scroll();
-            for (ix, provider) in self.providers.iter().enumerate() {
-                if !self.draft && !self.switching && self.agent.provider != provider.id {
-                    continue;
-                }
-                let id = provider.id.clone();
-                let selected = !searching && picker.provider.as_ref().is_some_and(|p| p == &id);
-                providers = providers.child(
-                    div()
-                        .id(("provider", ix))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(ROW_HEIGHT))
-                        .px(px(12.))
-                        .when(selected, |el| el.bg(rgb(SELECTED)))
-                        .hover(|el| el.bg(rgb(SELECTED)))
-                        .cursor_pointer()
-                        .child(icon(provider_icon(&id), 14.).text_color(rgb(SOFT)))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(provider_name(&id).to_owned()),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let Some(picker) = &mut this.picker else {
-                                return;
-                            };
-                            picker.provider = Some(id.clone().into());
-                            picker.filter("");
-                            this.search.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
-                            cx.notify();
-                        })),
-                );
-            }
-            content = content.child(providers);
-        }
-        let mut results = div().min_w_0().flex_1().flex().flex_col();
-        if let Some(provider) = &picker.provider {
-            let heading = if searching {
-                "Search results"
-            } else {
-                provider_name(provider)
-            };
-            results = results.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(ROW_HEIGHT))
-                    .px(px(12.))
-                    .text_size(px(12.))
-                    .child(heading.to_owned()),
-            );
-        }
-        if n == 0 {
-            results = results.child(
-                div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .text_color(rgb(SOFT))
-                    .child(message),
-            );
-        } else {
-            results = results.child(
-                uniform_list(
-                    "composer-choices",
-                    n,
-                    cx.processor(|this, range: Range<usize>, _, cx| {
-                        let Some(picker) = &this.picker else {
-                            return vec![];
-                        };
-                        range.map(|row| this.choice_row(picker, row, cx)).collect()
-                    }),
-                )
-                .track_scroll(picker.scroll.clone())
-                .w_full()
-                .min_h_0()
-                .flex_1(),
-            );
-        }
-        let panel = div()
-            .id("composer-picker")
-            .w(px(width))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(8.))
-            .bg(rgb(BG))
-            .text_size(px(14.))
-            .text_color(rgb(FG))
-            .border_1()
-            .border_color(rgb(LINE))
-            .shadow_md()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.picker = None;
-                cx.notify();
-            }))
-            .capture_action(cx.listener(|this, _: &input::MoveUp, _, cx| this.step(-1, cx)))
-            .capture_action(cx.listener(|this, _: &input::MoveDown, _, cx| this.step(1, cx)))
-            .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
-                cx.stop_propagation();
-                this.close_picker(window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
-                cx.stop_propagation();
-                if let Some(picker) = &this.picker {
-                    this.choose(picker.cursor, window, cx);
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(px(48.))
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(icon("search", 14.).text_color(rgb(DIM)))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search)
-                                .appearance(false)
-                                .p_0()
-                                .text_size(px(14.))
-                                .text_color(rgb(FG)),
-                        ),
-                    )
-                    .when(models, |bar| {
-                        let refreshing = self.refreshing;
-                        bar.child(
-                            div()
-                                .id("refresh-providers")
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .size(px(28.))
-                                .rounded(px(6.))
-                                .when(!refreshing, |el| {
-                                    el.cursor_pointer().hover(|el| el.bg(rgb(SELECTED)))
-                                })
-                                .child(if refreshing {
-                                    spinner("refresh-providers-spin", 14., SOFT)
-                                } else {
-                                    icon("rotate-ccw", 14.)
-                                        .text_color(rgb(SOFT))
-                                        .into_any_element()
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.refreshing {
-                                        this.refreshing = true;
-                                        this.sender.send(json!({"type":"providers.refresh"}));
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }),
-            )
-            .child(content.child(results))
-            .with_animation(
-                "picker-enter",
-                Animation::new(Duration::from_millis(110)).with_easing(ease_out_quint()),
-                |el, t| el.opacity(t),
-            );
-        deferred(
-            anchored()
-                .anchor(Corner::BottomLeft)
-                .offset(point(px(0.), px(-5.)))
-                .snap_to_window_with_margin(px(8.))
-                .child(panel),
-        )
-        .with_priority(1)
-    }
-
+impl Composer {
     fn features(&self, mut bar: Div, cx: &Context<Self>) -> Div {
         if self.draft || self.staged.is_some() || self.width < 500. {
             return bar;
@@ -1336,70 +1582,31 @@ impl Composer {
             .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
             .child(gpui::img(ring.clone()).size(px(16.)))
     }
+}
 
-    fn menu_button(&self, menu: Menu, label: &str, window: &Window, cx: &mut Context<Self>) -> Div {
-        let (id, hint, glyph) = match menu {
-            Menu::Model => (
-                "model",
-                "Select model",
-                provider_icon(&self.selection().provider),
-            ),
-            Menu::Effort => ("effort", "Thinking effort", "brain"),
-            Menu::Mode => (
-                "mode",
-                "Permission mode · Shift+Tab to cycle",
-                "shield-check",
-            ),
-            Menu::Resume => unreachable!(),
-        };
-        let open = self.picker.as_ref().filter(|p| p.menu == menu);
-        let show_label = match menu {
-            Menu::Model => self.width >= 250.,
-            Menu::Mode => self.width >= 390.,
-            _ => self.width >= 480.,
-        };
-        let show_icon = !show_label
-            || menu != Menu::Model
-            || self.model().is_some()
-            || self.selection().model.is_some();
-        let button = control(id, hint)
-            .min_w(px(28.))
-            .max_w(px(if menu == Menu::Model { 265. } else { 180. }))
-            .when(!show_label, |el| el.w(px(28.)).px_0())
-            .when(open.is_some(), |el| el.bg(rgb(SELECTED)))
-            .when(show_icon, |el| el.child(icon(glyph, 16.)))
-            .when(show_label, |el| {
-                el.child(div().min_w_0().truncate().child(label.to_owned()))
-            })
-            .when(self.width >= 480., |el| el.child(icon("chevron-down", 14.)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener({
-                    let was_open = open.is_some();
-                    move |this, _, window, cx| {
-                        window.prevent_default();
-                        if was_open {
-                            this.close_picker(window, cx);
-                        } else {
-                            this.open_picker(menu, window, cx);
-                        }
-                    }
-                }),
-            );
-        div()
-            .relative()
-            .flex()
-            .min_w(px(28.))
-            .child(button)
-            .when_some(open, |el, picker| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .child(self.render_picker(picker, window, cx)),
-                )
-            })
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    #[test]
+    fn switching_back_to_routing_clears_manual_settings_and_keeps_imports_real() {
+        let mut draft = ModelSelection::routed();
+        draft.pick(Menu::Model, Choice::new("test-model", "Test", "codex"));
+        draft.pick(Menu::Effort, Choice::new("high", "High", ""));
+        draft.pick(Menu::Mode, Choice::new("plan", "Plan", ""));
+        assert_eq!(draft.session_provider(), "codex");
+        let mut request = json!({});
+        draft.encode(&mut request);
+        assert_eq!(
+            request,
+            json!({"provider":"codex", "model":"test-model", "thinking":"high", "mode":"plan"})
+        );
+
+        draft.pick(Menu::Model, Choice::new("auto", "Auto-routed", "router"));
+        let mut request = json!({});
+        draft.encode(&mut request);
+        assert_eq!(request, json!({"provider":"router", "model":"auto"}));
+        assert_eq!(draft.session_provider(), "omp");
     }
 }
 
@@ -1486,22 +1693,9 @@ impl Render for Composer {
         let ready = self.ready(cx);
         let prediction = self.prediction(window, cx);
         let len = self.input.read(cx).text().len();
-        let model = self.model();
-        let model_label = model
-            .map(|m| m.name.as_str())
-            .or(self.selection().model.as_deref())
-            .unwrap_or("Select model");
-        let effort = self.effort().unwrap_or("default");
-        let mut effort_label = display_effort(effort);
-        if effort == "auto"
-            && let Some(actual) = &self.selection().auto_thinking
-        {
-            effort_label.push_str(" · ");
-            effort_label.push_str(&display_effort(actual));
-        }
-        let has_effort = model.is_some_and(|m| !m.thinking.is_empty());
-        let has_mode = (!self.draft || model.is_some() || self.agent.mode.is_some())
-            && self.provider().is_some_and(|p| !p.modes.is_empty());
+        let has_mode =
+            (!self.draft || self.model().is_some() || self.agent.selection.mode.is_some())
+                && self.provider().is_some_and(|p| !p.modes.is_empty());
         let mode_label = self
             .mode()
             .map(|m| m.name.as_str())
@@ -1590,7 +1784,7 @@ impl Render for Composer {
             .gap(px(10.))
             .rounded(px(16.))
             .border_1()
-            .border_color(rgb(if focused || self.picker.is_some() {
+            .border_color(rgb(if focused || self.menus.is_open() {
                 BUBBLE
             } else {
                 BORDER
@@ -1602,7 +1796,7 @@ impl Render for Composer {
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.attach(files.paths().iter().cloned(), window, cx);
             }));
-        if self.picker.is_none() && focused && (1..=7).contains(&len) && self.pending.is_none() {
+        if !self.menus.is_open() && focused && (1..=7).contains(&len) && self.pending.is_none() {
             let text = self.input.read(cx).value();
             let mut commands = div().flex().gap_2();
             let mut visible = false;
@@ -1612,7 +1806,8 @@ impl Render for Composer {
                 ("/clear", "Clear context, keep this session"),
             ] {
                 if name.starts_with(text.as_str())
-                    && (name == "/resume" || (!self.draft && self.agent.provider == "omp"))
+                    && (name == "/resume"
+                        || (!self.draft && self.agent.selection.provider == "omp"))
                 {
                     visible = true;
                     commands = commands.child(
@@ -1711,16 +1906,18 @@ impl Render for Composer {
                     .child(icon("plus", 16.))
                     .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
             )
-            .child(self.menu_button(Menu::Model, model_label, window, cx))
-            .when(has_effort, |bar| {
-                bar.child(self.menu_button(Menu::Effort, &effort_label, window, cx))
-            })
+            .map(|bar| self.model_buttons(bar, self.width, window, cx))
             .when(has_mode, |bar| {
-                bar.child(self.menu_button(Menu::Mode, mode_label, window, cx))
+                bar.child(self.menu_button(Menu::Mode, mode_label, self.width, window, cx))
             })
             .map(|bar| self.features(bar, cx))
             .child(div().flex_1());
-        if let Some(picker) = self.picker.as_ref().filter(|p| p.menu == Menu::Resume) {
+        if let Some(picker) = self
+            .menus
+            .picker
+            .as_ref()
+            .filter(|p| p.menu == Menu::Resume)
+        {
             bar = bar.child(
                 div()
                     .absolute()

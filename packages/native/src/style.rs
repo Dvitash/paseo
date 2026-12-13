@@ -150,6 +150,7 @@ impl AssetSource for Assets {
 
 pub fn provider_icon(provider: &str) -> &'static str {
     match provider {
+        "router" => "git-branch",
         "omp" => "omp",
         "codex" => "codex",
         "claude" => "claude",

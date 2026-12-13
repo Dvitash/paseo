@@ -141,6 +141,7 @@ export async function act({ repo, action }: RpcInput<typeof boardAct>) {
           [
             "spawn",
             "--json",
+            ...(action.provider ? ["--provider", action.provider] : []),
             ...(action.model ? ["--model", action.model] : []),
             ...(action.thinking ? ["--thinking", action.thinking] : []),
             ...files.flatMap((f) => ["--file", f]),

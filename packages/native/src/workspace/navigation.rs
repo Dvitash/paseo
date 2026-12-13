@@ -1,4 +1,4 @@
-use super::{BOARD, Context, NavigationDirection, Window, Workspace};
+use super::{BOARD, Context, NavigationDirection, PickerHost, Window, Workspace};
 use std::collections::VecDeque;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +120,7 @@ impl Workspace {
             }
         } else if let Some(prompt) = self.slice_prompt.as_ref().filter(|_| self.board_visible) {
             if back {
-                prompt.update(cx, |p, c| p.dismiss(c));
+                prompt.update(cx, |p, c| p.dismiss(w, c));
             }
         } else if let Some(view) = self
             .active_conversation()

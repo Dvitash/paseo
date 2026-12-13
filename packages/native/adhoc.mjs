@@ -59,7 +59,7 @@ function terminalRow({ id, cwd, name, title, activity }) {
   };
 }
 
-export function installAdhoc(core, emit, query, openWorkspace) {
+export function installAdhoc(core, emit, query) {
   let session, poll, timer;
   let agents = [],
     terminals = [],
@@ -147,28 +147,6 @@ export function installAdhoc(core, emit, query, openWorkspace) {
     publish();
   }
 
-  async function defaultModel(signal) {
-    const { model } = await query(BOARD, "omp.default-model", {}, signal).catch(() => ({}));
-    if (model) return model;
-    signal.throwIfAborted();
-    const { models } = await core.listProviderModels("omp");
-    const fallback = models?.find((m) => m.isDefault)?.id;
-    if (!fallback) throw new Error("OMP did not report a default model.");
-    return fallback;
-  }
-
-  async function handle({ id }) {
-    if (!session) throw new Error("Projects & Terminals is not connected");
-    const { signal } = session;
-    const [workspace, model] = await Promise.all([openWorkspace("/tmp"), defaultModel(signal)]);
-    signal.throwIfAborted();
-    return core.createAgent({
-      agentId: id,
-      workspaceId: workspace.id,
-      config: { provider: "omp", model, cwd: workspace.workspaceDirectory },
-    });
-  }
-
   function close() {
     if (!session) return;
     session.abort();
@@ -179,5 +157,5 @@ export function installAdhoc(core, emit, query, openWorkspace) {
     publish();
   }
 
-  return { sync, handle, close };
+  return { sync, close };
 }

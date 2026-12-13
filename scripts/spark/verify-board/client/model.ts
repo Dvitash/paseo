@@ -8,7 +8,7 @@ export const PROJECTS = "projects";
 export type GameState = "stalled" | "needs" | "working" | "idle";
 
 export const MODELS = [
-  { id: "", label: "Default" },
+  { id: "", label: "Router" },
   { id: "anthropic/claude-opus-5-5", label: "Opus" },
   { id: "anthropic/claude-sonnet-5-5", label: "Sonnet" },
   { id: "anthropic/claude-haiku-5-5", label: "Haiku" },

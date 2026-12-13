@@ -106,7 +106,7 @@ const terminal = installTerminal(
   core,
   openWorkspace,
 );
-const plugins = installPlugins(openWorkspace, emit, core, upload);
+const plugins = installPlugins(emit, core, upload);
 let voiceId;
 const voice = installVoice(core, (event) => {
   if (event.state === "idle" && voiceId === event.id) voiceId = undefined;
@@ -117,7 +117,6 @@ const configurations = new Map();
 const agents = new Map();
 const workspaces = new Map();
 let workspacesReady = false;
-let startingAgent;
 const projects = new Map();
 let cwd;
 let directoryTimer;
@@ -681,22 +680,6 @@ async function handle(command) {
     return voice.handle(command);
   }
   if (type.startsWith("plugin.")) return plugins.handle(command);
-  if (type === "adhoc.create") {
-    const ready = plugins.handle(command);
-    startingAgent = { id, ready };
-    try {
-      publishCreated(await ready);
-      emit({ type: "adhoc.ready", id });
-    } finally {
-      startingAgent = undefined;
-    }
-    return;
-  }
-  // The editor is live before OMP starts. Resume its commands in input order
-  // so a model change reaches configure() before a following send.
-  if (startingAgent && startingAgent.id === id) {
-    if (!(await startingAgent.ready.catch(() => null))) return;
-  }
   if (type.startsWith("explorer.")) return handleExplorer(core, command, emit);
   if (type.startsWith("schedules.")) return handleSchedules(core, command, emit);
   if (type === "attachment.fetch") return historyFiles.handle(command);
@@ -798,12 +781,19 @@ async function handle(command) {
       return importSession(command);
     case "create": {
       const { text, attachments } = await prompt(command);
+      const selection = provider === "router"
+        ? await plugins.routeChat({
+            cwd: command.cwd,
+            text: text.slice(0, 4096),
+            images: !!attachments?.some((file) => file.role === "image"),
+          })
+        : { provider, model, thinking };
       const agent = await core.createAgent({
         config: {
-          provider,
+          provider: selection.provider,
           cwd: command.cwd,
-          model: model || undefined,
-          thinkingOptionId: thinking || undefined,
+          model: selection.model || undefined,
+          thinkingOptionId: selection.thinking || undefined,
           modeId: command.mode || undefined,
         },
         initialPrompt: text,

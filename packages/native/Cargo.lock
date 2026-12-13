@@ -4144,7 +4144,6 @@ dependencies = [
  "syntect",
  "tempfile",
  "url",
- "uuid",
 ]
 
 [[package]]
