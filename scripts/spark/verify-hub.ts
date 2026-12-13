@@ -27,6 +27,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HubBrief, requestBrief } from "./hub-brief.ts";
 import {
   ACTS,
   type Change,
@@ -528,6 +529,7 @@ export default function (pi) {
     }
   };
   const turnCache = new TurnCache();
+  const brief = new HubBrief();
   const SLICE_WRITES: Record<string, true> = {
     hub_model: true,
     hub_message: true,
@@ -541,7 +543,10 @@ export default function (pi) {
   pi.on("before_agent_start", async (event, ctx) => {
     if (ctx.agent?.kind !== "main" || event.reason === "revive") return;
     const before = stamp();
-    const r = await run(digestArgs(ctx));
+    const [r, matches] = await Promise.all([
+      run(digestArgs(ctx)),
+      brief.match(event.prompt, ctx.cwd ?? process.cwd()),
+    ]);
     turnCache.reset(before, r.ok);
     const at = new Date().toTimeString().slice(0, 5);
     const body = r.ok
@@ -550,7 +555,7 @@ export default function (pi) {
     return {
       message: {
         customType: "verify-hub-digest",
-        content: `${SIDE ? `${SIDE_NOTE}\n\n` : ""}Verify board for ${REPO} as of ${at} (refreshed before every turn; earlier copies are stale):\n\n${body}`,
+        content: `${SIDE ? `${SIDE_NOTE}\n\n` : ""}Verify board for ${REPO} as of ${at} (refreshed before every turn; earlier copies are stale):\n\n${requestBrief(matches, body)}${body}`,
         display: false,
         attribution: "agent",
       },
