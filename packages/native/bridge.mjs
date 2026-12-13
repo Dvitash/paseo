@@ -191,7 +191,8 @@ function agentSummary(agent) {
     provider: agent.provider,
     model: agent.model ?? agent.runtimeInfo?.model,
     thinking: agent.thinkingOptionId ?? agent.effectiveThinkingOptionId,
-    autoThinking: agent.runtimeInfo?.extra?.autoThinkingLevel,
+    // OMP reports a startup effort before it has a prompt to assess.
+    autoThinking: agent.lastUserMessageAt ? agent.runtimeInfo?.extra?.autoThinkingLevel : undefined,
     parentId: agent.parentAgentId ?? agent.labels?.[PARENT_AGENT_ID_LABEL],
     predictions: agent.composerPredictions,
     updatedAt: agent.updatedAt,
