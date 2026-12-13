@@ -21,7 +21,8 @@ worktree resolves to its main repository:
 bullets (what changed, in player terms), one `--test` line (how to try it)
 and up to five `--check` lines (each one thing to look at when checking it).
 All are plain words for a person, never commands, paths or flags. `ready`
-drops the old checks unless it is given new ones:
+drops the old checks unless it is given new ones. `verify preflight` checks
+the same wording as `ready` without touching git, the board or any media:
 
   verify ready -c "Dying shows the killer's camera for 10 s" \
       -c "The killer's name sits at the bottom" --test "Get bitten by a bot" \
@@ -1164,30 +1165,34 @@ MAX_LINE = 160
 NOT_PLAIN = re.compile(r"`|(^|\s)--?\w|\blune\b|\bgit\b|~/|/home/|\b\w+\.(luau|lua|md|json|py|toml|png)\b|_media|\bsb \d")
 
 
-def plain_lines(kind: str, lines: list[str]) -> list[str]:
+def plain_lines(kind: str, lines: list[str], errors: list[str]) -> list[str]:
     out = []
-    for line in lines:
-        line = " ".join(line.split())
+    for i, raw in enumerate(lines, 1):
+        line = " ".join(raw.split())
         if not line:
             continue
+        where = f"line {i}: " if kind != "--test" else ""
         if len(line) > MAX_LINE:
-            die(f"{kind} is {len(line)} characters; keep it under {MAX_LINE}: {line!r}")
+            errors.append(f"{where}{kind} is {len(line)} characters; keep it under {MAX_LINE}: {line[:MAX_LINE]!r}")
         if NOT_PLAIN.search(line):
-            die(f"{kind} must be plain words for the user (no commands, flags, paths or file names): {line!r}")
+            errors.append(f"{where}{kind} must be plain words for the user (no commands, flags, paths or file names): {line[:MAX_LINE]!r}")
         out.append(line)
     return out
 
 
 def card_text(args, s: dict, required: bool) -> None:
-    changes = plain_lines("--change", args.change or [])
-    test = plain_lines("--test", [args.test] if args.test else [])
-    checks = plain_lines("--check", args.check or [])
+    errors = []
+    changes = plain_lines("--change", args.change or [], errors)
+    test = plain_lines("--test", [args.test] if args.test else [], errors)
+    checks = plain_lines("--check", args.check or [], errors)
     if required and (not changes or not test):
-        die("ready needs at least one --change and a --test")
+        errors.append("ready needs at least one --change and a --test")
     if len(changes) > MAX_CHANGES:
-        die(f"at most {MAX_CHANGES} --change bullets; keep only what the user will notice")
+        errors.append(f"at most {MAX_CHANGES} --change bullets; keep only what the user will notice")
     if len(checks) > MAX_CHANGES:
-        die(f"at most {MAX_CHANGES} --check lines; keep only what matters most to look at")
+        errors.append(f"at most {MAX_CHANGES} --check lines; keep only what matters most to look at")
+    if errors:
+        die("\n".join(errors))
     if changes:
         s["changes"] = changes
     if test:
@@ -1198,6 +1203,10 @@ def card_text(args, s: dict, required: bool) -> None:
         s.pop("checks", None)  # a new ready is a new review
     if changes or test:
         s.pop("how", None)
+
+
+def cmd_preflight(args) -> None:
+    card_text(args, {}, required=True)
 
 
 def cmd_ready(args) -> None:
@@ -10184,13 +10193,20 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.set_defaults(fn=cmd_start)
 
+    def ready_text(p):
+        p.add_argument("--change", "-c", action="append", help="one bullet: what changed, in plain player terms (up to 5)")
+        p.add_argument("--test", help="one line: how the user tries it, in plain words")
+        p.add_argument("--check", action="append",
+                       help="one thing to look at when checking it, in plain words (repeatable, up to 5)")
+
+    p = sub.add_parser("preflight", help="check ready card wording only, without posting or reading media")
+    ready_text(p)
+    p.set_defaults(fn=cmd_preflight)
+
     p = sub.add_parser("ready", help="mark a slice ready for the user to check")
     p.add_argument("slice", nargs="?")
     common(p)
-    p.add_argument("--change", "-c", action="append", help="one bullet: what changed, in plain player terms (up to 5)")
-    p.add_argument("--test", help="one line: how the user tries it, in plain words")
-    p.add_argument("--check", action="append",
-                   help="one thing to look at when checking it, in plain words (repeatable, up to 5)")
+    ready_text(p)
     p.add_argument("--shot", "-s", action="append", help="screenshot path; repeat for each")
     clip_options(p)
     story_options(p)
