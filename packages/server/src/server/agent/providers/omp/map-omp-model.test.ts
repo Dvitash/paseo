@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { mapOmpModel } from "./map-omp-model.js";
+import { disambiguateDuplicateLabels, mapOmpModel } from "./map-omp-model.js";
 import type { OmpModel } from "./rpc-types.js";
 
 function baseModel(overrides: Partial<OmpModel> = {}): OmpModel {
@@ -181,5 +181,32 @@ describe("mapOmpModel thinking options", () => {
     expect(result.id).toBe("pioneer/canada-quant/glm-5.2");
     expect(result.label).toBe("GLM-5.2");
     expect(result.metadata).toEqual({ provider: "pioneer", modelId: "canada-quant/glm-5.2" });
+  });
+});
+
+describe("disambiguateDuplicateLabels", () => {
+  const map = (provider: string, id: string) =>
+    mapOmpModel({ provider, id, name: "Claude Sonnet 4.5" }, "omp");
+
+  test("tells same-provider duplicates apart by id and cross-provider ones by provider", () => {
+    const sameProvider = [map("anthropic", "sonnet-4-5"), map("anthropic", "sonnet-4-5-2025")];
+    const crossProvider = [map("anthropic", "s"), map("antigravity-cli", "s")];
+    disambiguateDuplicateLabels(sameProvider);
+    disambiguateDuplicateLabels(crossProvider);
+
+    expect(sameProvider.map((m) => m.label)).toEqual([
+      "Claude Sonnet 4.5 (anthropic/sonnet-4-5)",
+      "Claude Sonnet 4.5 (anthropic/sonnet-4-5-2025)",
+    ]);
+    expect(crossProvider.map((m) => m.label)).toEqual([
+      "Claude Sonnet 4.5 (anthropic)",
+      "Claude Sonnet 4.5 (antigravity-cli)",
+    ]);
+  });
+
+  test("leaves unique labels alone", () => {
+    const models = [map("anthropic", "a")];
+    disambiguateDuplicateLabels(models);
+    expect(models[0]?.label).toBe("Claude Sonnet 4.5");
   });
 });

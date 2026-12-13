@@ -66,6 +66,28 @@ export function mapOmpModel(
   };
 }
 
+/**
+ * OMP lists distinct models under one display name (a dated snapshot beside its alias, the same
+ * model served by two providers). Suffix those labels so the picker rows can be told apart:
+ * the provider when it is unique within the group, else the full `provider/id`.
+ */
+export function disambiguateDuplicateLabels(models: AgentModelDefinition[]): void {
+  const groups = new Map<string, AgentModelDefinition[]>();
+  for (const model of models) {
+    const group = groups.get(model.label);
+    if (group) group.push(model);
+    else groups.set(model.label, [model]);
+  }
+  for (const [label, group] of groups) {
+    if (group.length < 2) continue;
+    const providers = new Set(group.map((model) => model.metadata?.provider));
+    const byProvider = providers.size === group.length;
+    for (const model of group) {
+      model.label = `${label} (${byProvider ? model.metadata?.provider : model.id})`;
+    }
+  }
+}
+
 function resolveOmpThinkingConfig(
   model: OmpModel,
   configuredDefault: OmpThinkingLevel | null,

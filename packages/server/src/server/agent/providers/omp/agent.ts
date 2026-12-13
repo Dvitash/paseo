@@ -145,7 +145,11 @@ import {
   buildOmpRpcUiPermissionResponse,
   mapOmpRpcUiPermissionRequest,
 } from "./rpc-ui-permission-mapper.js";
-import { DEFAULT_OMP_THINKING_LEVEL, mapOmpModel } from "./map-omp-model.js";
+import {
+  DEFAULT_OMP_THINKING_LEVEL,
+  disambiguateDuplicateLabels,
+  mapOmpModel,
+} from "./map-omp-model.js";
 
 const OMP_PROVIDER = "omp";
 const OMP_CORE_CAPABILITIES: AgentCapabilityFlags = {
@@ -3244,6 +3248,7 @@ export class OmpAgentClient implements AgentClient {
         if (entry.id === defaultId) entry.isDefault = true;
         return entry;
       });
+      disambiguateDuplicateLabels(models);
       return { models, modes: [...OMP_MODES] };
     } finally {
       context?.signal.removeEventListener("abort", handleAbort);
