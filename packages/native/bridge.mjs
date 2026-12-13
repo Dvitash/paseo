@@ -701,6 +701,14 @@ async function handle(command) {
   if (type.startsWith("schedules.")) return handleSchedules(core, command, emit);
   if (type === "attachment.fetch") return historyFiles.handle(command);
   switch (type) {
+    case "providers.refresh":
+      // The daemon re-reads every provider's catalogue and pushes providers_snapshot_update.
+      try {
+        await client.providers.refresh({ cwd });
+      } finally {
+        emit({ type: "models.refreshed" });
+      }
+      return;
     case "refresh":
       if (!core.isConnected) return core.ensureConnected();
       refreshDirectory();

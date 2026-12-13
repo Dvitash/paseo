@@ -370,6 +370,7 @@ pub struct Composer {
     search: Entity<InputState>,
     agent: Agent,
     providers: Vec<Provider>,
+    refreshing: bool,
     picker: Option<Picker>,
     files: Entity<FileInput>,
     context: Option<Value>,
@@ -421,6 +422,7 @@ impl Composer {
                 ..Default::default()
             },
             providers: Vec::new(),
+            refreshing: false,
             picker: None,
             context: None,
             width: MAX_WIDTH,
@@ -487,6 +489,7 @@ impl Composer {
                 }
                 self.agent = agent;
             }
+            Some("models.refreshed") => self.refreshing = false,
             Some("models") => {
                 let Ok(providers) = Vec::<Provider>::deserialize(&event["providers"]) else {
                     return;
@@ -1165,7 +1168,37 @@ impl Composer {
                                 .text_size(px(14.))
                                 .text_color(rgb(FG)),
                         ),
-                    ),
+                    )
+                    .when(models, |bar| {
+                        let refreshing = self.refreshing;
+                        bar.child(
+                            div()
+                                .id("refresh-providers")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(28.))
+                                .rounded(px(6.))
+                                .when(!refreshing, |el| {
+                                    el.cursor_pointer().hover(|el| el.bg(rgb(SELECTED)))
+                                })
+                                .child(if refreshing {
+                                    spinner("refresh-providers-spin", 14., SOFT)
+                                } else {
+                                    icon("rotate-ccw", 14.)
+                                        .text_color(rgb(SOFT))
+                                        .into_any_element()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.refreshing {
+                                        this.refreshing = true;
+                                        this.sender.send(json!({"type":"providers.refresh"}));
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
             )
             .child(content.child(results))
             .with_animation(
