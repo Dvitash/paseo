@@ -6314,6 +6314,11 @@ def cmd_spawn(args) -> None:
     title = (" ".join((args.title or "").split()) or clip(" ".join(prompt.split()[:6]).rstrip(".,;:!?"), 40)
              or "New slice")
     if backend() == "paseo":
+        # Already-loaded hubs can fill all three non-nullable tool fields with the
+        # same placeholder. Never strip an individual ID: e.g. "auto" is a real effort.
+        if (os.environ.get("VERIFY_HUB") == repo and args.provider in ("a", "auto")
+                and args.provider == args.model == args.thinking):
+            args.provider = args.model = args.thinking = None
         args.model, args.thinking = paseo_slice_selection(args.provider or "omp", args.model, args.thinking,
                                                          checkout, prompt, files)
     elif args.provider not in (None, "omp") or (args.thinking and args.thinking not in OMP_THINKING):

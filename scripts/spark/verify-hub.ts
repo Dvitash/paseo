@@ -866,7 +866,7 @@ export default function (pi) {
     register({
       name: "hub_spawn",
       label: "Hub spawn",
-      description: `Let the slice router choose a model. Omit provider, model and thinking unless the user requests an override for this task. Give each build a focused \`slice\` name, goal, scope and acceptance criteria. The board creates its worktree and card and supplies paths, checks, tool schemas and project rules. Only omit \`slice\` for a question or work that needs no worktree: that agent runs in the ${REPO} integration checkout.`,
+      description: `Let the slice router choose a model. Omit provider, model and thinking (or pass null) unless the user requests an override for this task. Use exact hub_models IDs, never placeholders. Give each build a focused \`slice\` name, goal, scope and acceptance criteria. The board creates its worktree and card and supplies paths, checks, tool schemas and project rules. Only omit \`slice\` for a question or work that needs no worktree: that agent runs in the ${REPO} integration checkout.`,
       parameters: z.object({
         prompt: z.string().describe("the full brief for the new slice agent"),
         title: z
@@ -891,7 +891,10 @@ export default function (pi) {
             "(slice) the slice is expected to need Studio; no Studio starts before the agent, which claims one with `studio claim` when a check needs it (default: no)",
           ),
         ui: z.boolean().optional().describe("(slice) a UI slice: story previews, no Studio"),
-        ...selection,
+        // Strict tool callers may have to supply every key, even for an unpinned spawn.
+        provider: selection.provider.nullable(),
+        model: selection.model.nullable(),
+        thinking: selection.thinking.nullable(),
       }),
       loadMode: "essential",
       approval: "write",

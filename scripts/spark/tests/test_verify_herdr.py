@@ -193,6 +193,46 @@ class Detect(unittest.TestCase):
                 {"id": "unavailable-effort", "thinking": ["low"]}]}]), self.assertRaises(SystemExit):
             v.paseo_slice_selection("omp", None, "high", self.dir, "work", [])
 
+    def test_paseo_hub_spawn_routes_placeholders_but_validates_manual_pins(self):
+        v = self.v
+        v.HOME = self.dir
+        router = self.dir / ".omp/agent/router/slice.ts"
+        router.parent.mkdir(parents=True)
+        router.touch()
+        parser = v.build_parser()
+
+        def spawn(*flags):
+            args = parser.parse_args(["spawn", "--repo", "demo", "--json", "--slice", "lane", *flags, "--", "work"])
+            args.fn(args)
+            return args.provider, args.model, args.thinking
+
+        with mock.patch.dict(os.environ, {"VERIFY_HUB": "demo"}), \
+                mock.patch.object(v, "backend", return_value="paseo"), \
+                mock.patch.object(v, "repo_main", return_value=self.dir), \
+                mock.patch.object(v, "spawn_slice") as launch, \
+                mock.patch.object(v, "paseo_route", return_value={"model": "chosen", "thinking": "high"}) as route, \
+                mock.patch.object(v, "paseo_request", return_value="vendor/model") as validate:
+            for value in (None, "a", "auto"):
+                flags = [f"--{key}={value}" for key in ("provider", "model", "thinking")] if value else []
+                self.assertEqual(spawn(*flags), (None, "chosen", "high"))
+                route.assert_called_once_with(self.dir, "work", False, "slice", None)
+                route.reset_mock()
+            validate.assert_not_called()
+
+            manual = ["--provider=omp", "--model=vendor/model", "--thinking=auto"]
+            self.assertEqual(spawn(*manual), ("omp", "vendor/model", "auto"))
+            validate.assert_called_once_with(action="validate", cwd=str(self.dir), provider="omp",
+                                             model="vendor/model", thinking="auto")
+            launch.reset_mock()
+            validate.side_effect = SystemExit("unknown provider")
+            with self.assertRaisesRegex(SystemExit, "unknown provider"):
+                spawn("--provider=a", "--model=vendor/model", "--thinking=auto")
+            del os.environ["VERIFY_HUB"]
+            with self.assertRaisesRegex(SystemExit, "unknown provider"):
+                spawn("--provider=a", "--model=a", "--thinking=a")
+            route.assert_not_called()
+            launch.assert_not_called()
+
     def test_native_spawn_tracks_provider_and_unlisted_effort(self):
         v = self.v
         rec = {"id": "chat", "provider": "custom", "lastStatus": "running",
