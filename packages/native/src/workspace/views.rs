@@ -425,17 +425,58 @@ impl Workspace {
                     .child("Opening orchestrator…")
             });
         }
-        h_resizable(("board-with-orchestrator", zoom() as usize))
+        struct ResizeOrchestrator;
+        let workspace = cx.weak_entity();
+        let handle = div()
+            .id("resize-orchestrator")
+            .absolute()
+            .top_0()
+            .left(-px(4.))
+            .w(px(8.))
+            .h_full()
+            .occlude()
+            .cursor_col_resize()
+            .on_drag(ResizeOrchestrator, move |_, _, _, cx| {
+                let workspace = workspace.clone();
+                cx.new(move |cx| {
+                    // Save once when the drag ends, even if released outside the pane.
+                    cx.on_release(move |_, cx| {
+                        if let Some(workspace) = workspace.upgrade() {
+                            workspace.read(cx).remember();
+                        }
+                    })
+                    .detach();
+                    Empty
+                })
+            });
+        let min = px(280.);
+        h_flex()
+            .size_full()
+            .on_drag_move(
+                cx.listener(move |s, drag: &DragMoveEvent<ResizeOrchestrator>, _, c| {
+                    let width = drag.bounds.size.width;
+                    if width > min * 2. {
+                        let dock = drag.bounds.right() - drag.event.position.x;
+                        s.orchestrator_ratio = dock.clamp(min, width - min) / width;
+                        c.notify();
+                    }
+                }),
+            )
             .child(
-                resizable_panel()
-                    .size_range(px(280.)..px(10000.))
+                div()
+                    .flex_1()
+                    .min_w(min)
+                    .h_full()
                     .child(self.plugins.clone()),
             )
             .child(
-                resizable_panel()
-                    .size(px(460.))
-                    .size_range(px(280.)..px(1000.))
-                    .child(dock),
+                div()
+                    .relative()
+                    .w(relative(self.orchestrator_ratio))
+                    .min_w(min)
+                    .h_full()
+                    .child(dock)
+                    .child(handle),
             )
             .into_any_element()
     }

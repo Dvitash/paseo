@@ -143,6 +143,7 @@ pub struct Workspace {
     slice_prompt: Option<Entity<crate::plugins::NewSlice>>,
     pub(crate) viewer: Option<Entity<crate::preview::Viewer>>,
     board_visible: bool,
+    orchestrator_ratio: f32,
     hub: Option<Hub>,
     board_chat: Option<String>,
     watching: Vec<String>,
@@ -282,6 +283,7 @@ impl Workspace {
             error: None,
             confirm_archive: None,
             board_visible: false,
+            orchestrator_ratio: 0.36,
             hub: None,
             board_chat: None,
             watching: Vec::new(),
@@ -714,6 +716,12 @@ impl Workspace {
         self.show_status = prefs["status"] != false;
         self.sidebar_hidden = prefs["hidden"] == true;
         self.explorer_open = prefs["explorer"] == true;
+        if let Some(ratio) = prefs["orchestratorRatio"].as_f64()
+            && ratio > 0.
+            && ratio < 1.
+        {
+            self.orchestrator_ratio = ratio as f32;
+        }
         for entry in event["tabs"].as_array().into_iter().flatten() {
             let id = string(entry, "id");
             if self.tabs.contains_key(id) {
@@ -793,7 +801,8 @@ impl Workspace {
             "forks":self.nav.forks, "watching":self.watching, "boardChat":self.board_chat,
             "display":{
                 "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
-                "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom()
+                "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom(),
+                "orchestratorRatio":self.orchestrator_ratio
             }
         }));
     }
