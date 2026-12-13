@@ -56,7 +56,6 @@ struct Message {
     tasks: Vec<(SharedString, bool)>,
     file: SharedString,
     display_name: SharedString,
-    seq: u64,
     end: u64,
     turn: u64,
     turn_id: SharedString,
@@ -97,7 +96,6 @@ impl Message {
                 .collect(),
             display_name: get("displayName"),
             file: get("file"),
-            seq: raw["seq"].as_u64().unwrap_or_default(),
             end: raw["end"].as_u64().unwrap_or_default(),
             turn: raw["turn"].as_u64().unwrap_or_default(),
             turn_id: get("turnId"),
@@ -146,6 +144,7 @@ impl Row {
         }
     }
 
+    // Return whether the row needs a new height measurement.
     fn replace(&mut self, msg: Message) -> bool {
         if self.msg == msg {
             return false;
@@ -160,6 +159,9 @@ impl Row {
             }
             self.msg = msg;
             self.document = None;
+            // A closed thought only renders its fixed header. Keep the new
+            // text for expansion without discarding the measured height.
+            return self.msg.kind != "thought" || self.open();
         }
         true
     }
@@ -207,6 +209,22 @@ impl Timeline {
 
     fn row(&self, index: usize) -> &Row {
         &self.rows[&self.order[index - 1]]
+    }
+
+    // Stream chunks advance the daemon sequence, not the row's position.
+    fn mark_offset(&self, first_prompt: usize, index: usize) -> f32 {
+        let start = first_prompt - 1;
+        (index - start) as f32 / (self.order.len() - start) as f32
+    }
+
+    fn outline_top(&self) -> usize {
+        let top = self.list.logical_scroll_top().item_ix;
+        // A pending scroll to the end isn't a new visible row.
+        if top == self.list.item_count() {
+            self.rendered_top.item_ix
+        } else {
+            top
+        }
     }
 
     fn tail_visible(&self) -> bool {
@@ -1192,9 +1210,7 @@ impl Chat {
             return rail;
         };
         let marks = &marks[first..];
-        let start = timeline.row(marks[0]).msg.seq.saturating_sub(1);
-        let end = timeline.row(timeline.order.len()).msg.end;
-        let top = timeline.list.logical_scroll_top().item_ix;
+        let top = timeline.outline_top();
         let active = marks.iter().rev().find(|&&i| {
             i <= top
                 && timeline.row(i).msg.kind == "user"
@@ -1211,8 +1227,7 @@ impl Chat {
             } else {
                 10.
             };
-            let offset =
-                msg.end.saturating_sub(start) as f32 / end.saturating_sub(start).max(1) as f32;
+            let offset = timeline.mark_offset(marks[0], index);
             let target = timeline
                 .folds
                 .get(&msg.turn)
@@ -1994,6 +2009,52 @@ mod tests {
         );
         assert!(t.rows["b"].open());
         assert_eq!(t.list.logical_scroll_top().item_ix, 4);
+    }
+
+    #[test]
+    fn collapsed_thinking_keeps_marks_and_reader_still_until_a_new_row_arrives() {
+        let mut t = Timeline::new();
+        let thought = |end, text: &str| json!({"id":"t","kind":"thought","turn":2,"seq":5,"end":end,"text":text});
+        t.update(
+            &[
+                json!({"id":"intro","kind":"system"}),
+                json!({"id":"u","kind":"user","turn":1,"seq":2,"end":2}),
+                json!({"id":"a","kind":"assistant","turn":1,"seq":3,"end":3}),
+                json!({"id":"v","kind":"user","turn":2,"seq":4,"end":4}),
+                thought(5, "first"),
+            ],
+            true,
+        );
+        let offsets = |t: &Timeline| {
+            t.marks
+                .iter()
+                .map(|&i| t.mark_offset(t.marks[0], i))
+                .collect::<Vec<_>>()
+        };
+        let before = offsets(&t);
+        t.list.scroll_to(ListOffset {
+            item_ix: 3,
+            offset_in_item: px(80.),
+        });
+        t.finish_layout(true);
+        t.update(&[thought(250, "first half")], false);
+        assert_eq!(t.outline_top(), 3);
+        t.list.scroll_to(t.rendered_top);
+        t.finish_layout(false);
+        t.update(&[thought(500, "first\nsecond")], false);
+        assert_eq!(offsets(&t), before);
+        assert_eq!(t.list.logical_scroll_top().offset_in_item, px(80.));
+        assert_eq!(t.rows["t"].msg.text, "first\nsecond");
+
+        let row = t.rows.get_mut("t").unwrap();
+        assert!(!row.replace(Message::decode(&thought(501, "more"))));
+        row.expanded = Some(true);
+        assert!(row.replace(Message::decode(&thought(502, "more\nlines"))));
+
+        t.update(&[json!({"id":"reply","kind":"assistant","turn":2})], false);
+        let after = offsets(&t);
+        assert!(after[2] < before[2]);
+        assert_eq!(after.last(), Some(&1.));
     }
 
     #[test]
