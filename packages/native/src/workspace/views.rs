@@ -792,6 +792,7 @@ impl Render for Workspace {
             .text_color(rgb(FG))
             .text_size(px(14.))
             .line_height(px(20.))
+            .key_context("Workspace")
             .capture_action(cx.listener(|s, _: &gpui_component::input::Escape, w, c| {
                 s.escape_overlay(w, c);
             }))

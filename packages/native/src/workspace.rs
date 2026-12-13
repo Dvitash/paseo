@@ -66,8 +66,8 @@ actions!(
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-n", NewWorkspace, None),
-        KeyBinding::new("ctrl-l", FocusComposer, None),
+        KeyBinding::new("ctrl-n", NewWorkspace, Some("!Terminal")),
+        KeyBinding::new("ctrl-l", FocusComposer, Some("!Terminal")),
         KeyBinding::new("ctrl-,", Settings, None),
         KeyBinding::new("ctrl-shift-h", History, None),
         KeyBinding::new("ctrl-shift-e", ToggleExplorer, None),
@@ -76,19 +76,19 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-w", CloseTab, None),
         KeyBinding::new("ctrl-\\", Split, None),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
-        KeyBinding::new("ctrl-k", Search, None),
+        KeyBinding::new("ctrl-k", Search, Some("!Terminal")),
         KeyBinding::new("ctrl-tab", Next, None),
         KeyBinding::new("ctrl-shift-tab", Previous, None),
         KeyBinding::new("ctrl-shift-p", OpenProjects, None),
         KeyBinding::new("alt-up", PreviousEntry, None),
         KeyBinding::new("alt-down", NextEntry, None),
-        KeyBinding::new("ctrl-+", ZoomIn, None),
-        KeyBinding::new("ctrl-=", ZoomIn, None),
-        KeyBinding::new("ctrl-add", ZoomIn, None),
-        KeyBinding::new("ctrl--", ZoomOut, None),
-        KeyBinding::new("ctrl-subtract", ZoomOut, None),
-        KeyBinding::new("ctrl-0", ResetZoom, None),
-        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("ctrl-+", ZoomIn, Some("!Terminal")),
+        KeyBinding::new("ctrl-=", ZoomIn, Some("!Terminal")),
+        KeyBinding::new("ctrl-add", ZoomIn, Some("!Terminal")),
+        KeyBinding::new("ctrl--", ZoomOut, Some("!Terminal")),
+        KeyBinding::new("ctrl-subtract", ZoomOut, Some("!Terminal")),
+        KeyBinding::new("ctrl-0", ResetZoom, Some("!Terminal")),
+        KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
     ]);
 }
 
