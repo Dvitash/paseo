@@ -136,6 +136,25 @@ fn inspect(
     Ok((content, detail, can_open))
 }
 
+fn retire_image(image: Arc<RenderImage>, cx: &mut App) {
+    // Defer until GPUI puts the window handling the click back in the app.
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            let _ = handle.update(cx, |_, window, _| {
+                let image = image.clone();
+                // Blade waits for the last submission when it presents the next one.
+                // Draw without the preview before freeing its texture.
+                window.on_next_frame(move |window, _| {
+                    window.refresh();
+                    window.on_next_frame(move |window, _| {
+                        let _ = window.drop_image(image);
+                    });
+                });
+            });
+        }
+    });
+}
+
 impl Preview {
     /// The optional name is presentation only. Downloaded files are never launched.
     pub fn new(path: PathBuf, name: Option<&str>, cx: &mut App) -> Entity<Self> {
@@ -223,7 +242,7 @@ impl Preview {
     ) -> Self {
         cx.on_release(|this, cx| {
             if let Content::Image(image) = &this.content {
-                cx.drop_image(image.clone(), None);
+                retire_image(image.clone(), cx);
             }
         })
         .detach();
