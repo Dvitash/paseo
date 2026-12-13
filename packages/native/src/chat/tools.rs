@@ -208,8 +208,10 @@ impl Chip {
             .text_size(px(12.))
             .line_height(px(18.))
             .font_weight(FontWeight::SEMIBOLD)
-            .when(!self.icon.is_empty(), |el| {
-                el.child(icon(self.icon, 13.).text_color(rgb(self.color)))
+            .map(|el| match self.icon {
+                "" => el,
+                "loader-circle" => el.child(crate::style::spinner("running", 13., self.color)),
+                name => el.child(icon(name, 13.).text_color(rgb(self.color))),
             })
             .when(!self.label.is_empty(), |el| el.child(self.label.clone()))
     }

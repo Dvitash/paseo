@@ -3,7 +3,12 @@ use gpui::{
     SharedString, Styled, Svg, Transformation, Window, percentage, rgb, rgba, svg,
 };
 use gpui_component::Theme;
-use std::{borrow::Cow, cell::Cell, time::Duration};
+use std::{
+    borrow::Cow,
+    cell::Cell,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 // GPUI handles monitor DPI. These are design pixels on the UI thread;
 // measured bounds and pointer coordinates are already in window pixels.
@@ -24,18 +29,18 @@ pub(crate) fn software_rendering() -> bool {
     SOFTWARE_RENDERING.get()
 }
 
-// One rotating status icon would make Mesa repaint the entire window at display speed.
 pub(crate) fn spinner(id: &'static str, size: f32, color: u32) -> AnyElement {
+    const PERIOD: Duration = Duration::from_millis(900);
     let ring = icon("loader-circle", size).text_color(rgb(color));
+    let rotate = |ring: Svg, t| ring.with_transformation(Transformation::rotate(percentage(t)));
     if software_rendering() {
-        return ring.into_any_element();
+        // Sample existing redraws, like the chat's working dots, without driving Mesa at display speed.
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        let phase = (START.elapsed().as_secs_f64() / PERIOD.as_secs_f64()).fract();
+        return rotate(ring, phase as f32).into_any_element();
     }
-    ring.with_animation(
-        id,
-        Animation::new(Duration::from_millis(900)).repeat(),
-        |ring, t| ring.with_transformation(Transformation::rotate(percentage(t))),
-    )
-    .into_any_element()
+    ring.with_animation(id, Animation::new(PERIOD).repeat(), rotate)
+        .into_any_element()
 }
 
 pub(crate) fn zoom() -> i64 {
