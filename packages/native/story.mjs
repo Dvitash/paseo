@@ -85,7 +85,13 @@ function paint() {
 }
 
 function receive({ id, result, error, method, params }) {
-  if (error) return close(error);
+  if (error) {
+    // Fire-and-forget commands (resize, input, acks) can race a page that is
+    // swapping renderers ("Not attached to an active page"). Only setup calls
+    // that someone awaits are fatal; the startup timeout covers the rest.
+    if (replies.has(id)) return close(error);
+    return;
+  }
   if (replies.has(id)) {
     replies.get(id)(result);
     replies.delete(id);
