@@ -37,7 +37,7 @@ export async function act({ repo, action }: RpcInput<typeof boardAct>) {
     case "feedback":
       return {
         pane: null,
-        message: await verify(repo, ["feedback", action.id, action.note], poke),
+        message: await verify(repo, ["feedback", "--notify", "--", action.id, action.note], poke),
       };
     case "spawn-done":
       return {
@@ -189,7 +189,7 @@ export async function act({ repo, action }: RpcInput<typeof boardAct>) {
       });
       // A message to a ready card sends it back to In progress, as on the herdr board.
       if (action.readyId && !action.text.startsWith("/"))
-        await verify(repo, ["feedback", action.readyId, action.text], poke);
+        await verify(repo, ["feedback", "--", action.readyId, action.text], poke);
       return { pane: action.pane, message: "" };
     }
   }

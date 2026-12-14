@@ -131,8 +131,10 @@ feedback, and the agent's last activity.
 preview's buttons) tell the main session that owns the slice, once. A slice
 belongs to the omp main session that last ran `start` or `ready` on it (the
 board stores it as `session`); `verify whoami` shows the session a command
-would be stamped with. Feedback whose owner session has closed goes to the
-newest running main session of the checkout instead. `approve --notify --land pr|merge` also says how the
+would be stamped with. On Paseo, Needs changes sends directly to the owning
+chat. If it can't send, the card stays ready. On terminal boards, feedback
+whose owner session has closed goes to the newest running main session of
+the checkout instead. `approve --notify --land pr|merge` also says how the
 lander should take the slice into main (a PR or a merge), overriding the
 `mode` in the integration checkout's .agents/local/land.toml for that one
 landing; `notify-claim` hands it on as the claim's `land`. Until the lander
@@ -1262,13 +1264,20 @@ def cmd_feedback(args) -> None:
     with locked(repo, cwd) as board:
         s = existing_or_branch(board, args.slice)
         guard_hub_write(repo, s)
+        direct = args.notify and backend() == "paseo"
+        if direct:
+            # Serialize with other board actions. A failed send leaves the card
+            # ready; a second click can't dispatch again once it is working.
+            if s.get("status") != "ready" or s.get("merged"):
+                die(f"{args.slice} is no longer ready for review")
+            send_paseo_feedback(repo, s, args.text)
         s["feedback"] = args.text or "feedback given"
         if audio is not None:
             s["audio"] = audio
         if videos is not None:
             s["videos"] = videos
         transition(s, "working", args.text)
-        if args.notify:
+        if args.notify and not direct:
             mark_notify(s, "feedback", args.text)
     print(f"{args.slice}: back to working")
 
@@ -5240,6 +5249,27 @@ def guard_hub_write(repo: str, card: dict) -> None:
             die(f"{card['id']}: this Paseo agent is stopped or recovering. Leave it to the user.")
 
 
+def send_paseo_feedback(repo: str, card: dict, text: str | None) -> None:
+    """Idle OMP sessions aren't reliably visible to notify-claim's process
+    scan, and native providers don't poll it. Steer the owning chat once."""
+    sid = card["id"]
+    if session := card.get("session"):
+        # A spawn can own a slice without a slice label. After a provider
+        # switch, native_slice checks that the old handle belongs to this chat.
+        rec = native_slice(repo, sid, session) or paseo_owner(repo, card)
+    else:
+        matches = [rec for name, _, rec in slice_agents(repo) if name == sid]
+        rec = matches[0] if len(matches) == 1 else None
+    if not rec or rec["labels"].get("verify_repo") != repo or rec["labels"].get("verify_role") not in ("slice", "spawn", "resume"):
+        die(f"{sid}: couldn't identify a unique Paseo owner. Open the slice's chat to send feedback.")
+    if rec.get("archivedAt") or recovery_pending(rec) or rec.get("lastStatus") not in ("idle", "running"):
+        die(f"{sid}: the owning Paseo chat is stopped, archived or recovering. Feedback was not sent.")
+    where = f" in {card['worktree']}" if card.get("worktree") else ""
+    request = f"I asked for changes to {sid} on the verify board" + (f": {text}" if text else ".")
+    send_paseo(rec["id"], f"{request}\n\nMake the changes{where} and post the slice again with `verify ready` for review.",
+               timeout=20)
+
+
 def cmd_recovery_events(args) -> None:
     """The server plugin's lightweight scan, independent of board views, git
     and transcript freshness. An incident is authoritative only on its daemon record."""
@@ -5753,6 +5783,15 @@ def cmd_open(args) -> None:
         print(f"{title}: pane {pane}")
 
 
+def send_paseo(pane: str, text: str, *, timeout: int = 240) -> None:
+    if os.environ.get("VERIFY_HUB") and recovery_pending(paseo_agents().get(pane) or {}):
+        die("Do not send a turn to bypass Paseo crash recovery.")
+    with tempfile.NamedTemporaryFile("w", suffix=".md") as fh:
+        fh.write(text)
+        fh.flush()
+        paseo_cli("send", pane, "--no-wait", "--behavior", "steer", "--prompt-file", fh.name, timeout=timeout)
+
+
 def cmd_send(args) -> None:
     """Paste TEXT into a pane's program and press Enter, as a person typing
     in the composer: `hc send` under Herdr (which waits out a draft the user
@@ -5760,15 +5799,7 @@ def cmd_send(args) -> None:
     if not args.text.strip():
         die("the text is empty")
     if is_agent_id(args.pane):
-        if os.environ.get("VERIFY_HUB") and recovery_pending(paseo_agents().get(args.pane) or {}):
-            die("Do not send a turn to bypass Paseo crash recovery.")
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
-            fh.write(args.text)
-        try:
-            steps = [[PASEO, "send", args.pane, "--no-wait", "--behavior", "steer", "--prompt-file", fh.name]]
-            run_steps(steps)
-        finally:
-            os.unlink(fh.name)
+        send_paseo(args.pane, args.text)
     elif backend() != "tern":
         run_steps([[HC, "send", hc_addr(args.pane), "--", args.text]])
     else:

@@ -869,6 +869,84 @@ class Tabs(Hub):
         (folder / f"{aid}.json").write_text(json.dumps(record))
         return aid
 
+    def ready_for_feedback(self, session=True):
+        self.env["TMPDIR"] = str(self.home)
+        self.env.pop("VERIFY_HUB", None)
+        cli = self.home / "bin" / "no-live-daemon"
+        cli.write_text(
+            '#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n'
+            'home = Path(os.environ["HOME"])\n'
+            'if (home / "reject").exists(): sys.exit("send rejected")\n'
+            'args = sys.argv[1:]\n'
+            'prompt = Path(args[args.index("--prompt-file") + 1]).read_text()\n'
+            'with (home / "sent").open("a") as log: print(json.dumps([args[:-2], prompt]), file=log)\n')
+        cli.chmod(0o755)
+        self.verify("ready", "a", "--title", "Door", "--change", "A brighter handle", "--test", "Open the door",
+                    "--worktree", str(self.main), session=session)
+
+    def test_feedback_steers_the_idle_spawn_once_by_session_not_slice_label(self):
+        owner = self.paseo_record(1, "spawn", persistence={"nativeHandle": str(self.session)})
+        self.paseo_record(2, "slice")
+        self.ready_for_feedback()
+        note = "--notify\nMatch this image: /tmp/a screenshot.png"
+        self.verify("feedback", "--notify", "--", "a", note, session=False)
+        card = self.board_file()["slices"][0]
+        self.assertEqual((card["status"], card["feedback"]), ("working", note))
+        self.assertNotEqual(self.verify("feedback", "--notify", "--", "a", note, check=False).returncode, 0)
+        [(args, prompt)] = [json.loads(line) for line in (self.home / "sent").read_text().splitlines()]
+        self.assertEqual(args, ["send", owner, "--no-wait", "--behavior", "steer"])
+        self.assertIn(note, prompt)
+        self.assertIn(str(self.main), prompt)
+        self.assertIn("verify ready", prompt)
+        self.assertEqual(json.loads(self.verify("notify-claim", "--session-file", str(self.session)).stdout), [])
+
+    def test_feedback_reaches_a_native_chat_but_chat_bookkeeping_does_not_send_again(self):
+        owner = self.paseo_record(1, "slice", provider="codex", lastStatus="running")
+        self.ready_for_feedback(session=False)
+        self.verify("feedback", "--notify", "--", "a", "-fix the handle", session=False)
+        self.assertEqual(self.board_file()["slices"][0]["status"], "working")
+        self.ready_for_feedback(session=False)
+        self.verify("send", "--json", owner, "--", "--notify", session=False)
+        self.verify("feedback", "--", "a", "--notify", session=False)
+        card = self.board_file()["slices"][0]
+        self.assertEqual((card["status"], card["feedback"]), ("working", "--notify"))
+        [(args, prompt), (chat_args, chat)] = [json.loads(line) for line in (self.home / "sent").read_text().splitlines()]
+        self.assertEqual((args[1], chat_args[1], chat), (owner, owner, "--notify"))
+        self.assertIn("-fix the handle", prompt)
+        self.assertEqual(json.loads(self.verify("notify-claim", "--session-file", str(self.session)).stdout), [])
+
+    def test_feedback_without_a_session_requires_one_active_slice_owner(self):
+        self.paseo_record(1, "spawn")
+        self.ready_for_feedback(session=False)
+        before = self.board_file()
+        for count in (0, 2):
+            with self.subTest(matches=count):
+                for i in range(count):
+                    self.paseo_record(i + 2, "slice", provider="codex" if i else "omp")
+                result = self.verify("feedback", "--notify", "a", "Fix the handle", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.board_file(), before)
+                self.assertFalse((self.home / "sent").exists())
+
+    def test_feedback_does_not_reassign_an_unavailable_owner_or_lose_a_failed_send(self):
+        self.paseo_record(2, "slice", provider="codex")  # Not the stamped owner.
+        self.ready_for_feedback()
+        before = self.board_file()
+        for attrs in ({"repo": "elsewhere"}, {"archivedAt": iso(1)}, {"lastStatus": "closed"},
+                      {"lastStatus": "error"}, {"crashRecovery": {"status": "checking"}},
+                      {"crashRecovery": {"status": "exhausted"}}):
+            with self.subTest(attrs=attrs):
+                self.paseo_record(1, "spawn", persistence={"nativeHandle": str(self.session)}, **attrs)
+                result = self.verify("feedback", "--notify", "a", "Fix the handle", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.board_file(), before)
+        self.assertFalse((self.home / "sent").exists())
+        self.paseo_record(1, "spawn", persistence={"nativeHandle": str(self.session)})
+        (self.home / "reject").touch()
+        result = self.verify("feedback", "--notify", "a", "Fix the handle", check=False)
+        self.assertIn("send rejected", result.stderr)
+        self.assertEqual(self.board_file(), before)
+
     def test_recovery_events_are_scoped_to_the_owning_project_and_never_steer_a_crashed_hub(self):
         crash = {"id": "one", "at": iso(5), "status": "checking", "reason": "SIGTERM", "attempts": 1}
         self.paseo_record(1, "slice", crashRecovery=crash)
