@@ -6521,6 +6521,11 @@ def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
     out = ["---", f"Slice `{sid}` exists (made by `verify spawn`; do not run slice_start). Its worktree is {wt}, "
            f"and this session's cwd is that worktree: use relative paths and plain commands, with no `cd`. "
            f"Never edit the main checkout {checkout}."]
+    out.append("At planning time, split substantial work by file ownership. Use `task` to launch independent "
+               "parts together in this worktree while you work on another part. Give each helper its files, "
+               "shared interfaces and acceptance check. Consider research, implementation, tests, assets and "
+               "read-only review. Revisit the split if scope grows. Keep small or tightly coupled work solo. "
+               "You own design, integration, final checks, commits and the card. Helpers must not start slices.")
     # slice_start's brief header, without its `Worktree:` line: that line
     # binds subagent briefs, and this is the main session.
     out += [line for line in (report.get("brief_header") or "").splitlines() if not line.startswith("Worktree: ")]
@@ -6536,7 +6541,7 @@ def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
                    "with --change and --test, plus --shot of the result or --no-media REASON. This is a project, "
                    "not a Roblox game: the game-orchestrator skill, Studio and the Roblox skills don't apply.")
     else:
-        out.append("Studio: do the edits and headless checks first. Open Studio only when a check needs a live one, "
+        out.append("Studio: only the slice owner drives Studio. Do the edits and headless checks first. Open Studio only when a check needs a live one, "
                    "with `studio claim \"<reason>\"` (or the ensure_worktree_studio tool), and run `studio release` "
                    "when the Studio checks are done.")
         out.append(f"Post: commit on branch {branch} (`git add <paths> && git commit`), then put the card up with one "
