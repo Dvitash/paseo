@@ -19,7 +19,48 @@ fn spawn_button(glyph: &'static str, hint: &'static str) -> Stateful<Div> {
         .child(icon(glyph, 15.).text_color(rgb(FG)))
 }
 
+struct DragTerminal(String);
+
+/// Sorts terminal rows (always after the agent rows) by the saved order;
+/// terminals not in the order are new and stay first, newest first.
+pub(super) fn order_terminals(rows: &mut Value, order: &[String]) {
+    let Some(rows) = rows.as_array_mut() else {
+        return;
+    };
+    let split = rows.partition_point(|r| r["kind"] != "terminal");
+    rows[split..].sort_by_key(|r| {
+        let id = r["id"].as_str().unwrap_or_default();
+        order.iter().position(|o| o == id).map_or(-1, |i| i as i64)
+    });
+}
+
 impl Workspace {
+    fn move_terminal(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let mut ids: Vec<String> = self
+            .adhoc
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["kind"] == "terminal")
+            .map(|r| string(r, "id").to_owned())
+            .collect();
+        let (Some(a), Some(b)) = (
+            ids.iter().position(|i| i == from),
+            ids.iter().position(|i| i == to),
+        ) else {
+            return;
+        };
+        if a == b {
+            return;
+        }
+        let id = ids.remove(a);
+        ids.insert(b, id);
+        self.terminal_order = ids;
+        order_terminals(&mut self.adhoc, &self.terminal_order);
+        self.remember();
+        cx.notify();
+    }
+
     pub(super) fn terminals(&self, cx: &Context<Self>) -> Div {
         let count = self.adhoc.as_array().map_or(0, Vec::len);
         v_flex()
@@ -157,7 +198,13 @@ impl Workspace {
             );
         let row = if terminal {
             let cwd = string(entry, "cwd").to_owned();
-            row.on_click(cx.listener(move |this, _, w, c| this.open_pty(&key, &cwd, w, c)))
+            let target = key.clone();
+            row.on_drag(DragTerminal(key.clone()), |_, _, _, cx| cx.new(|_| Empty))
+                .drag_over::<DragTerminal>(|s, _, _, _| s.bg(rgb(HOVER)))
+                .on_drop(cx.listener(move |this, from: &DragTerminal, _, c| {
+                    this.move_terminal(&from.0, &target, c)
+                }))
+                .on_click(cx.listener(move |this, _, w, c| this.open_pty(&key, &cwd, w, c)))
         } else {
             row.on_click(cx.listener(move |this, _, w, c| this.open(&key, false, w, c)))
         };
