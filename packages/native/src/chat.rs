@@ -474,9 +474,37 @@ struct Selection {
     anchor: usize,
     head: usize,
     dragging: bool,
+    layout: gpui::TextLayout,
+    text: SharedString,
 }
 
 impl Chat {
+    fn drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some(sel) = self.selection.as_mut()
+            && sel.dragging
+        {
+            let (Ok(at) | Err(at)) = sel.layout.index_for_position(e.position);
+            if sel.head != at {
+                sel.head = at;
+                cx.notify();
+            }
+        }
+    }
+
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .selection
+            .as_ref()
+            .filter(|s| s.dragging)
+            .map(|s| s.text.clone())
+        {
+            self.select_end(&text, cx);
+        }
+    }
+
     fn select_end(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(sel) = self.selection.as_mut() else {
             return;
@@ -1354,6 +1382,15 @@ impl Render for Chat {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag(e, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)),
+            )
             .text_size(px(15.))
             .line_height(px(23.))
             .text_color(rgb(INK))
@@ -1534,7 +1571,6 @@ impl RichText {
                 })
                 .into_any_element()
         };
-        let full = self.text.clone();
         let down_layout = layout.clone();
         let down_id = id.clone();
         let down_text = self.text.clone();
@@ -1554,6 +1590,8 @@ impl RichText {
                         anchor,
                         head,
                         dragging: true,
+                        layout: down_layout.clone(),
+                        text: down_text.clone(),
                     });
                     if e.click_count > 1 {
                         this.select_end(&down_text, cx);
@@ -1563,31 +1601,6 @@ impl RichText {
                     }
                     cx.notify();
                 }),
-            )
-            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                if e.pressed_button != Some(MouseButton::Left) {
-                    return;
-                }
-                let (Ok(at) | Err(at)) = layout.index_for_position(e.position);
-                if let Some(sel) = this.selection.as_mut()
-                    && sel.dragging
-                    && sel.id == id
-                    && sel.head != at
-                {
-                    sel.head = at;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener({
-                    let full = full.clone();
-                    move |this, _: &MouseUpEvent, _, cx| this.select_end(&full, cx)
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseUpEvent, _, cx| this.select_end(&full, cx)),
             )
             .child(body)
             .into_any_element()
