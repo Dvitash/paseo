@@ -167,6 +167,7 @@ pub struct Workspace {
     pub(crate) viewer: Option<Entity<crate::preview::Viewer>>,
     board_visible: bool,
     orchestrator_ratio: f32,
+    sidebar_split: f32,
     hub: Option<Hub>,
     board_chat: Option<String>,
     watching: Vec<String>,
@@ -310,6 +311,7 @@ impl Workspace {
             confirm_archive: None,
             board_visible: false,
             orchestrator_ratio: 0.36,
+            sidebar_split: 0.5,
             hub: None,
             board_chat: None,
             watching: Vec::new(),
@@ -793,6 +795,12 @@ impl Workspace {
         {
             self.orchestrator_ratio = ratio as f32;
         }
+        if let Some(split) = prefs["sidebarSplit"].as_f64()
+            && split > 0.
+            && split < 1.
+        {
+            self.sidebar_split = split as f32;
+        }
     }
 
     fn restore(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -874,7 +882,7 @@ impl Workspace {
         json!({
             "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
             "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom(),
-            "orchestratorRatio":self.orchestrator_ratio,"rowOrder":self.row_order
+            "orchestratorRatio":self.orchestrator_ratio,"sidebarSplit":self.sidebar_split,"rowOrder":self.row_order
         })
     }
 

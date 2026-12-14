@@ -480,9 +480,56 @@ impl Workspace {
                     })),
             )
             .when(projects, |s| {
-                s.child(self.projects(cx))
-                    .child(div().flex_none().h(px(1.)).bg(rgb(LINE())))
-                    .child(self.terminals(cx))
+                struct ResizeSplit;
+                let workspace = cx.weak_entity();
+                let min = px(120.);
+                let handle = div()
+                    .id("resize-projects-terminals")
+                    .absolute()
+                    .left_0()
+                    .top(-px(4.))
+                    .w_full()
+                    .h(px(8.))
+                    .occlude()
+                    .cursor_row_resize()
+                    .on_drag(ResizeSplit, move |_, _, _, cx| {
+                        let workspace = workspace.clone();
+                        cx.new(move |cx| {
+                            // Save once when the drag ends, even if released outside.
+                            cx.on_release(move |_, cx| {
+                                if let Some(workspace) = workspace.upgrade() {
+                                    workspace.read(cx).remember();
+                                }
+                            })
+                            .detach();
+                            Empty
+                        })
+                    });
+                s.child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .on_drag_move(cx.listener(
+                            move |s, drag: &DragMoveEvent<ResizeSplit>, _, c| {
+                                let height = drag.bounds.size.height;
+                                if height > min * 2. {
+                                    let top = drag.event.position.y - drag.bounds.top();
+                                    s.sidebar_split = top.clamp(min, height - min) / height;
+                                    c.notify();
+                                }
+                            },
+                        ))
+                        .child(self.projects(cx).flex_none().h(relative(self.sidebar_split)))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .h(px(1.))
+                                .bg(rgb(LINE()))
+                                .child(handle),
+                        )
+                        .child(self.terminals(cx)),
+                )
             })
             .when(!projects, |s| {
                 s.child(
