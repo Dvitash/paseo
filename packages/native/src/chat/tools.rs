@@ -7,6 +7,7 @@ const EXPANDED_BYTES: usize = 128 * 1024;
 #[derive(Default)]
 pub(super) struct State {
     started: Option<Instant>,
+    tick: Option<Task<()>>,
     cells: Vec<Disclosure>,
     write: Option<Box<WritePreview>>,
 }
@@ -739,7 +740,7 @@ impl Card {
                 .started
                 .map(|t| t.elapsed())
                 .filter(|t| t.as_secs() >= 1)
-                .map(|t| SharedString::new(duration(t.as_secs() as f64 * 1000.)))
+                .map(|t| SharedString::new(duration(t.as_secs_f64() * 1000.)))
         } else {
             self.elapsed.clone()
         };
@@ -986,6 +987,15 @@ pub(super) fn render(
     let open = row.open() && (row.expanded.is_some() || !running || !awaiting_permission);
     if running {
         row.tools.started.get_or_insert_with(Instant::now);
+        // Redraw every 0.1s so the running timer shows tenths of a second.
+        row.tools.tick = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
+    } else {
+        row.tools.tick = None;
     }
     let lookup = match msg.tool.as_str() {
         "bash" => !running || (open && !msg.detail.is_empty()),
