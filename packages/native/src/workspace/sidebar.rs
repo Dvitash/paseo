@@ -72,8 +72,14 @@ impl Status {
                 .flex_none()
                 .relative()
                 .justify_center()
-                .child(dot.absolute().inset(px(4.)).bg(rgb(0x5caaf6)))
-                .child(spinner("running", 14., 0x5caaf6)),
+                .child(dot.bg(rgb(0x5caaf6)))
+                .child(
+                    h_flex()
+                        .absolute()
+                        .inset_0()
+                        .justify_center()
+                        .child(spinner("running", 11., 0x5caaf6)),
+                ),
             Self::Failed => dot.bg(rgb(0xf7796d)),
             Self::Unread => dot.bg(rgb(0x35c264)),
             Self::Idle => dot.bg(rgba(0x7175744d)),
