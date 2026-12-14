@@ -1,6 +1,6 @@
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AssetSource, IntoElement, Pixels, Result,
-    SharedString, Styled, Svg, Transformation, Window, percentage, rgb, rgba, svg,
+    ParentElement, SharedString, Styled, Svg, Window, div, rgb, rgba, svg,
 };
 use gpui_component::Theme;
 use std::{
@@ -30,16 +30,27 @@ pub(crate) fn software_rendering() -> bool {
 }
 
 pub(crate) fn spinner(id: &'static str, size: f32, color: u32) -> AnyElement {
-    const PERIOD: Duration = Duration::from_millis(900);
-    let ring = icon("loader-circle", size).text_color(rgb(color));
-    let rotate = |ring: Svg, t| ring.with_transformation(Transformation::rotate(percentage(t)));
+    // Braille frames (cli-spinners "dots"): plain text, so no rotated-SVG edge artifacts.
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const PERIOD: Duration = Duration::from_millis(800);
+    let glyph = move |frame: usize| {
+        div()
+            .flex_none()
+            .text_size(px(size))
+            .line_height(px(size))
+            .text_color(rgb(color))
+            .child(FRAMES[frame % FRAMES.len()])
+    };
     if software_rendering() {
         // Sample existing redraws, like the chat's working dots, without driving Mesa at display speed.
         static START: LazyLock<Instant> = LazyLock::new(Instant::now);
         let phase = (START.elapsed().as_secs_f64() / PERIOD.as_secs_f64()).fract();
-        return rotate(ring, phase as f32).into_any_element();
+        return glyph((phase * FRAMES.len() as f64) as usize).into_any_element();
     }
-    ring.with_animation(id, Animation::new(PERIOD).repeat(), rotate)
+    glyph(0)
+        .with_animation(id, Animation::new(PERIOD).repeat(), move |_, t| {
+            glyph((t * FRAMES.len() as f32) as usize)
+        })
         .into_any_element()
 }
 
