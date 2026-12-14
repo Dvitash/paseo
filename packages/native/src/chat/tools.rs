@@ -720,7 +720,7 @@ impl Card {
         key: &SharedString,
         index: usize,
         doc: &Document,
-        selection: Option<&super::Selection>,
+        selection: super::Select,
         media: &mut Media,
         cx: &mut Context<Chat>,
     ) -> Div {
@@ -891,7 +891,7 @@ impl Card {
                 } = &doc.blocks[i]
             {
                 body = body.child(div().id(("command", index)).child(with_copy(
-                    div().child(code.render((key.clone(), i, 0), selection, cx)),
+                    div().child(code.render((i, 0), selection, cx)),
                     source,
                 )));
             }
@@ -924,13 +924,13 @@ impl Card {
                                     if i == 0
                                         && let Some(write) = &row.tools.write
                                     {
-                                        write.shown.render((key.clone(), i, 0), selection, cx)
+                                        write.shown.render((i, 0), selection, cx)
                                     } else {
-                                        body.render((key.clone(), i, 0), selection, cx)
+                                        body.render((i, 0), selection, cx)
                                     },
                                 )
                                 .into_any_element(),
-                            block => block.render(key, i, selection, media, cx),
+                            block => block.render(i, selection, media, cx),
                         }
                     }));
                 let output = if self.patch.is_some() {
@@ -978,7 +978,7 @@ pub(super) fn render(
     media: &mut Media,
     look_allowed: bool,
     awaiting_permission: bool,
-    selection: Option<&super::Selection>,
+    selection: super::Select,
     cx: &mut Context<Chat>,
 ) -> Div {
     let msg = &row.msg;

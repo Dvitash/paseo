@@ -976,7 +976,13 @@ pub(crate) trait PickerHost: Sized + 'static {
                         if self.menus().search.read(cx).text().len() == 0 {
                             choice.id.clone().into()
                         } else {
-                            provider_name(&choice.detail).to_owned().into()
+                            // OMP is the harness; show the model's real provider (`zai/glm-5.3` -> zai).
+                            match choice.id.split_once('/') {
+                                Some((upstream, _)) if choice.detail.as_str() == "omp" => {
+                                    upstream.to_owned().into()
+                                }
+                                _ => provider_name(&choice.detail).to_owned().into(),
+                            }
                         }
                     } else {
                         choice.detail.clone()

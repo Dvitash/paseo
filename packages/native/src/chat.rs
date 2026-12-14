@@ -3,18 +3,20 @@ use crate::style::{
     ACCENT, BORDER, BUBBLE, FG as INK, HOVER, LINE, PANEL, RED, SELECTED, SOFT as MUTED, icon,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
+    AnyElement, Bounds, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
     InteractiveText, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, SharedString, Stateful, StrikethroughStyle, StyledText, Task,
-    Window, combine_highlights, div, list, prelude::*, relative, rgb, rgba,
+    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, StrikethroughStyle, StyledText,
+    Task, Window, combine_highlights, div, list, prelude::*, relative, rgb, rgba,
 };
 use gpui_component::{clipboard::Clipboard, tooltip::Tooltip};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     mem,
     ops::Range,
+    rc::Rc,
     sync::LazyLock,
     time::Duration,
 };
@@ -465,56 +467,132 @@ pub struct Chat {
     working: gpui::Entity<WorkingDots>,
     look_allowed: bool,
     selection: Option<Selection>,
+    texts: RefCell<Vec<Entry>>,
 }
 
-type SelId = (SharedString, usize, usize);
+type SelId = (usize, usize, usize);
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+struct Pos {
+    id: SelId,
+    at: usize,
+}
 
 struct Selection {
-    id: SelId,
-    anchor: usize,
-    head: usize,
+    anchor: Pos,
+    head: Pos,
     dragging: bool,
+}
+
+impl Selection {
+    fn ordered(&self) -> (Pos, Pos) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    // The part of text `id` (of `len` bytes) the selection covers.
+    fn range_in(&self, id: SelId, len: usize) -> Option<Range<usize>> {
+        let (lo, hi) = self.ordered();
+        if id < lo.id || id > hi.id {
+            return None;
+        }
+        let start = if id == lo.id { lo.at.min(len) } else { 0 };
+        let end = if id == hi.id { hi.at.min(len) } else { len };
+        (start < end).then_some(start..end)
+    }
+}
+
+struct Entry {
+    id: SelId,
     layout: gpui::TextLayout,
     text: SharedString,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+// What a message needs to draw and report selectable text.
+#[derive(Clone, Copy)]
+struct Select<'a> {
+    state: Option<&'a Selection>,
+    texts: &'a RefCell<Vec<Entry>>,
+    row: usize,
 }
 
 impl Chat {
+    // Closest text drawn this frame to the pointer, so a drag can leave
+    // the block it started in.
+    fn text_at(&self, p: gpui::Point<Pixels>) -> Option<Pos> {
+        let texts = self.texts.borrow();
+        let gap = |a: Pixels, lo: Pixels, hi: Pixels| {
+            if a < lo {
+                lo - a
+            } else if a > hi {
+                a - hi
+            } else {
+                px(0.)
+            }
+        };
+        let entry = texts
+            .iter()
+            .filter_map(|e| Some((e, e.bounds.get()?)))
+            .min_by(|(_, a), (_, b)| {
+                let key = |r: &Bounds<Pixels>| {
+                    (gap(p.y, r.top(), r.bottom()), gap(p.x, r.left(), r.right()))
+                };
+                key(a)
+                    .partial_cmp(&key(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
+        let (Ok(at) | Err(at)) = entry.0.layout.index_for_position(p);
+        Some(Pos {
+            id: entry.0.id,
+            at: at.min(entry.0.text.len()),
+        })
+    }
+
     fn drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if e.pressed_button != Some(MouseButton::Left) {
+        if e.pressed_button != Some(MouseButton::Left)
+            || !self.selection.as_ref().is_some_and(|s| s.dragging)
+        {
             return;
         }
-        if let Some(sel) = self.selection.as_mut()
-            && sel.dragging
+        if let Some(head) = self.text_at(e.position)
+            && let Some(sel) = self.selection.as_mut()
+            && sel.head != head
         {
-            let (Ok(at) | Err(at)) = sel.layout.index_for_position(e.position);
-            if sel.head != at {
-                sel.head = at;
-                cx.notify();
-            }
+            sel.head = head;
+            cx.notify();
         }
     }
 
     fn release(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self
-            .selection
-            .as_ref()
-            .filter(|s| s.dragging)
-            .map(|s| s.text.clone())
-        {
-            self.select_end(&text, cx);
-        }
-    }
-
-    fn select_end(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(sel) = self.selection.as_mut() else {
+        let Some(sel) = self.selection.as_mut().filter(|s| s.dragging) else {
             return;
         };
         sel.dragging = false;
-        let range = sel.anchor.min(sel.head)..sel.anchor.max(sel.head);
-        if range.is_empty() {
+        let mut picked = Vec::new();
+        {
+            let mut texts: Vec<_> = self
+                .texts
+                .borrow()
+                .iter()
+                .map(|e| (e.id, e.text.clone()))
+                .collect();
+            texts.sort_by_key(|(id, _)| *id);
+            for (id, text) in texts {
+                if let Some(r) = sel.range_in(id, text.len())
+                    && let Some(part) = text.get(r)
+                {
+                    picked.push(part.to_string());
+                }
+            }
+        }
+        if picked.is_empty() {
             self.selection = None;
-        } else if let Some(picked) = text.get(range) {
-            let item = ClipboardItem::new_string(picked.to_string());
+        } else {
+            let item = ClipboardItem::new_string(picked.join("\n"));
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             cx.write_to_primary(item.clone());
             cx.write_to_clipboard(item);
@@ -546,6 +624,7 @@ impl Chat {
             working: cx.new(|_| WorkingDots::default()),
             look_allowed: false,
             selection: None,
+            texts: RefCell::new(Vec::new()),
         }
     }
 
@@ -1094,7 +1173,11 @@ impl Chat {
             files: &mut self.files,
         };
         if row.msg.is_tool() {
-            let selection = self.selection.as_ref();
+            let selection = Select {
+                state: self.selection.as_ref(),
+                texts: &self.texts,
+                row: row.index,
+            };
             return tools::render(
                 row,
                 key,
@@ -1106,7 +1189,11 @@ impl Chat {
             );
         }
         let open = row.open();
-        let selection = self.selection.as_ref();
+        let selection = Select {
+            state: self.selection.as_ref(),
+            texts: &self.texts,
+            row: row.index,
+        };
         let msg = &row.msg;
         let card = msg.kind == "thought";
         if open && row.document.is_none() {
@@ -1160,7 +1247,7 @@ impl Chat {
                             .blocks
                             .iter()
                             .enumerate()
-                            .map(|(i, b)| b.render(key, i, selection, &mut media, cx)),
+                            .map(|(i, b)| b.render(i, selection, &mut media, cx)),
                     ),
             );
         }
@@ -1369,6 +1456,7 @@ impl Render for Chat {
             state.scroll_to(anchor);
             self.measured_zoom = zoom();
         }
+        self.texts.borrow_mut().clear();
         let outline = self.outline(cx);
         // Top alignment keeps short chats at the top. While following, lay
         // out backwards from the end on every frame, including viewport-only
@@ -1533,20 +1621,12 @@ struct RichText {
 }
 
 impl RichText {
-    fn render(
-        &self,
-        id: SelId,
-        selection: Option<&Selection>,
-        cx: &mut Context<Chat>,
-    ) -> AnyElement {
-        let selection = selection.filter(|s| s.id == id);
-        let range = selection
-            .map(|s| s.anchor.min(s.head)..s.anchor.max(s.head))
-            .filter(|r| {
-                r.end <= self.text.len()
-                    && self.text.is_char_boundary(r.start)
-                    && self.text.is_char_boundary(r.end)
-            });
+    fn render(&self, block: (usize, usize), select: Select, cx: &mut Context<Chat>) -> AnyElement {
+        let id = (select.row, block.0, block.1);
+        let range = select
+            .state
+            .and_then(|s| s.range_in(id, self.text.len()))
+            .filter(|r| self.text.is_char_boundary(r.start) && self.text.is_char_boundary(r.end));
         let styled = StyledText::new(self.text.clone());
         let layout = styled.layout().clone();
         let text = match range {
@@ -1571,38 +1651,40 @@ impl RichText {
                 })
                 .into_any_element()
         };
-        let down_layout = layout.clone();
-        let down_id = id.clone();
+        let bounds = Rc::new(Cell::new(None));
+        select.texts.borrow_mut().push(Entry {
+            id,
+            layout: layout.clone(),
+            text: self.text.clone(),
+            bounds: bounds.clone(),
+        });
         let down_text = self.text.clone();
         div()
+            .relative()
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    let (Ok(at) | Err(at)) = down_layout.index_for_position(e.position);
+                    let (Ok(at) | Err(at)) = layout.index_for_position(e.position);
                     let (anchor, head) = match e.click_count {
                         2 => word_at(&down_text, at),
                         3.. => (0, down_text.len()),
                         _ => (at, at),
                     };
                     this.selection = Some(Selection {
-                        id: down_id.clone(),
-                        anchor,
-                        head,
+                        anchor: Pos { id, at: anchor },
+                        head: Pos { id, at: head },
                         dragging: true,
-                        layout: down_layout.clone(),
-                        text: down_text.clone(),
                     });
-                    if e.click_count > 1 {
-                        this.select_end(&down_text, cx);
-                        if let Some(sel) = this.selection.as_mut() {
-                            sel.dragging = true;
-                        }
-                    }
                     cx.notify();
                 }),
             )
             .child(body)
+            .child(
+                gpui::canvas(|_, _, _| (), move |b, _, _, _| bounds.set(Some(b)))
+                    .absolute()
+                    .size_full(),
+            )
             .into_any_element()
     }
 }
@@ -1673,9 +1755,8 @@ enum Block {
 impl Block {
     fn render(
         &self,
-        key: &SharedString,
         index: usize,
-        selection: Option<&Selection>,
+        selection: Select,
         media: &mut Media,
         cx: &mut Context<Chat>,
     ) -> AnyElement {
@@ -1706,7 +1787,7 @@ impl Block {
                         .line_height(px(size + 6.))
                         .font_weight(FontWeight::SEMIBOLD)
                 })
-                .child(body.render((key.clone(), index, 0), selection, cx))
+                .child(body.render((index, 0), selection, cx))
                 .into_any_element(),
             Self::Code {
                 label,
@@ -1742,7 +1823,7 @@ impl Block {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(rgb(INK))
-                        .child(body.render((key.clone(), index, 0), selection, cx)),
+                        .child(body.render((index, 0), selection, cx)),
                 )
                 .into_any_element(),
             Self::Rule => div().h_px().w_full().bg(rgb(LINE)).into_any_element(),
@@ -1765,7 +1846,7 @@ impl Block {
                         .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
                         .children(row.iter().enumerate().map(|(j, cell)| {
                             div().flex_1().min_w_0().px_2().py_1().child(cell.render(
-                                (key.clone(), index, i * 64 + j + 1),
+                                (index, i * 64 + j + 1),
                                 selection,
                                 cx,
                             ))
