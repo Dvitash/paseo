@@ -68,17 +68,17 @@ impl Status {
                 .line_height(px(9.))
                 .child("!"),
             Self::Running => h_flex()
-                .size(px(14.))
+                .size(px(16.))
                 .flex_none()
                 .relative()
                 .justify_center()
-                .child(dot.bg(rgb(0x5caaf6)))
+                .child(dot.size(px(4.)).bg(rgb(0x5caaf6)))
                 .child(
                     h_flex()
                         .absolute()
                         .inset_0()
                         .justify_center()
-                        .child(spinner("running", 11., 0x5caaf6)),
+                        .child(spinner("running", 14., 0x5caaf6)),
                 ),
             Self::Failed => dot.bg(rgb(0xf7796d)),
             Self::Unread => dot.bg(rgb(0x35c264)),
@@ -87,7 +87,7 @@ impl Status {
     }
 
     pub(super) fn corner(self, bg: u32) -> Div {
-        let size = if self == Self::Running { 14. } else { 12. };
+        let size = if self == Self::Running { 16. } else { 12. };
         let offset = px(2. - size / 2.);
         h_flex()
             .absolute()
