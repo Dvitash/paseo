@@ -278,7 +278,13 @@ impl Chart {
         let right = bounds.right();
         let top = bounds.top();
         let h = self.height();
-        let x = |t: f64| right - pps * (edge - t) as f32;
+        // Slide in whole device pixels, all at once: the right edge's time advances only by
+        // the time one pixel spans, so every bar keeps the same sub-pixel phase and the whole
+        // chart steps left together instead of a few thin bars twitching each frame.
+        let ppd = f64::from(f32::from(pps) * window.scale_factor());
+        let edge = (edge * ppd).floor() / ppd;
+        let scale = f64::from(window.scale_factor());
+        let x = |t: f64| right - px((((edge - t) * ppd).round() / scale) as f32);
         let mut rows = [top; LANES.len()];
         let mut y = top;
         for (i, (name, _)) in LANES.iter().enumerate() {
