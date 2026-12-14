@@ -109,6 +109,8 @@ impl Timelines {
                 view.update(cx, |old, _| {
                     *old = Chart {
                         scale: old.scale,
+                        slot: old.slot,
+                        tick: old.tick.take(),
                         ..chart
                     }
                 });
@@ -331,6 +333,11 @@ impl Chart {
                     });
                     if line.text[..n].chars().take(12).count() == 12 {
                         let origin = point(a + px(3.), y);
+                        let origin = point(
+                            px((f32::from(origin.x) * window.scale_factor()).round()
+                                / window.scale_factor()),
+                            origin.y,
+                        );
                         let bounds = Bounds::new(origin, size(line.x_for_index(n), px(BAR)));
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             let _ = line.paint(origin, px(BAR), window, cx);
@@ -424,6 +431,11 @@ fn rect(
     color: u32,
     opacity: f32,
 ) {
+    // Snap to device pixels: bars slide a fraction of a pixel per frame, and an anti-aliased
+    // edge at a changing fraction makes dense thin bars shimmer.
+    let scale = window.scale_factor();
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let (x, end) = (snap(x), snap(end));
     if end > x {
         let bounds = Bounds::new(point(x, y), size(end - x, h));
         let r = px(3.).min((end - x) * 0.5).min(h * 0.5);
