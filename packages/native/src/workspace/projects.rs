@@ -114,7 +114,10 @@ impl Workspace {
         (self.alt_held && self.projects_enabled() && ix < 9).then(|| {
             div()
                 .flex_none()
-                .px(px(5.))
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded(px(4.))
                 .border_1()
                 .border_color(rgb(BORDER))
