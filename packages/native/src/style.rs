@@ -1,6 +1,6 @@
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AssetSource, IntoElement, Pixels, Result,
-    ParentElement, SharedString, Styled, Svg, Window, div, rgb, rgba, svg,
+    SharedString, pulsating_between, Styled, Svg, Window, div, rgb, rgba, svg,
 };
 use gpui_component::Theme;
 use std::{
@@ -30,27 +30,30 @@ pub(crate) fn software_rendering() -> bool {
 }
 
 pub(crate) fn spinner(id: &'static str, size: f32, color: u32) -> AnyElement {
-    // Braille frames (cli-spinners "dots"): plain text, so no rotated-SVG edge artifacts.
-    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    const PERIOD: Duration = Duration::from_millis(800);
-    let glyph = move |frame: usize| {
+    // A plain dot that pulses; `size` is the box, the dot fills half of it.
+    const PERIOD: Duration = Duration::from_millis(1200);
+    let dot = move |opacity: f32| {
         div()
             .flex_none()
-            .text_size(px(size))
-            .line_height(px(size))
-            .text_color(rgb(color))
-            .child(FRAMES[frame % FRAMES.len()])
+            .size(px(size * 0.5))
+            .rounded_full()
+            .bg(rgb(color))
+            .opacity(opacity)
     };
     if software_rendering() {
         // Sample existing redraws, like the chat's working dots, without driving Mesa at display speed.
         static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-        let phase = (START.elapsed().as_secs_f64() / PERIOD.as_secs_f64()).fract();
-        return glyph((phase * FRAMES.len() as f64) as usize).into_any_element();
+        let phase = (START.elapsed().as_secs_f64() / PERIOD.as_secs_f64()).fract() as f32;
+        return dot(0.4 + 0.6 * (phase * std::f32::consts::TAU).sin().abs()).into_any_element();
     }
-    glyph(0)
-        .with_animation(id, Animation::new(PERIOD).repeat(), move |_, t| {
-            glyph((t * FRAMES.len() as f32) as usize)
-        })
+    dot(1.)
+        .with_animation(
+            id,
+            Animation::new(PERIOD)
+                .repeat()
+                .with_easing(pulsating_between(0.35, 1.)),
+            move |_, t| dot(t),
+        )
         .into_any_element()
 }
 
