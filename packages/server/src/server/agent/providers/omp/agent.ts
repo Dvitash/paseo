@@ -1664,6 +1664,24 @@ export class OmpAgentSession implements AgentSession {
         },
       };
     }
+    if (commandName === "restart" && !parsed.args) {
+      return {
+        recordsPrompt: false,
+        run: async ({ emit }) => {
+          // Same as /restart in the OMP CLI: new OMP process on the same session file.
+          // A turn in flight is stopped first and continued on the new process.
+          const hadTurn = this.activeTurnId !== null;
+          if (hadTurn) await this.interrupt();
+          await this.replaceRuntime(this.currentModeId ?? "full");
+          emit({
+            type: "timeline",
+            provider: this.provider,
+            item: { type: "assistant_message", text: "Session restarted." },
+          });
+          if (hadTurn) await this.startResume();
+        },
+      };
+    }
     if (commandName === "compact") {
       return {
         run: async ({ emit }) => {

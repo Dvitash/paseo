@@ -1469,21 +1469,8 @@ impl Composer {
                 Some("Wait for the current turn to finish before clearing context".into());
         } else if restart && (self.draft || self.staged.is_some()) {
             self.notice = Some("Start an OMP session before restarting".into());
-        } else if restart {
-            if self.context.is_some() {
-                self.notice = Some("Remove attachments before running a session command".into());
-            } else {
-                // Interrupt a stuck turn (if any), then queue a continue message behind it:
-                // the same recovery the daemon runs itself after a real process restart.
-                // An idle agent that stalled mid-task just gets the continue message.
-                self.pending = Some("send");
-                if matches!(self.agent.status.as_str(), "running" | "waiting") {
-                    self.sender.send(json!({"type":"stop", "id":self.id}));
-                }
-                self.sender.send(
-                    json!({"type":"send", "id":self.id, "text":"Resume working.", "queue":true}),
-                );
-            }
+        } else if restart && self.context.is_some() {
+            self.notice = Some("Remove attachments before running a session command".into());
         } else if session_command && !clear && !restart {
             if self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
@@ -1496,6 +1483,7 @@ impl Composer {
                 self.sender.send(json!({"type":"fork", "id":self.id, "cwd":self.cwd, "provider":self.agent.selection.provider}));
             }
         } else {
+            // /clear and /restart go to the daemon as plain text; the omp provider runs them.
             let kind = if self.draft { "create" } else { "send" };
             let mut request = json!({"type":kind, "id":self.id});
             self.files.read(cx).encode(&text, &mut request, "text");
@@ -1924,7 +1912,7 @@ impl Render for Composer {
                 ("/resume", "Resume a session"),
                 ("/fork", "Fork this chat"),
                 ("/clear", "Clear context, keep this session"),
-                ("/restart", "Interrupt a stuck turn and continue"),
+                ("/restart", "Restart the OMP process, keep this session"),
             ] {
                 if name.starts_with(text.as_str())
                     && (name == "/resume"
