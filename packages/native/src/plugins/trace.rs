@@ -435,8 +435,12 @@ fn rect(
     // edge at a changing fraction makes dense thin bars shimmer.
     let scale = window.scale_factor();
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let (x, end) = (snap(x), snap(end));
-    if end > x {
+    // Round the width once and the left edge once: rounding both edges separately makes a
+    // thin bar flip between two widths as it slides.
+    let width = (end - x).max(px(0.));
+    let end = snap(x) + px(((f32::from(width) * scale).round().max(1.)) / scale);
+    let x = snap(x);
+    if width > px(0.) && end > x {
         let bounds = Bounds::new(point(x, y), size(end - x, h));
         let r = px(3.).min((end - x) * 0.5).min(h * 0.5);
         window.paint_quad(fill(bounds, Hsla::from(rgb(color)).opacity(opacity)).corner_radii(r));
