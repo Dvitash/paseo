@@ -19,7 +19,43 @@ fn spawn_button(glyph: &'static str, hint: &'static str) -> Stateful<Div> {
         .child(icon(glyph, 15.).text_color(rgb(FG)))
 }
 
-struct DragRow(String);
+struct DragRow {
+    id: String,
+    title: String,
+    glyph: &'static str,
+}
+
+/// The card that follows the pointer while a row is dragged.
+struct DragPreview {
+    title: String,
+    glyph: &'static str,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .w(px(260.))
+            .h(px(32.))
+            .px(px(11.))
+            .gap(px(9.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(ACCENT))
+            .bg(rgb(SELECTED))
+            .text_size(px(15.))
+            .text_color(rgb(FG))
+            .shadow_md()
+            .opacity(0.92)
+            .child(icon(self.glyph, 16.).text_color(rgb(FG)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+    }
+}
 
 /// Sorts top-level rows by the saved order, keeping an agent's helpers right
 /// after it. Rows not in the order are new and stay first in their given order.
@@ -204,18 +240,26 @@ impl Workspace {
                 ),
             );
         // Helpers stay under their agent, so only top-level rows move.
-        let row =
-            if depth == 0 {
-                let target = key.clone();
-                let source = key.clone();
-                row.on_drag(DragRow(source), |_, _, _, cx| cx.new(|_| Empty))
-                    .drag_over::<DragRow>(|s, _, _, _| s.bg(rgb(HOVER)))
-                    .on_drop(cx.listener(move |this, from: &DragRow, _, c| {
-                        this.move_row(&from.0, &target, c)
-                    }))
-            } else {
-                row
+        let row = if depth == 0 {
+            let target = key.clone();
+            let drag = DragRow {
+                id: key.clone(),
+                title: string(entry, "title").to_owned(),
+                glyph,
             };
+            row.on_drag(drag, |d, _, _, cx| {
+                let (title, glyph) = (d.title.clone(), d.glyph);
+                cx.new(|_| DragPreview { title, glyph })
+            })
+            .drag_over::<DragRow>(|s, _, _, _| {
+                s.bg(rgb(HOVER)).border_1().border_color(rgb(ACCENT))
+            })
+            .on_drop(
+                cx.listener(move |this, from: &DragRow, _, c| this.move_row(&from.id, &target, c)),
+            )
+        } else {
+            row
+        };
         let row = if terminal {
             let cwd = string(entry, "cwd").to_owned();
             row.on_click(cx.listener(move |this, _, w, c| this.open_pty(&key, &cwd, w, c)))
