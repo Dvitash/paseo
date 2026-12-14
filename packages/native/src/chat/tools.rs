@@ -796,7 +796,16 @@ impl Card {
                     }),
             )
             .when_some(elapsed, |el, time| {
-                el.child(div().flex_none().text_size(px(12.)).child(time))
+                el.child(
+                    div()
+                        .flex_none()
+                        .min_w(px(40.))
+                        .flex()
+                        .justify_end()
+                        .font_family(mono())
+                        .text_size(px(12.))
+                        .child(time),
+                )
             })
             .child(self.chip.render())
             .when(has_body, |el| {
