@@ -843,16 +843,20 @@ export default function (pi) {
       name: "hub_model",
       label: "Slice model",
       description:
-        "Give just the slice to inspect its live Paseo settings. Change model or effort in place. Switching provider requires a model and a continuation prompt, starts a turn in the same chat and queues behind running work. Recheck queued or mismatched results.",
+        "Give just the slice to inspect its live Paseo settings. Change model or effort in place. A prompt starts a turn in the same chat or queues behind running work. Switching providers requires a model and prompt. Recheck queued or mismatched results.",
       parameters: z.object({
-        slice: z.string().min(1),
+        slice: z
+          .string()
+          .trim()
+          .min(1)
+          .describe("Exact slice ID from the board, without notes or title"),
         ...selection,
         prompt: z
           .string()
           .trim()
           .min(1)
           .optional()
-          .describe("First message only when switching providers"),
+          .describe("Continue after applying settings. Omit for a settings-only change."),
       }),
       loadMode: "essential",
       approval: "write",

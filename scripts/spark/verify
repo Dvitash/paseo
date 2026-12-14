@@ -5383,11 +5383,21 @@ def cmd_hub_models(args) -> None:
     if not args.slice:
         data = paseo_request(action="catalog", cwd=str(repo_main(repo, cwd) or cwd), provider=args.provider)
     else:
-        matches = [aid for sid, aid, _ in slice_agents(repo) if sid == args.slice]
+        agents = list(slice_agents(repo))
+        matches = [aid for sid, aid, _ in agents if sid == args.slice]
+        if not matches:
+            from difflib import get_close_matches
+            names = get_close_matches(args.slice, sorted({sid for sid, _, _ in agents}))
+            hint = f" Closest active IDs: {', '.join(names)}." if names else " Check hub_board for active IDs."
+            die(f"{repo}/{args.slice!r}: no active Paseo slice agent. Retry with an exact slice ID.{hint}")
         if len(matches) != 1:
             die(f"{repo}/{args.slice}: expected one active Paseo slice agent, found {len(matches)}")
         if args.provider or args.model or args.thinking or args.prompt:
-            guard_hub_write(repo, {"id": args.slice})
+            board = load(repo) if args.prompt else None
+            card = (find(board, args.slice) if board else None) or {"id": args.slice}
+            guard_hub_write(repo, card)
+            if card.get("notify") == "pending" and (card.get("notify_kind") or "approve") == "approve":
+                die(f"{args.slice} has an approval waiting for its owner session; message it after that")
         data = paseo_request(action="sliceSettings", agentId=matches[0], repo=repo, slice=args.slice,
                              provider=args.provider, model=args.model, thinking=args.thinking, prompt=args.prompt)
     print(json.dumps(data, separators=(",", ":")))
@@ -10466,7 +10476,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--provider")
     p.add_argument("--model")
     p.add_argument("--thinking")
-    p.add_argument("--prompt", help="first turn after a provider switch")
+    p.add_argument("--prompt", help="continue after applying settings; required for a provider switch")
     p.set_defaults(fn=cmd_hub_models)
 
     p = sub.add_parser("hub-digest", help="the whole board as compact text for the orchestrator")

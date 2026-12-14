@@ -75,6 +75,38 @@ test("switch is scoped, preserves chat identity and reports the observed result"
   assert.equal((await sliceSettings(client, input)).outcome, "confirmed");
 });
 
+test("a continuation waits for matching settings and queues once on the same chat", async () => {
+  const { client, entries, agent } = fixture();
+  const change = { ...input, provider: "omp", model: "vendor/next", thinking: "adaptive" };
+  entries[0].models.push({ id: change.model, thinkingOptions: [{ id: change.thinking }] });
+  client.setAgentModel = async (_, model) => { agent.model = model; };
+  client.setAgentThinkingOption = async () => {};
+  const sent = [];
+  client.sendAgentMessage = async (...args) => {
+    sent.push(args);
+    return { deliveryStatus: "queued" };
+  };
+  assert.equal((await sliceSettings(client, change)).outcome, "mismatch");
+  assert.deepEqual(sent, []);
+  client.setAgentThinkingOption = async (_, thinking) => { agent.thinkingOptionId = thinking; };
+  assert.equal((await sliceSettings(client, change)).outcome, "queued");
+  assert.deepEqual(sent, [["a", "Continue", { activeTurnBehavior: "queue" }]]);
+});
+
+test("Continue reaches a chat already on the requested model and effort", async () => {
+  const { client, agent } = fixture();
+  const sent = [];
+  client.sendAgentMessage = async (id, text) => {
+    sent.push([id, text]);
+    return {};
+  };
+  const result = await sliceSettings(client, {
+    ...input, provider: "omp", model: agent.model, thinking: "high",
+  });
+  assert.equal(result.outcome, "confirmed");
+  assert.deepEqual(sent, [["a", "Continue"]]);
+});
+
 test("same-provider updates use exact IDs and re-read the effort", async () => {
   const { client, entries, agent } = fixture();
   entries[0].models.push({ id: "vendor/next", thinkingOptions: [{ id: "adaptive" }] });

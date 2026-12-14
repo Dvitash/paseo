@@ -46,6 +46,21 @@ def msg(role, content, ago, **extra):
     return {"type": "message", "timestamp": iso(ago), "message": {"role": role, "content": content, **extra}}
 
 
+class HubModel(unittest.TestCase):
+    def test_malformed_slice_suggests_exact_id_without_sending(self):
+        verify = load_verify()
+        args = verify.argparse.Namespace(repo="demo", cwd=None, slice="mastery-reloads signore",
+                                         provider="omp", model="vendor/model", thinking="high", prompt="Continue")
+        agents = [("mastery-reloads", "a", {})]
+        with mock.patch.object(verify, "slice_agents", return_value=agents), \
+             mock.patch.object(verify, "paseo_request") as request, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(SystemExit):
+                verify.cmd_hub_models(args)
+            self.assertIn("Closest active IDs: mastery-reloads.", err.getvalue())
+            request.assert_not_called()
+
+
 class Hub(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

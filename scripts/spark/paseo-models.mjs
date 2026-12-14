@@ -94,7 +94,7 @@ export async function sliceSettings(client, input) {
   if (switching && (!model || !prompt?.trim())) {
     throw new Error("Switching providers starts a turn. Supply a model and a continuation prompt.");
   }
-  if (!switching && prompt) throw new Error("Use hub_message for a same-provider prompt");
+  if (prompt && !prompt.trim()) throw new Error("The continuation prompt is empty");
   const wanted = model || before.model;
   await validate(client, { cwd: before.cwd, provider: target, model: wanted, thinking });
   let queued = false;
@@ -111,7 +111,9 @@ export async function sliceSettings(client, input) {
     } else {
       const options = { expectedProvider: target };
       if (model && model !== before.model) await client.setAgentModel(agentId, model, options);
-      if (thinking) await client.setAgentThinkingOption(agentId, thinking, options);
+      if (thinking && (wanted !== before.model || thinking !== before.thinkingOptionId)) {
+        await client.setAgentThinkingOption(agentId, thinking, options);
+      }
     }
   } catch (error) {
     // A switch can commit even when the first turn fails.
@@ -124,5 +126,9 @@ export async function sliceSettings(client, input) {
     actual.provider === target &&
     actual.model === wanted &&
     (!thinking || actual.thinking === thinking);
+  if (!switching && prompt && matched) {
+    const receipt = await client.sendAgentMessage(agentId, prompt, { activeTurnBehavior: "queue" });
+    queued = receipt.deliveryStatus === "queued";
+  }
   return { ...actual, outcome: queued ? "queued" : matched ? "confirmed" : "mismatch" };
 }

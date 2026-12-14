@@ -72,8 +72,9 @@ code. Existing OMP hubs load extension changes on their next session reload. Kee
 OMP workflow tools installed for slice creation. Worktrees and board data stay under `~/worktrees`.
 
 From a project checkout, run `verify hub-digest` to see its open slices and `verify hub-models` for
-the live provider catalog. Use `verify hub-model SLICE` to check a chat's settings. A provider
-switch starts a turn and requires a continuation prompt.
+the live provider catalog. Use `verify hub-model SLICE` to check a chat's settings. Add `--model`
+or `--thinking` to change settings in place. Add `--prompt TEXT` to continue in that chat after
+the change. Paseo queues the prompt behind running work. A provider switch requires a model and prompt.
 
 New chats and slices start with **Auto-routed**. On the first send, the composer shows the
 chosen model and thinking level. Follow-ups keep that choice unless you change it.
