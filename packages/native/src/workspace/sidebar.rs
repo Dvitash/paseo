@@ -519,7 +519,11 @@ impl Workspace {
                                 }
                             },
                         ))
-                        .child(self.projects(cx).flex_none().h(relative(self.sidebar_split)))
+                        .child({
+                            let mut top = self.projects(cx);
+                            top.style().flex_grow = Some(self.sidebar_split);
+                            top
+                        })
                         .child(
                             div()
                                 .relative()
@@ -528,7 +532,11 @@ impl Workspace {
                                 .bg(rgb(LINE()))
                                 .child(handle),
                         )
-                        .child(self.terminals(cx)),
+                        .child({
+                            let mut bottom = self.terminals(cx);
+                            bottom.style().flex_grow = Some(1. - self.sidebar_split);
+                            bottom
+                        }),
                 )
             })
             .when(!projects, |s| {
