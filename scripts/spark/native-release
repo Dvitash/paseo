@@ -1,8 +1,26 @@
 #!/usr/bin/env bash
-# Build the x86_64 desktop and stage + sync it to legion and daniel-pc (never restarts a client).
+# Build and deliver the x86_64 desktop. Each client decides when it can reload.
 # Needs the cross env: CROSS_ENV (default: newest /tmp/paseo-gpui-cross.*/env.sh).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+state=$HOME/.local/share/paseo-native-sync
+mkdir -p "$state"
+exec 8>"$state/build.lock"
+flock 8
+export PATH="$HOME/.local/opt/node/bin:$PATH"
+# The timer only builds published native changes. Never auto-deploy work in progress.
+runtime_tree() {
+  git ls-tree "$1:packages/native" | awk '$3 && $4 != "design.json"' | git hash-object --stdin
+}
+revision=$(runtime_tree HEAD)
+clean_release() {
+  [[ $(runtime_tree origin/main) == "$revision" && $(runtime_tree HEAD) == "$revision" &&
+     -z $(git status --porcelain -- packages/native ':!packages/native/design.json') ]]
+}
+if [[ ${1-} == --if-changed ]]; then
+  if [[ -f $state/built && $(<"$state/built") == "$revision" ]] || ! clean_release; then exit 0; fi
+fi
 env_sh=${CROSS_ENV:-$(ls -td /tmp/paseo-gpui-cross.*/env.sh 2>/dev/null | head -1)}
 [[ -f $env_sh ]] || { echo "No cross env at /tmp/paseo-gpui-cross.*/env.sh; set CROSS_ENV" >&2; exit 1; }
 dist=$root/packages/native/dist/x86_64-unknown-linux-gnu
@@ -10,5 +28,7 @@ dist=$root/packages/native/dist/x86_64-unknown-linux-gnu
 source "$env_sh"
 BUNDLE_NODE=$dist/node NODE_LICENSE=$dist/NODE-LICENSE \
   "$root/packages/native/build.sh" x86_64-unknown-linux-gnu
-"$root/scripts/spark/paseo-native-sync" stage "$HOME/.local/share/paseo-native-sync/ready/share/icons/paseo.png"
+if [[ ${1-} == --if-changed ]] && ! clean_release; then exit 0; fi
+"$root/scripts/spark/paseo-native-sync" stage "$state/ready/share/icons/paseo.png"
+if clean_release; then printf '%s\n' "$revision" > "$state/built"; fi
 "$root/scripts/spark/paseo-native-sync" sync

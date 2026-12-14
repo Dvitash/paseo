@@ -1,0 +1,70 @@
+{
+  "colors": {
+    "bg": "#181b1a",
+    "side": "#141716",
+    "line": "#252b2a",
+    "border": "#2f3534",
+    "fg": "#fafafa",
+    "soft": "#a1a5a4",
+    "dim": "#717574",
+    "accent": "#7ccba0",
+    "green": "#20744a",
+    "hover": "#202322",
+    "selected": "#272a29",
+    "panel": "#1e2120",
+    "bubble": "#434645",
+    "red": "#c64f43",
+    "field": "#262a29",
+    "amber": "#eabe7f",
+    "gold": "#f2c178",
+    "blue": "#8ab4e8",
+    "rose": "#ff9299",
+    "cyan": "#72d4e4",
+    "violet": "#bb9af7",
+    "success": "#6cb17b",
+    "warning": "#c09664",
+    "danger": "#d8847b",
+    "removed": "#f28c82"
+  },
+  "fonts": {
+    "ui": "",
+    "mono": "",
+    "ui_size": 16,
+    "mono_size": 13
+  },
+  "scale": {
+    "ui": 1,
+    "text": 1,
+    "spacing": 1,
+    "radius": 1
+  },
+  "controls": {
+    "selection": "#ffffff33",
+    "scrollbar_thumb": "#ffffff30",
+    "scrollbar_thumb_hover": "#ffffff50",
+    "radius": 6,
+    "radius_lg": 8,
+    "shadow": true
+  },
+  "terminal": {
+    "font_size": 16,
+    "palette": [
+      "#141716",
+      "#e07070",
+      "#5dba80",
+      "#d4a44a",
+      "#6a9de0",
+      "#b07ad0",
+      "#4aabb8",
+      "#d4d4d8",
+      "#747c7a",
+      "#e89090",
+      "#7ecf9a",
+      "#e0be6e",
+      "#8ab4e8",
+      "#c49ae0",
+      "#6ec2cc",
+      "#f0f0f2"
+    ]
+  }
+}

@@ -146,16 +146,24 @@ scripts/spark/paseo-native-sync sync             # both, or append legion or dan
 launcher, desktop entry and SHA-256 manifest under `~/.local/share/paseo-native-sync/ready`.
 If the user timer is enabled, staging alone makes the release available for the next sync.
 `sync` uses rsync over noninteractive SSH with strict host key checking. It verifies the files
-under each machine's `~/.local` and never launches, quits or restarts the client. On the next
-launch, `~/.local/bin/paseo-native` runs the build in `~/.local/opt/paseo-native/` using Spark's
-tailnet WebSocket endpoint unless `PASEO_URL` is already set.
+under each machine's `~/.local` before a running desktop picks up the update. It never opens
+a closed app. The launcher uses Spark's tailnet WebSocket endpoint unless `PASEO_URL` is set.
+
+Edit `packages/native/design.json` on Spark to change the running desktops without a build.
+The path unit syncs it on save. The timer retries missed edits and builds native changes
+after you push them to `origin/main` and the native checkout is clean. Run
+`scripts/spark/native-release` to build and deliver immediately.
+
+The desktop waits for a pause in typing and for sends and dialogs to finish. It then reopens
+on the new build with the same tabs, drafts and scroll positions. The daemon keeps running.
+Drafts transfer in memory only. Closing the app manually still discards unsent text.
 
 To retry offline machines automatically, install the user units on Spark once:
 
 ```bash
-install -Dm644 -t ~/.config/systemd/user scripts/spark/paseo-native-sync.{service,timer}
+install -Dm644 -t ~/.config/systemd/user scripts/spark/paseo-native-sync.{service,timer,path}
 systemctl --user daemon-reload
-systemctl --user enable --now paseo-native-sync.timer
+systemctl --user enable --now paseo-native-sync.{timer,path}
 ```
 
 The timer runs about once a minute. Check `journalctl --user -u paseo-native-sync.service` for

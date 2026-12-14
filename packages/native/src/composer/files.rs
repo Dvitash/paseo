@@ -11,6 +11,103 @@ struct Slot {
     image: bool,
 }
 
+impl Slot {
+    fn new(file: Attachment, slice: bool, cx: &mut App) -> Self {
+        let path = file.path();
+        let preview = Preview::draft(path, cx);
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+            || (!slice
+                && matches!(
+                    ext.as_str(),
+                    "bmp" | "heic" | "heif" | "avif" | "tif" | "tiff"
+                ));
+        Self {
+            file,
+            preview,
+            image,
+        }
+    }
+}
+
+// exec keeps the PID and skips Drop. Only the private reload handoff can
+// transfer ownership, and only for this process's own temporary basenames.
+pub(super) fn paste_prefix() -> String {
+    format!("paste-{}-", std::process::id())
+}
+
+#[derive(serde::Serialize, Deserialize)]
+pub(super) enum ReloadFile {
+    File(PathBuf),
+    Pasted(String),
+}
+
+impl ReloadFile {
+    fn capture(file: &Attachment) -> Option<Self> {
+        match file {
+            Attachment::File(path) => Some(Self::File(path.clone())),
+            Attachment::Pasted(path) => {
+                let name = path.file_name()?.to_str()?;
+                (path.parent()? == std::env::temp_dir() && name.starts_with(&paste_prefix()))
+                    .then(|| Self::Pasted(name.to_owned()))
+            }
+        }
+    }
+
+    fn restore(self) -> Option<Attachment> {
+        match self {
+            Self::File(path) => Some(Attachment::File(path)),
+            Self::Pasted(name) => {
+                if !name.starts_with(&paste_prefix()) || name.contains(std::path::is_separator) {
+                    return None;
+                }
+                TempPath::try_from_path(std::env::temp_dir().join(name))
+                    .ok()
+                    .map(Attachment::Pasted)
+            }
+        }
+    }
+}
+
+// The undo stack doesn't survive exec. Drop its unused paste files now,
+// renumbering markers without disturbing repeated references or the caret.
+fn live_files(files: Vec<ReloadFile>, text: &mut String) -> Vec<Attachment> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let mut markers = vec![None; files.len()];
+    for ch in text.chars() {
+        if let Some(marker) = markers.get_mut((ch as u32).wrapping_sub(FIRST) as usize) {
+            *marker = Some(ch);
+        }
+    }
+    let mut live = Vec::new();
+    for (marker, file) in markers.iter_mut().zip(files) {
+        let file = file.restore();
+        if marker.is_some() {
+            *marker = file.map(|file| {
+                let index = live.len();
+                live.push(file);
+                char::from_u32(FIRST + index as u32).unwrap()
+            });
+        }
+    }
+    if live.len() < markers.len() {
+        *text = text
+            .chars()
+            .filter_map(|ch| {
+                let ix = (ch as u32).wrapping_sub(FIRST) as usize;
+                markers.get(ix).copied().unwrap_or(Some(ch))
+            })
+            .collect();
+    }
+    live
+}
+
 #[derive(Default)]
 struct Positions {
     order: Vec<usize>,
@@ -85,6 +182,25 @@ impl FileInput {
         self.staging > 0
     }
 
+    pub(super) fn reload_files(&self) -> Option<Vec<ReloadFile>> {
+        self.slots
+            .iter()
+            .map(|s| ReloadFile::capture(&s.file))
+            .collect()
+    }
+
+    pub(super) fn restore_reload(
+        &mut self,
+        files: Vec<ReloadFile>,
+        text: &mut String,
+        cx: &mut Context<Self>,
+    ) {
+        self.slots = live_files(files, text)
+            .into_iter()
+            .map(|file| Slot::new(file, self.slice, cx))
+            .collect();
+    }
+
     // Offsets point into the outgoing text, not the marked-up draft. JS indexes UTF-16.
     pub(crate) fn encode(&self, raw: &str, request: &mut Value, key: &str) {
         if self.slots.is_empty() {
@@ -134,23 +250,7 @@ impl FileInput {
                     self.error = Some("Too many attachments in this draft.".into());
                     return;
                 }
-                let preview = Preview::draft(path, cx);
-                let ext = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
-                    || (!self.slice
-                        && matches!(
-                            ext.as_str(),
-                            "bmp" | "heic" | "heif" | "avif" | "tif" | "tiff"
-                        ));
-                self.slots.push(Slot {
-                    file,
-                    preview,
-                    image,
-                });
+                self.slots.push(Slot::new(file, self.slice, cx));
                 self.slots.len() - 1
             };
             markers.push(char::from_u32(FIRST + ix as u32).unwrap());
@@ -263,7 +363,7 @@ impl FileInput {
         if let Some(message) = &self.error {
             body = body.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(text_px(13.))
                     .text_color(rgb(0xff9299))
                     .child(message.clone()),
             );
@@ -274,7 +374,7 @@ impl FileInput {
                 .id("attachment-row")
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(space_px(8.))
                 .track_scroll(&self.scroll)
                 .overflow_x_scroll()
                 .w_full();
@@ -291,18 +391,18 @@ impl FileInput {
                     div()
                         .relative()
                         .flex_none()
-                        .pt(px(6.))
-                        .pl(px(6.))
+                        .pt(space_px(6.))
+                        .pl(space_px(6.))
                         .child(slot.preview.clone())
                         .child(
                             div()
                                 .absolute()
                                 .bottom_0()
                                 .right_0()
-                                .bg(rgb(SIDE))
+                                .bg(rgb(SIDE()))
                                 .rounded_md()
                                 .px_1()
-                                .text_size(px(11.))
+                                .text_size(text_px(11.))
                                 .child(label.clone()),
                         )
                         .when(!disabled, |d| {
@@ -321,7 +421,7 @@ impl FileInput {
                     .id("attachments")
                     .relative()
                     .w_full()
-                    .pb(px(5.))
+                    .pb(space_px(5.))
                     .child(strip.when(self.staging(), |el| el.child("Preparing files…")))
                     .horizontal_scrollbar(&self.scroll),
             );
@@ -340,8 +440,8 @@ impl FileInput {
         let editor = div()
             .relative()
             .w_full()
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(22.))
+            .text_size(text_px(TEXT_SIZE))
+            .line_height(text_px(22.))
             .when(!disabled, |d| {
                 d.capture_action(cx.listener(Self::paste))
                     .capture_action(cx.listener(Self::backspace))
@@ -356,9 +456,9 @@ impl FileInput {
                     .disabled(disabled)
                     .appearance(false)
                     .p_0()
-                    .text_size(px(TEXT_SIZE))
-                    .line_height(px(22.))
-                    .text_color(rgb(FG)),
+                    .text_size(text_px(TEXT_SIZE))
+                    .line_height(text_px(22.))
+                    .text_color(rgb(FG())),
             )
             .when(!entries.is_empty(), |d| {
                 d.child(pills::layer(self.input.clone(), entries))
@@ -376,6 +476,46 @@ impl FileInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_keeps_repeated_chips_and_only_owns_the_clipboard_files() {
+        let ordinary = tempfile::NamedTempFile::new().unwrap();
+        let removed = Attachment::image(ImageFormat::Png, &b"removed"[..]).unwrap();
+        let pasted = Attachment::image(ImageFormat::Png, &b"kept"[..]).unwrap();
+        let files = [
+            removed,
+            Attachment::File(ordinary.path().to_owned()),
+            pasted,
+        ];
+        let state = files
+            .iter()
+            .map(|file| ReloadFile::capture(file).unwrap())
+            .collect::<Vec<_>>();
+        let removed = files[0].path().to_owned();
+        let kept = files[2].path().to_owned();
+        // As with a successful exec, leave unlinking to the next owner.
+        for file in files {
+            if let Attachment::Pasted(temp) = file {
+                temp.keep().unwrap();
+            }
+        }
+        let mut text = "𝄞 \u{10e002} then \u{10e001} \u{10e002}".to_owned();
+        let restored = live_files(serde_json::from_value(json!(state)).unwrap(), &mut text);
+        assert!(!removed.exists());
+        assert_eq!(text, "𝄞 \u{10e001} then \u{10e000} \u{10e001}");
+        assert_eq!(restored[0].path(), ordinary.path());
+        assert_eq!(std::fs::read(restored[1].path()).unwrap(), b"kept");
+        drop(restored);
+        assert!(ordinary.path().exists());
+        assert!(!kept.exists());
+    }
+
+    #[test]
+    fn reload_cannot_adopt_an_arbitrary_path_for_deletion() {
+        let name = format!("{}x/../other", paste_prefix());
+        assert!(ReloadFile::Pasted(name).restore().is_none());
+        assert!(ReloadFile::Pasted("other.png".into()).restore().is_none());
+    }
 
     #[test]
     fn references_follow_text_order_after_deletion_and_repeated_paste() {

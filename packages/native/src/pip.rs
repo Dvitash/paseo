@@ -1,4 +1,4 @@
-use crate::style::{BG, BORDER, BUBBLE, FG, PANEL, icon, px};
+use crate::style::{BG, BORDER, BUBBLE, FG, PANEL, icon, px, radius_px, space_px};
 use gpui::{prelude::*, *};
 use gpui_component::{h_flex, tooltip::Tooltip, v_flex};
 
@@ -35,10 +35,10 @@ pub(crate) fn frame<T: 'static>(
         .w_full()
         .h(px(HEADER_HEIGHT))
         .px_3()
-        .gap(px(8.))
-        .bg(rgb(PANEL))
+        .gap(space_px(8.))
+        .bg(rgb(PANEL()))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(BORDER()))
         .child(header)
         .when(close.is_some(), |row| {
             row.child(
@@ -47,9 +47,9 @@ pub(crate) fn frame<T: 'static>(
                     .flex_none()
                     .size(px(30.))
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(radius_px(6.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BUBBLE)))
+                    .hover(|s| s.bg(rgb(BUBBLE())))
                     .tooltip(|w, cx| Tooltip::new("Close · Esc").build(w, cx))
                     .child(icon("x", 16.))
                     .on_click(cx.listener(dismiss)),
@@ -81,13 +81,13 @@ pub(crate) fn frame<T: 'static>(
                 .w(width.min(viewport.width - px(32.)))
                 .rounded_lg()
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(BORDER()))
                 // The shadow shader blurs the full area behind the opaque preview.
                 .when(!crate::style::software_rendering(), |panel| {
                     panel.shadow_lg()
                 })
-                .bg(rgb(BG))
-                .text_color(rgb(FG))
+                .bg(rgb(BG()))
+                .text_color(rgb(FG()))
                 .overflow_hidden()
                 .occlude()
                 .child(header)

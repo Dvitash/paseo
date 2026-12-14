@@ -14,7 +14,7 @@ use gpui_component::{h_flex, tooltip::Tooltip, v_flex};
 use image::{Frame, RgbaImage};
 use libloading::Library;
 
-use crate::style::{ACCENT, BUBBLE, FG, PANEL, SELECTED, SOFT, icon, px};
+use crate::style::{ACCENT, BUBBLE, FG, PANEL, SELECTED, SOFT, icon, px, space_px, text_px};
 
 pub const CONTROLS_HEIGHT: f32 = 54.;
 
@@ -187,12 +187,12 @@ impl Video {
                     .w_full()
                     .h(px(4.))
                     .rounded_full()
-                    .bg(rgb(BUBBLE))
+                    .bg(rgb(BUBBLE()))
                     .child(
                         div()
                             .h_full()
                             .rounded_full()
-                            .bg(rgb(ACCENT))
+                            .bg(rgb(ACCENT()))
                             .w(relative(progress)),
                     ),
             )
@@ -200,10 +200,10 @@ impl Video {
                 div()
                     .absolute()
                     .left(relative(progress))
-                    .ml(px(-5.))
+                    .ml(space_px(-5.))
                     .size(px(10.))
                     .rounded_full()
-                    .bg(rgb(FG)),
+                    .bg(rgb(FG())),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -226,28 +226,28 @@ impl Video {
             h_flex()
                 .id(id)
                 .h(px(28.))
-                .px(px(7.))
+                .px(space_px(7.))
                 .justify_center()
                 .rounded_md()
                 .cursor_pointer()
-                .hover(|el| el.bg(rgb(SELECTED)))
+                .hover(|el| el.bg(rgb(SELECTED())))
         };
         v_flex()
             .w_full()
             .h(px(CONTROLS_HEIGHT))
             .flex_none()
-            .px(px(12.))
-            .bg(rgb(PANEL))
+            .px(space_px(12.))
+            .bg(rgb(PANEL()))
             .child(track)
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(8.))
-                    .text_size(px(12.))
-                    .text_color(rgb(SOFT))
+                    .gap(space_px(8.))
+                    .text_size(text_px(12.))
+                    .text_color(rgb(SOFT()))
                     .child(
                         button("video-play")
-                            .child(icon(glyph, 16.).text_color(rgb(FG)))
+                            .child(icon(glyph, 16.).text_color(rgb(FG())))
                             .tooltip(move |window, cx| Tooltip::new(action).build(window, cx))
                             .on_click(cx.listener(|this, _, _, _| {
                                 let _ = this.commands.try_send(Command::PlayPause);
@@ -257,7 +257,7 @@ impl Video {
                     .child(div().flex_1())
                     .child(
                         button("video-mute")
-                            .text_color(rgb(if p.muted { ACCENT } else { FG }))
+                            .text_color(rgb(if p.muted { ACCENT() } else { FG() }))
                             .child(if p.muted { "Unmute" } else { "Mute" })
                             .on_click(cx.listener(|this, _, _, _| {
                                 let _ = this.commands.try_send(Command::Mute);
@@ -289,16 +289,16 @@ impl Render for Video {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(14.))
-            .text_color(rgb(SOFT));
+            .text_size(text_px(14.))
+            .text_color(rgb(SOFT()));
         let panel = v_flex().size_full().bg(rgb(0x000000));
         if let Some(error) = &self.error {
-            return panel.child(screen.p(px(16.)).child(error.clone()));
+            return panel.child(screen.p(space_px(16.)).child(error.clone()));
         }
         let screen = if self.audio {
             screen
-                .bg(rgb(PANEL))
-                .child(icon("audio-lines", 28.).text_color(rgb(ACCENT)))
+                .bg(rgb(PANEL()))
+                .child(icon("audio-lines", 28.).text_color(rgb(ACCENT())))
         } else if let Some(frame) = &self.playback.frame {
             screen
                 .cursor_pointer()

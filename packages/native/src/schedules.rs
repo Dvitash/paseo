@@ -13,7 +13,6 @@ const PRESETS: [(&str, &str); 5] = [
     ("Weekdays 9:00", "0 9 * * 1-5"),
     ("Mondays 9:00", "0 9 * * 1"),
 ];
-const FIELD: u32 = 0x262a29;
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
@@ -41,17 +40,17 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
         .cursor_pointer()
         .rounded_full()
         .h(px(32.))
-        .gap(px(8.))
-        .hover(|s| s.bg(rgb(HOVER)))
+        .gap(space_px(8.))
+        .hover(|s| s.bg(rgb(HOVER())))
 }
 fn field(label: &'static str, control: impl IntoElement) -> Div {
     col()
         .flex_none()
-        .gap(px(8.))
+        .gap(space_px(8.))
         .child(
             div()
-                .line_height(px(16.))
-                .text_color(rgb(SOFT))
+                .line_height(text_px(16.))
+                .text_color(rgb(SOFT()))
                 .child(label),
         )
         .child(control)
@@ -59,12 +58,12 @@ fn field(label: &'static str, control: impl IntoElement) -> Div {
 fn input(state: &Entity<InputState>, multi: bool) -> Input {
     let input = Input::new(state)
         .appearance(false)
-        .text_color(rgb(FG))
-        .text_size(px(14.))
-        .bg(rgb(FIELD))
-        .rounded(px(8.))
-        .px(px(13.))
-        .py(px(if multi { 12. } else { 6. }));
+        .text_color(rgb(FG()))
+        .text_size(text_px(14.))
+        .bg(rgb(FIELD()))
+        .rounded(radius_px(8.))
+        .px(space_px(13.))
+        .py(space_px(if multi { 12. } else { 6. }));
     Styled::h(input, px(if multi { 106. } else { 32. }))
 }
 fn editor(
@@ -434,9 +433,9 @@ impl Schedules {
     }
     fn new_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         button(id)
-            .px(px(16.))
+            .px(space_px(16.))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(BORDER()))
             .child(icon("plus", 14.))
             .child("New schedule")
             .on_click(cx.listener(|this, _, window, cx| this.edit(None, window, cx)))
@@ -446,12 +445,12 @@ impl Schedules {
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(16.))
-            .child(icon("calendar-clock", 20.).text_color(rgb(SOFT)))
+            .gap(space_px(16.))
+            .child(icon("calendar-clock", 20.).text_color(rgb(SOFT())))
             .child(
                 col()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(space_px(8.))
                     .child(if ended {
                         "No ended schedules"
                     } else {
@@ -460,18 +459,18 @@ impl Schedules {
                     .when(!ended, |s| {
                         s.child(
                             div()
-                                .text_color(rgb(SOFT))
+                                .text_color(rgb(SOFT()))
                                 .child("Schedules run agents on a cadence."),
                         )
                         .child(
                             row()
                                 .id("schedule-docs")
-                                .gap(px(4.))
-                                .text_color(rgb(SOFT))
-                                .hover(|s| s.text_color(rgb(FG)))
+                                .gap(space_px(4.))
+                                .text_color(rgb(SOFT()))
+                                .hover(|s| s.text_color(rgb(FG())))
                                 .cursor_pointer()
-                                .text_size(px(12.))
-                                .line_height(px(14.))
+                                .text_size(text_px(12.))
+                                .line_height(text_px(14.))
                                 .child("See docs")
                                 .child(icon("arrow-up-right", 12.))
                                 .on_click(|_, _, cx| {
@@ -493,10 +492,10 @@ impl Schedules {
             body = body.child(
                 row()
                     .flex_none()
-                    .gap(px(12.))
+                    .gap(space_px(12.))
                     .justify_center()
                     .p_3()
-                    .child(div().text_color(rgb(RED)).child(error.clone()))
+                    .child(div().text_color(rgb(RED())).child(error.clone()))
                     .child(
                         button("retry")
                             .px_3()
@@ -510,21 +509,21 @@ impl Schedules {
                 .items_center()
                 .justify_center()
                 .when(self.pending, |s| {
-                    s.text_color(rgb(SOFT)).child("Loading schedules…")
+                    s.text_color(rgb(SOFT())).child("Loading schedules…")
                 });
         }
         if items(&self.rows).is_empty() {
             return body.child(self.empty(false, cx));
         }
-        let mut filters = row().rounded_full().bg(rgb(FIELD)).p(px(2.));
+        let mut filters = row().rounded_full().bg(rgb(FIELD())).p(space_px(2.));
         for (ended, label) in [(false, "Active"), (true, "Ended")] {
             filters = filters.child(
                 button(label)
                     .h(px(28.))
-                    .px(px(14.))
-                    .text_color(rgb(SOFT))
+                    .px(space_px(14.))
+                    .text_color(rgb(SOFT()))
                     .when(self.ended == ended, |s| {
-                        s.bg(rgb(SELECTED)).text_color(rgb(FG))
+                        s.bg(rgb(SELECTED())).text_color(rgb(FG()))
                     })
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -537,16 +536,16 @@ impl Schedules {
             row()
                 .flex_none()
                 .justify_between()
-                .px(px(24.))
-                .py(px(16.))
+                .px(space_px(24.))
+                .py(space_px(16.))
                 .child(filters)
                 .child(self.new_button("new-schedule", cx)),
         );
         let mut card = col()
             .flex_none()
             .border_1()
-            .border_color(rgb(LINE))
-            .rounded(px(12.))
+            .border_color(rgb(LINE()))
+            .rounded(radius_px(12.))
             .overflow_hidden();
         let mut first = true;
         for (i, r) in items(&self.rows)
@@ -566,33 +565,33 @@ impl Schedules {
             };
             let badge = text(&r["badge"]);
             let color = match badge {
-                "Active" => ACCENT,
-                "Target gone" => RED,
-                _ => SOFT,
+                "Active" => ACCENT(),
+                "Target gone" => RED(),
+                _ => SOFT(),
             };
             card = card.child(
                 row()
                     .id(("schedule", i))
-                    .p(px(16.))
-                    .gap(px(12.))
-                    .when(!first, |s| s.border_t_1().border_color(rgb(LINE)))
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .p(space_px(16.))
+                    .gap(space_px(12.))
+                    .when(!first, |s| s.border_t_1().border_color(rgb(LINE())))
+                    .hover(|s| s.bg(rgb(HOVER())))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.edit(Some(i), window, cx)),
                     )
-                    .child(icon("calendar-clock", 16.).text_color(rgb(SOFT)))
+                    .child(icon("calendar-clock", 16.).text_color(rgb(SOFT())))
                     .child(
                         col()
                             .flex_1()
-                            .gap(px(5.))
+                            .gap(space_px(5.))
                             .child(div().truncate().child(text(&r["title"]).to_owned()))
-                            .child(div().truncate().text_color(rgb(SOFT)).child(target))
+                            .child(div().truncate().text_color(rgb(SOFT())).child(target))
                             .child(
                                 div()
                                     .truncate()
-                                    .text_color(rgb(SOFT))
-                                    .text_size(px(12.))
+                                    .text_color(rgb(SOFT()))
+                                    .text_size(text_px(12.))
                                     .child(text(&r["meta"]).to_owned()),
                             ),
                     )
@@ -602,9 +601,9 @@ impl Schedules {
                             .rounded_full()
                             .px_2()
                             .py_1()
-                            .bg(rgb(FIELD))
+                            .bg(rgb(FIELD()))
                             .text_color(rgb(color))
-                            .text_size(px(12.))
+                            .text_size(text_px(12.))
                             .child(badge.to_owned()),
                     )
                     .child(
@@ -628,8 +627,8 @@ impl Schedules {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(24.))
-                .pb(px(24.))
+                .px(space_px(24.))
+                .pb(space_px(24.))
                 .child(card),
         )
     }
@@ -693,20 +692,24 @@ impl Schedules {
             row()
                 .id(label)
                 .h(px(32.))
-                .px(px(12.))
-                .rounded(px(8.))
-                .bg(rgb(FIELD))
+                .px(space_px(12.))
+                .rounded(radius_px(8.))
+                .bg(rgb(FIELD()))
                 .border_1()
-                .border_color(rgb(if menu == Menu::Cadence { BORDER } else { FIELD }))
-                .hover(|s| s.border_color(rgb(BUBBLE)))
+                .border_color(rgb(if menu == Menu::Cadence {
+                    BORDER()
+                } else {
+                    FIELD()
+                }))
+                .hover(|s| s.border_color(rgb(BUBBLE())))
                 .cursor_pointer()
-                .when(value.is_empty(), |s| s.text_color(rgb(SOFT)))
+                .when(value.is_empty(), |s| s.text_color(rgb(SOFT())))
                 .child(div().flex_1().truncate().child(if value.is_empty() {
                     placeholder.to_owned()
                 } else {
                     value
                 }))
-                .child(icon("chevron-down", 14.).text_color(rgb(SOFT)))
+                .child(icon("chevron-down", 14.).text_color(rgb(SOFT())))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     this.popup(menu, e.position(), window, cx)
                 })),
@@ -717,8 +720,8 @@ impl Schedules {
             .id("schedule-fields")
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(24.))
-            .gap(px(16.));
+            .p(space_px(24.))
+            .gap(space_px(16.));
         if f.heartbeat() {
             body = body.child(field(
                 "Agent",
@@ -799,17 +802,17 @@ impl Schedules {
                             .flex_none()
                             .justify_between()
                             .cursor_pointer()
-                            .text_color(rgb(SOFT))
+                            .text_color(rgb(SOFT()))
                             .child("Archive on finish")
                             .child(
                                 row()
                                     .w(px(36.))
                                     .h(px(20.))
-                                    .p(px(2.))
+                                    .p(space_px(2.))
                                     .rounded_full()
-                                    .bg(rgb(if f.archive { GREEN } else { BUBBLE }))
+                                    .bg(rgb(if f.archive { GREEN() } else { BUBBLE() }))
                                     .when(f.archive, |s| s.justify_end())
-                                    .child(div().size(px(16.)).bg(rgb(FG)).rounded_full()),
+                                    .child(div().size(px(16.)).bg(rgb(FG())).rounded_full()),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(f) = &mut this.form {
@@ -830,14 +833,14 @@ impl Schedules {
         body = body.child(
             col()
                 .flex_none()
-                .gap(px(12.))
+                .gap(space_px(12.))
                 .child(self.select(Menu::Cadence, "Cadence", preset.to_owned(), "", cx))
                 .child(input(&f.cron, false))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .line_height(px(14.))
-                        .text_color(rgb(if f.valid { SOFT } else { RED }))
+                        .text_size(text_px(12.))
+                        .line_height(text_px(14.))
+                        .text_color(rgb(if f.valid { SOFT() } else { RED() }))
                         .child(f.preview.clone()),
                 ),
         );
@@ -847,14 +850,14 @@ impl Schedules {
                 |s| {
                     s.child(
                         div()
-                            .text_color(rgb(RED))
+                            .text_color(rgb(RED()))
                             .child("Enter a positive whole number."),
                     )
                 },
             );
         }
         body.when_some(self.error.as_ref(), |s, err| {
-            s.child(div().text_color(rgb(RED)).child(err.clone()))
+            s.child(div().text_color(rgb(RED())).child(err.clone()))
         })
     }
     fn dialog(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -887,29 +890,29 @@ impl Schedules {
             };
             let content = col()
                 .gap_2()
-                .p(px(24.))
+                .p(space_px(24.))
                 .child(format!(
                     "Delete \"{}\"? This cannot be undone.",
                     text(&r["title"])
                 ))
                 .when_some(self.error.as_ref(), |s, err| {
-                    s.child(div().text_color(rgb(RED)).child(err.clone()))
+                    s.child(div().text_color(rgb(RED())).child(err.clone()))
                 });
             (title, "Delete", true, content.into_any_element())
         };
         let size = window.viewport_size();
         let enabled = allowed && !self.pending;
-        let panel = col().w(px(520.)).max_h(size.height - px(40.)).rounded(px(12.)).overflow_hidden()
-            .border_1().border_color(rgb(LINE)).bg(rgb(BG))
+        let panel = col().w(px(520.)).max_h(size.height - px(40.)).rounded(radius_px(12.)).overflow_hidden()
+            .border_1().border_color(rgb(LINE())).bg(rgb(BG()))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(row().h(px(65.)).flex_none().px(px(24.)).justify_between().border_b_1().border_color(rgb(LINE))
-                .child(title).child(button("close").w(px(20.)).child(icon("x", 14.).text_color(rgb(SOFT)))
+            .child(row().h(px(65.)).flex_none().px(space_px(24.)).justify_between().border_b_1().border_color(rgb(LINE()))
+                .child(title).child(button("close").w(px(20.)).child(icon("x", 14.).text_color(rgb(SOFT())))
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))))
             .child(content)
-            .child(row().flex_none().h(px(57.)).px(px(24.)).gap(px(12.)).border_t_1().border_color(rgb(LINE))
-                .child(button("cancel").flex_1().bg(rgb(BUBBLE)).child("Cancel")
+            .child(row().flex_none().h(px(57.)).px(space_px(24.)).gap(space_px(12.)).border_t_1().border_color(rgb(LINE()))
+                .child(button("cancel").flex_1().bg(rgb(BUBBLE())).child("Cancel")
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))))
-                .child(button("submit").flex_1().bg(rgb(if self.deleting.is_some() { RED } else { GREEN }))
+                .child(button("submit").flex_1().bg(rgb(if self.deleting.is_some() { RED() } else { GREEN() }))
                     .hover(|s| s.opacity(0.9)).when(!enabled, |s| s.opacity(0.48).cursor_default())
                     .child(if self.pending { "Working…" } else { action })
                     .when(enabled, |s| s.on_click(cx.listener(|this, _, _, cx| {
@@ -935,13 +938,13 @@ impl Schedules {
         let menu = popup.menu;
         let mut panel = col()
             .occlude()
-            .rounded(px(10.))
-            .bg(rgb(PANEL))
+            .rounded(radius_px(10.))
+            .bg(rgb(PANEL()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(BORDER()))
             .shadow_lg()
-            .p(px(5.))
-            .gap(px(4.))
+            .p(space_px(5.))
+            .gap(space_px(4.))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.popup = None;
                 this.focus.focus(window);
@@ -964,12 +967,12 @@ impl Schedules {
                     row()
                         .id(op)
                         .cursor_pointer()
-                        .rounded(px(6.))
+                        .rounded(radius_px(6.))
                         .px_2()
                         .h(px(32.))
                         .gap_2()
-                        .hover(|s| s.bg(rgb(SELECTED)))
-                        .when(op == "delete", |s| s.text_color(rgb(RED)))
+                        .hover(|s| s.bg(rgb(SELECTED())))
+                        .when(op == "delete", |s| s.text_color(rgb(RED())))
                         .child(icon(glyph, 14.))
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1010,11 +1013,11 @@ impl Schedules {
                 .px_2()
                 .gap_2()
                 .cursor_pointer()
-                .rounded(px(6.))
-                .hover(|s| s.bg(rgb(SELECTED)))
+                .rounded(radius_px(6.))
+                .hover(|s| s.bg(rgb(SELECTED())))
                 .child(div().truncate().flex_1().child(label))
                 .when(selected, |s| {
-                    s.child(icon("check", 14.).text_color(rgb(ACCENT)))
+                    s.child(icon("check", 14.).text_color(rgb(ACCENT())))
                 })
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.choose(menu, i, sub, window, cx)),
@@ -1070,7 +1073,7 @@ impl Schedules {
             Menu::Actions(_) => unreachable!(),
         }
         panel.w(px(470.)).child(list.when(count == 0, |s| {
-            s.child(div().p_2().text_color(rgb(SOFT)).child("No matches"))
+            s.child(div().p_2().text_color(rgb(SOFT())).child("No matches"))
         }))
     }
 }
@@ -1079,10 +1082,10 @@ impl Render for Schedules {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = col()
             .size_full()
-            .bg(rgb(BG))
-            .text_size(px(14.))
-            .line_height(px(16.))
-            .text_color(rgb(FG))
+            .bg(rgb(BG()))
+            .text_size(text_px(14.))
+            .line_height(text_px(16.))
+            .text_color(rgb(FG()))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" && this.has_dialog() {

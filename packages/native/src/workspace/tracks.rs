@@ -43,21 +43,21 @@ fn pill(id: &'static str, selected: bool) -> Stateful<Div> {
         .id(id)
         .flex_none()
         .h(px(26.))
-        .px(px(10.))
-        .gap(px(6.))
+        .px(space_px(10.))
+        .gap(space_px(6.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(if selected { BUBBLE } else { BORDER }))
-        .bg(rgb(if selected { SELECTED } else { PANEL }))
-        .text_color(rgb(if selected { FG } else { SOFT }))
+        .border_color(rgb(if selected { BUBBLE() } else { BORDER() }))
+        .bg(rgb(if selected { SELECTED() } else { PANEL() }))
+        .text_color(rgb(if selected { FG() } else { SOFT() }))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(FG)))
+        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
 }
 
 fn facts(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(12.))
-        .text_color(rgb(SOFT))
+        .text_size(text_px(12.))
+        .text_color(rgb(SOFT()))
         .child(text.into())
 }
 
@@ -105,7 +105,7 @@ impl Workspace {
             .max_w(px(820.))
             .relative()
             .flex_wrap()
-            .gap(px(6.));
+            .gap(space_px(6.));
         if count > 0 {
             let selected = matches!(panel, Some(Panel::Background));
             bar = bar.child(
@@ -153,21 +153,21 @@ impl Workspace {
                 .absolute()
                 .bottom(relative(1.))
                 .left_0()
-                .mb(px(8.))
+                .mb(space_px(8.))
                 .w_full()
                 .max_w(px(520.))
                 .max_h(px(320.))
                 .overflow_y_scroll()
                 .occlude()
-                .p(px(6.))
-                .gap(px(2.))
+                .p(space_px(6.))
+                .gap(space_px(2.))
                 .shadow_md()
-                .rounded(px(12.))
+                .rounded(radius_px(12.))
                 .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(PANEL))
-                .text_size(px(13.))
-                .text_color(rgb(FG))
+                .border_color(rgb(BORDER()))
+                .bg(rgb(PANEL()))
+                .text_size(text_px(13.))
+                .text_color(rgb(FG()))
                 .on_mouse_down_out(cx.listener(|s, _, _, c| {
                     s.track_panel = None;
                     c.notify();
@@ -214,7 +214,7 @@ impl Workspace {
                             .p_2()
                             .flex_none()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(SELECTED)))
+                            .hover(|s| s.bg(rgb(SELECTED())))
                             .child(icon("chevron-left", 14.))
                             .child("Subagents")
                             .on_click(cx.listener(|s, _, _, c| {
@@ -264,10 +264,10 @@ impl Workspace {
                 .w_full()
                 .flex_none()
                 .justify_center()
-                .px(px(16.))
-                .pb(px(8.))
-                .text_size(px(12.))
-                .line_height(px(18.))
+                .px(space_px(16.))
+                .pb(space_px(8.))
+                .text_size(text_px(12.))
+                .line_height(text_px(18.))
                 .child(bar),
         )
     }
@@ -289,9 +289,9 @@ impl Workspace {
             .min_w_0()
             .gap_2()
             .p_2()
-            .rounded(px(8.))
+            .rounded(radius_px(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SELECTED)))
+            .hover(|s| s.bg(rgb(SELECTED())))
             .child(icon(provider_icon(string(agent, "provider")), 16.))
             .child(
                 v_flex()

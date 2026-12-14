@@ -4,6 +4,8 @@ mod meters;
 mod navigation;
 mod projects;
 mod queue;
+#[cfg(target_os = "linux")]
+pub(crate) mod reload;
 mod sidebar;
 mod tracks;
 mod views;
@@ -147,6 +149,8 @@ struct Hub {
 }
 
 pub struct Workspace {
+    #[cfg(target_os = "linux")]
+    reload: reload::Pending,
     sender: Sender,
     focus: FocusHandle,
     nav: Navigation,
@@ -286,6 +290,8 @@ impl Workspace {
         })
         .detach();
         Self {
+            #[cfg(target_os = "linux")]
+            reload: Default::default(),
             sender,
             focus,
             plugins,
@@ -358,11 +364,32 @@ impl Workspace {
                 self.status = string(&event, "message").to_owned();
                 if self.connected {
                     self.error = None;
+                    #[cfg(target_os = "linux")]
+                    if std::mem::take(&mut self.reload.reconnecting) {
+                        self.sync_visible();
+                        if let Some(state) = self.reload.explorer.take()
+                            && self.explorer_open
+                        {
+                            self.explorer
+                                .update(cx, |view, cx| view.restore(&self.cwd, state, cx));
+                        } else {
+                            self.sync_explorer(cx);
+                        }
+                    }
                 }
             }
             "directory" => {
                 self.hostname = string(&event, "hostname").to_owned();
+                #[cfg(target_os = "linux")]
+                let ready = event["ready"] == true;
                 self.directory(event, window, cx);
+                #[cfg(target_os = "linux")]
+                if ready {
+                    self.reload.directory_ready = true;
+                    if let Some(top) = self.reload.list.take() {
+                        self.list_scroll.scroll_to(top);
+                    }
+                }
             }
             "usage" => self.usage = event,
             "subagents" | "background" | "queue" => {
@@ -567,6 +594,10 @@ impl Workspace {
             "adhoc" => {
                 self.adhoc = event["rows"].take();
                 adhoc::order_rows(&mut self.adhoc, &self.row_order);
+                #[cfg(target_os = "linux")]
+                if let Some(offset) = self.reload.adhoc.take() {
+                    self.adhoc_scroll.0.borrow().base_handle.set_offset(offset);
+                }
             }
             "terminal.bound" => {
                 if self.tabs.contains_key(id) {
@@ -575,7 +606,13 @@ impl Workspace {
                         .insert(string(&event, "terminalId").into(), id.into());
                 }
             }
-            "plugin.sidebar" => self.project_strip = event,
+            "plugin.sidebar" => {
+                self.project_strip = event;
+                #[cfg(target_os = "linux")]
+                if let Some(offset) = self.reload.projects.take() {
+                    self.project_scroll.set_offset(offset);
+                }
+            }
             "plugin.hub" => {
                 // Navigation is local and can run ahead of the bridge's reply.
                 let repo = event["repo"].as_str();
@@ -736,8 +773,7 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    fn restore(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let prefs = &event["display"];
+    fn restore_display(&mut self, prefs: &Value, cx: &mut Context<Self>) {
         set_zoom(prefs["zoom"].as_i64().unwrap_or(100), cx);
         self.show_badges = prefs["badges"] != false;
         self.prefer_projects = prefs["projects"] != false;
@@ -757,6 +793,10 @@ impl Workspace {
         {
             self.orchestrator_ratio = ratio as f32;
         }
+    }
+
+    fn restore(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_display(&event["display"], cx);
         for entry in event["tabs"].as_array().into_iter().flatten() {
             let id = string(entry, "id");
             if self.tabs.contains_key(id) {
@@ -830,15 +870,19 @@ impl Workspace {
         }
     }
 
+    fn display_settings(&self) -> Value {
+        json!({
+            "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
+            "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom(),
+            "orchestratorRatio":self.orchestrator_ratio,"rowOrder":self.row_order
+        })
+    }
+
     fn remember(&self) {
         self.sender.send(json!({
             "type":"layout", "tabs":self.nav.tabs, "visible":self.nav.visible, "active":self.nav.active(),
             "forks":self.nav.forks, "watching":self.watching, "boardChat":self.board_chat,
-            "display":{
-                "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
-                "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom(),
-                "orchestratorRatio":self.orchestrator_ratio,"rowOrder":self.row_order
-            }
+            "display":self.display_settings()
         }));
     }
 
@@ -908,6 +952,10 @@ impl Workspace {
     // Keep the rendered history for instant switches, but don't send hidden chats' tokens
     // to the UI thread. Reopening a subscription backfills the missed rows.
     fn sync_visible(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.reload.reconnecting {
+            return;
+        }
         let board = self.nav.visible.iter().any(|id| id == BOARD)
             && !matches!(self.sidebar_panel, Some("history" | "schedules"));
         if board != self.board_visible {

@@ -23,10 +23,10 @@ use std::{
 
 const BOARD: &str = "verify-board";
 const STATS: &str = "machine-stats";
-use crate::style::{self, ACCENT as GREEN, SOFT as MUTED, px};
-const BLUE: u32 = 0x8ab4e8;
-const RED: u32 = 0xff9299;
-const AMBER: u32 = 0xf2c178;
+use crate::style::{
+    self, ACCENT as GREEN, BLUE, GOLD as AMBER, ROSE as RED, SOFT as MUTED, px, radius_px,
+    space_px, text_px,
+};
 
 pub enum PluginAction {
     OpenAgent(String),
@@ -105,6 +105,7 @@ pub struct Plugins {
     board: Value,
     view: BoardView,
     cache: BoardCache,
+    reload_scroll: Option<Point<Pixels>>,
     project_view: Entity<trace::Project>,
     pub(crate) models: std::rc::Rc<ModelCatalog>,
     model_labels: HashMap<String, SharedString>,
@@ -141,11 +142,11 @@ fn yes(v: &Value) -> bool {
 }
 fn tone(status: &str) -> u32 {
     match status {
-        "working" | "running" | "landing" => BLUE,
-        "approved" | "landed" | "ready" | "success" => GREEN,
-        "needs" | "asking" | "blocked" => AMBER,
-        "stalled" | "failed" | "error" => RED,
-        _ => MUTED,
+        "working" | "running" | "landing" => BLUE(),
+        "approved" | "landed" | "ready" | "success" => GREEN(),
+        "needs" | "asking" | "blocked" => AMBER(),
+        "stalled" | "failed" | "error" => RED(),
+        _ => MUTED(),
     }
 }
 fn col() -> Div {
@@ -159,20 +160,20 @@ fn card() -> Div {
         .flex_none()
         .rounded_lg()
         .border_1()
-        .border_color(rgb(style::LINE))
-        .bg(rgb(style::PANEL))
+        .border_color(rgb(style::LINE()))
+        .bg(rgb(style::PANEL()))
         .p_3()
 }
 fn hint(label: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_size(text_px(12.))
+        .text_color(rgb(MUTED()))
         .child(label.into())
 }
 fn title(label: impl Into<SharedString>) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(15.))
+        .text_size(text_px(15.))
         .child(label.into())
 }
 fn badge(label: &str) -> Div {
@@ -181,7 +182,7 @@ fn badge(label: &str) -> Div {
         .px_2()
         .py_0p5()
         .rounded_md()
-        .bg(rgb(style::SIDE))
+        .bg(rgb(style::SIDE()))
 }
 fn progress(todo: &Value) -> Option<Div> {
     let total = count(&todo["total"]);
@@ -199,7 +200,7 @@ fn progress(todo: &Value) -> Option<Div> {
                 div()
                     .flex_1()
                     .max_w(px(320.))
-                    .child(gauge(done as f64 / total as f64, GREEN)),
+                    .child(gauge(done as f64 / total as f64, GREEN())),
             ),
     )
 }
@@ -213,7 +214,7 @@ fn button_face(id: SharedString, label: SharedString) -> Stateful<Div> {
         .rounded_md()
         .py_1()
         .px_2()
-        .bg(rgb(style::SELECTED))
+        .bg(rgb(style::SELECTED()))
         .child(label)
 }
 
@@ -224,7 +225,7 @@ fn button(
 ) -> Stateful<Div> {
     let label = label.into();
     button_face(label.clone(), label)
-        .hover(|s| s.bg(rgb(style::BUBBLE)))
+        .hover(|s| s.bg(rgb(style::BUBBLE())))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, window, cx| {
             click(this, window, cx);
@@ -238,7 +239,7 @@ fn link(cx: &Context<Plugins>, label: &str, url: &str) -> Option<Stateful<Div>> 
     let url = url.to_owned();
     Some(
         button(cx, label.to_owned(), move |_, _, cx| cx.open_url(&url))
-            .text_color(rgb(BLUE))
+            .text_color(rgb(BLUE()))
             .child(Icon::new(IconName::ExternalLink)),
     )
 }
@@ -247,7 +248,7 @@ fn gauge(ratio: f64, color: u32) -> Div {
         .w_full()
         .h_1()
         .rounded_md()
-        .bg(rgb(style::BUBBLE))
+        .bg(rgb(style::BUBBLE()))
         .child(
             div()
                 .rounded_md()
@@ -282,6 +283,7 @@ impl Plugins {
             board: Value::Null,
             view: BoardView::default(),
             cache: BoardCache::default(),
+            reload_scroll: None,
             project_view: trace::Project::new(cx),
             models: Default::default(),
             model_labels: HashMap::new(),
@@ -401,6 +403,9 @@ impl Plugins {
                 } else {
                     self.cache.library = e.clone();
                 }
+                if let Some(offset) = self.reload_scroll.take() {
+                    self.current_scroll().set_offset(offset);
+                }
                 self.load_images(cx);
             }
             "plugin.stats" => {
@@ -497,6 +502,43 @@ impl Plugins {
         self.errors.remove("request");
     }
 
+    fn current_scroll(&self) -> &ScrollHandle {
+        if self.repo.is_some() {
+            &self.view.scroll
+        } else {
+            &self.cache.library_scroll
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reload_state(&self) -> Option<Value> {
+        if self.has_dialog() || self.slice_prompt.is_some() || self.pending.is_some() {
+            return None;
+        }
+        Some(json!({
+            "page": self.page, "repo": self.repo, "needs": self.needs_only,
+            "merged": self.view.merged,
+            "scroll": self.reload_scroll.unwrap_or_else(|| self.current_scroll().offset())
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_reload(&mut self, state: Value, cx: &mut Context<Self>) {
+        let page = match text(&state["page"]) {
+            "access" => "access",
+            "machine" => "machine",
+            _ => "board",
+        };
+        self.show(
+            page,
+            state["repo"].as_str().map(str::to_owned),
+            yes(&state["needs"]),
+            cx,
+        );
+        self.view.merged = yes(&state["merged"]);
+        self.reload_scroll = serde_json::from_value(state["scroll"].clone()).ok();
+    }
+
     pub(crate) fn location(&self) -> (&'static str, Option<&str>, bool) {
         (self.page, self.repo.as_deref(), self.needs_only)
     }
@@ -523,6 +565,7 @@ impl Plugins {
         self.clear_dialog();
         let switching = self.repo != repo;
         if switching {
+            self.reload_scroll = None;
             self.cache
                 .switch(repo.as_deref(), &mut self.board, &mut self.view);
         }
@@ -678,7 +721,7 @@ impl Plugins {
                                 .send(json!({"type":"plugin.allow", "key":key, "allow":!allowed}));
                         },
                     )
-                    .text_color(rgb(if allowed { MUTED } else { BLUE })),
+                    .text_color(rgb(if allowed { MUTED() } else { BLUE() })),
                 );
             }
             view = view.child(
@@ -692,7 +735,7 @@ impl Plugins {
                         text(&item["path"])
                     )))
                     .when_some(item["error"].as_str(), |d, err| {
-                        d.child(hint(err.to_owned()).text_color(rgb(RED)))
+                        d.child(hint(err.to_owned()).text_color(rgb(RED())))
                     }),
             );
         }
@@ -716,7 +759,7 @@ impl Plugins {
                 button(cx, "Chat", move |_, _, cx| {
                     cx.emit(PluginAction::OpenAgent(agent.clone()))
                 })
-                .text_color(rgb(BLUE)),
+                .text_color(rgb(BLUE())),
             );
         } else if let Some(pane) = worker["pane"].as_str() {
             let pane = pane.to_owned();
@@ -747,8 +790,8 @@ impl Plugins {
             .when(!text(&worker["activity"]).is_empty(), |d| {
                 d.child(
                     hint(text(&worker["activity"]).to_owned())
-                        .text_size(px(13.))
-                        .line_height(px(19.)),
+                        .text_size(text_px(13.))
+                        .line_height(text_px(19.)),
                 )
             })
             .when_some(progress(&worker["todo"]), |d, bar| d.child(bar))
@@ -769,15 +812,15 @@ impl Plugins {
             .id(label.clone())
             .flex()
             .items_center()
-            .gap(px(5.))
+            .gap(space_px(5.))
             .max_w_full()
             .h(px(28.))
-            .px(px(6.))
+            .px(space_px(6.))
             .rounded_md()
-            .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_size(text_px(12.))
+            .text_color(rgb(MUTED()))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(style::SELECTED)).text_color(rgb(style::FG)))
+            .hover(|s| s.bg(rgb(style::SELECTED())).text_color(rgb(style::FG())))
             .child(icon)
             .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(move |this, _, w, cx| {
@@ -833,7 +876,7 @@ impl Plugins {
             SharedString::new(text(&action["label"])),
         );
         if let Some(timer) = self.view.quick_runs.get(id) {
-            return face.child(timer.clone()).text_color(rgb(BLUE));
+            return face.child(timer.clone()).text_color(rgb(BLUE()));
         }
 
         let choices = list(&action["choices"]);
@@ -857,7 +900,7 @@ impl Plugins {
                             cx.stop_propagation();
                             s.run_quick(&key, Some(&value), cx);
                         })
-                        .bg(rgb(style::SIDE)),
+                        .bg(rgb(style::SIDE())),
                     );
                 }
             }
@@ -866,7 +909,7 @@ impl Plugins {
         let needs_choice = !choices.is_empty();
         item = item
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(style::BUBBLE)))
+            .hover(|s| s.bg(rgb(style::BUBBLE())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if needs_choice {
                     this.quick_choice = (!expanded).then(|| id.clone());
@@ -877,14 +920,14 @@ impl Plugins {
             }));
         let run = &action["run"];
         let (glyph, color) = match text(&run["status"]) {
-            "ok" => ("check", GREEN),
-            "failed" => ("x", RED),
+            "ok" => ("check", GREEN()),
+            "failed" => ("x", RED()),
             _ => return item,
         };
         item = item
             .text_color(rgb(color))
             .child(style::icon(glyph, 15.).text_color(rgb(color)));
-        if color == GREEN {
+        if color == GREEN() {
             item = item.bg(rgb(0x20382d));
         }
         if let Some(seconds) = run["runtime"]
@@ -893,7 +936,7 @@ impl Plugins {
         {
             item = item.child(hint(duration(seconds.max(0.) * 1000.)).text_color(rgb(color)));
         }
-        if color == RED {
+        if color == RED() {
             let mut detail = run["exit"].as_i64().map_or_else(
                 || "Run interrupted".to_owned(),
                 |code| format!("Failed (exit {code})"),
@@ -955,7 +998,9 @@ impl Plugins {
             .child(projects::status(b))
             .child(hint(format!("{} open", count(&b["open"]))))
             .when(count(&b["attention"]) > 0, |d| {
-                d.child(hint(format!("{} waiting", count(&b["attention"]))).text_color(rgb(AMBER)))
+                d.child(
+                    hint(format!("{} waiting", count(&b["attention"]))).text_color(rgb(AMBER())),
+                )
             });
         let identity = div()
             .flex()
@@ -970,7 +1015,7 @@ impl Plugins {
                     .gap_0()
                     .child(
                         title(b["name"].as_str().unwrap_or(repo).to_owned())
-                            .text_size(px(20.))
+                            .text_size(text_px(20.))
                             .truncate(),
                     )
                     .when(!b.is_null(), |d| d.child(metadata)),
@@ -988,18 +1033,18 @@ impl Plugins {
         }
         let new_slice = Self::project_control(
             cx,
-            style::icon("plus", 16.).text_color(rgb(style::SIDE)),
+            style::icon("plus", 16.).text_color(rgb(style::SIDE())),
             "New slice",
             |s, w, cx| s.open_slice(w, cx),
         )
         .flex_none()
         .h(px(32.))
         .px_3()
-        .text_size(px(13.))
+        .text_size(text_px(13.))
         .font_weight(FontWeight::SEMIBOLD)
-        .bg(rgb(GREEN))
-        .text_color(rgb(style::SIDE))
-        .hover(|s| s.bg(rgb(0x94d6b1)).text_color(rgb(style::SIDE)));
+        .bg(rgb(GREEN()))
+        .text_color(rgb(style::SIDE()))
+        .hover(|s| s.bg(rgb(0x94d6b1)).text_color(rgb(style::SIDE())));
         let width = self.project_width;
         let owner = cx.weak_entity();
         let mut view = col()
@@ -1089,7 +1134,7 @@ impl Plugins {
         if has_utilities {
             tools = tools
                 .when(has_actions, |d| {
-                    d.child(div().h(px(1.)).bg(rgb(style::BORDER)))
+                    d.child(div().h(px(1.)).bg(rgb(style::BORDER())))
                 })
                 .child(utilities);
         }
@@ -1116,7 +1161,7 @@ impl Plugins {
                     .child(
                         row()
                             .child(style::icon("layers", 16.))
-                            .child(title("No active slices").text_size(px(14.))),
+                            .child(title("No active slices").text_size(text_px(14.))),
                     )
                     .child(hint("Choose New slice to describe your next task.").text_center()),
             );
@@ -1145,10 +1190,10 @@ impl Plugins {
                     .h(px(36.))
                     .px_2()
                     .gap_2()
-                    .bg(rgb(style::PANEL))
+                    .bg(rgb(style::PANEL()))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(13.))
-                    .text_color(rgb(style::FG))
+                    .text_size(text_px(13.))
+                    .text_color(rgb(style::FG()))
                     .child(div().flex_1())
                     .child(hint(if recent < total {
                         format!("Latest {recent} of {total}")
@@ -1168,9 +1213,9 @@ impl Plugins {
                             hint(list(&group["slices"]).len().to_string())
                                 .px_2()
                                 .rounded_full()
-                                .bg(rgb(style::SELECTED)),
+                                .bg(rgb(style::SELECTED())),
                         )
-                        .child(div().h(px(1.)).flex_1().bg(rgb(style::BORDER))),
+                        .child(div().h(px(1.)).flex_1().bg(rgb(style::BORDER()))),
                 );
             }
             for slice in list(&group["slices"]) {
@@ -1188,7 +1233,7 @@ impl Plugins {
         let state = text(&sl["status"]);
         let top = row()
             .child(badge(state))
-            .child(title(text(&sl["title"]).to_owned()).text_size(px(16.)))
+            .child(title(text(&sl["title"]).to_owned()).text_size(text_px(16.)))
             .child(div().flex_1())
             .child(hint(text(&sl["updated"]).to_owned()));
         let branch = sl["branch"]
@@ -1211,20 +1256,20 @@ impl Plugins {
         let ask = text(&sl["ask"]);
         let reason = text(&sl["reason"]);
         let (summary, color) = if !ask.is_empty() {
-            (ask, AMBER)
+            (ask, AMBER())
         } else if !reason.is_empty() {
-            (reason, RED)
+            (reason, RED())
         } else if ready {
-            (text(&sl["changes"]), style::FG)
+            (text(&sl["changes"]), style::FG())
         } else {
-            (text(&sl["activity"]), style::FG)
+            (text(&sl["activity"]), style::FG())
         };
         if !summary.is_empty() && summary != text(&sl["title"]) {
             let summary: SharedString = summary.to_owned().into();
             item = item.child(
                 div()
                     .id("review-summary")
-                    .line_height(px(19.))
+                    .line_height(text_px(19.))
                     .line_clamp(2)
                     .text_color(rgb(color))
                     .child(summary.clone())
@@ -1247,7 +1292,7 @@ impl Plugins {
                 ),
             );
         }
-        let mut buttons = row().pt_3().border_t_1().border_color(rgb(style::BORDER));
+        let mut buttons = row().pt_3().border_t_1().border_color(rgb(style::BORDER()));
         for action in list(&sl["actions"]) {
             buttons = buttons.child(self.quick_button(action, cx));
         }
@@ -1257,7 +1302,7 @@ impl Plugins {
                 button(cx, "Chat", move |_, _, cx| {
                     cx.emit(PluginAction::OpenAgent(agent.clone()))
                 })
-                .text_color(rgb(BLUE)),
+                .text_color(rgb(BLUE())),
             );
         }
         if !sl["pick"].is_null() {
@@ -1338,9 +1383,9 @@ impl Plugins {
                     })
                     .px_3()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .bg(rgb(style::GREEN))
+                    .bg(rgb(style::GREEN()))
                     .hover(|d| d.bg(rgb(0x258656)))
-                    .child(style::icon("check", 15.).text_color(rgb(style::FG))),
+                    .child(style::icon("check", 15.).text_color(rgb(style::FG()))),
                 );
         }
         item.children(self.view.timelines.slot(sl, cx))
@@ -1357,7 +1402,7 @@ impl Plugins {
                 })),
         );
         if let Some(error) = stats["error"].as_str() {
-            view = view.child(hint(error.to_owned()).text_color(rgb(RED)));
+            view = view.child(hint(error.to_owned()).text_color(rgb(RED())));
         }
         if stats["metrics"].is_null() {
             view = view.child(hint("Waiting for a sample…"));
@@ -1369,8 +1414,8 @@ impl Plugins {
                 card()
                     .w(px(181.))
                     .child(hint(text(&metric[0]).to_owned()))
-                    .child(title(text(&metric[1]).to_owned()).text_size(px(20.)))
-                    .child(gauge(ratio, if ratio > 0.9 { AMBER } else { BLUE }))
+                    .child(title(text(&metric[1]).to_owned()).text_size(text_px(20.)))
+                    .child(gauge(ratio, if ratio > 0.9 { AMBER() } else { BLUE() }))
                     .child(hint(text(&metric[2]).to_owned())),
             );
         }
@@ -1380,7 +1425,7 @@ impl Plugins {
             cores = cores.child(
                 div()
                     .w(px(24.))
-                    .child(gauge(core.as_f64().unwrap_or_default(), GREEN)),
+                    .child(gauge(core.as_f64().unwrap_or_default(), GREEN())),
             );
         }
         view = view.child(cores).child(title("OMP usage · remaining"));
@@ -1411,11 +1456,11 @@ impl Plugins {
                     .child(gauge(
                         left,
                         if left < 0.1 {
-                            RED
+                            RED()
                         } else if left < 0.3 {
-                            AMBER
+                            AMBER()
                         } else {
-                            GREEN
+                            GREEN()
                         },
                     ));
             }
@@ -1428,11 +1473,11 @@ impl Plugins {
                     .child(title(format!("{} processes", count(&stats["count"]))))
                     .child(
                         button(cx, "CPU", |s, _, _| s.show_memory = false)
-                            .when(!self.show_memory, |d| d.text_color(rgb(BLUE))),
+                            .when(!self.show_memory, |d| d.text_color(rgb(BLUE()))),
                     )
                     .child(
                         button(cx, "Memory", |s, _, _| s.show_memory = true)
-                            .when(self.show_memory, |d| d.text_color(rgb(BLUE))),
+                            .when(self.show_memory, |d| d.text_color(rgb(BLUE()))),
                     ),
             );
             for group in list(&stats[if self.show_memory { "memory" } else { "cpu" }]) {
@@ -1490,7 +1535,7 @@ impl Plugins {
                             }
                         })
                         .when(selected, |d| {
-                            d.text_color(rgb(if pick { GREEN } else { RED }))
+                            d.text_color(rgb(if pick { GREEN() } else { RED() }))
                         }),
                     );
                 }
@@ -1503,7 +1548,7 @@ impl Plugins {
         if let Some(files) = &form.files {
             view = view.child(
                 div()
-                    .bg(rgb(style::BG))
+                    .bg(rgb(style::BG()))
                     .rounded_md()
                     .p_3()
                     .child(files.update(cx, |f, c| f.field(self.pending.is_some(), c))),
@@ -1519,7 +1564,7 @@ impl Plugins {
         if self.pending.is_none() {
             view = view.child(
                 row()
-                    .child(button(cx, submit, |s, _, cx| s.submit(cx)).text_color(rgb(GREEN)))
+                    .child(button(cx, submit, |s, _, cx| s.submit(cx)).text_color(rgb(GREEN())))
                     .child(button(cx, "Cancel", |s, _, _| s.clear_dialog())),
             );
         }
@@ -1552,7 +1597,7 @@ impl Plugins {
                         s.act(json!({"op":"unreleased"}))
                     }))
                     .child(text(&out["note"]).to_owned())
-                    .child(hint(text(&out["error"]).to_owned()).text_color(rgb(RED)));
+                    .child(hint(text(&out["error"]).to_owned()).text_color(rgb(RED())));
                 for commit in list(&out["commits"]) {
                     view = view.child(format!(
                         "{}   {}   {}",
@@ -1574,9 +1619,9 @@ impl Render for Plugins {
             .size_full()
             .min_h_0()
             .gap_0()
-            .bg(rgb(style::BG))
-            .text_color(rgb(style::FG))
-            .text_size(px(13.));
+            .bg(rgb(style::BG()))
+            .text_color(rgb(style::FG()))
+            .text_size(text_px(13.));
         if self.page != "board" || !self.enabled(BOARD) {
             let mut tools = row()
                 .px_3()
@@ -1603,7 +1648,7 @@ impl Render for Plugins {
                 || key == "catalog"
                 || (key == "usage" && self.page == "machine")
             {
-                root = root.child(hint(message.clone()).text_color(rgb(RED)).px_3().py_1());
+                root = root.child(hint(message.clone()).text_color(rgb(RED())).px_3().py_1());
             }
         }
         if let Some(req) = &self.pending {
@@ -1611,14 +1656,14 @@ impl Render for Plugins {
                 hint(format!("{}…", req.method))
                     .px_3()
                     .py_1()
-                    .text_color(rgb(BLUE)),
+                    .text_color(rgb(BLUE())),
             );
         } else if !self.message.is_empty() {
             root = root.child(
                 hint(self.message.clone())
                     .px_3()
                     .py_1()
-                    .text_color(rgb(GREEN)),
+                    .text_color(rgb(GREEN())),
             );
         }
         let (key, body) = if self.page == "access" || !self.enabled(source) {

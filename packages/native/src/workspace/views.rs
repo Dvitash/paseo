@@ -7,10 +7,10 @@ fn tool(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<
         .size(px(26.))
         .flex_none()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(radius_px(6.))
         .cursor_pointer()
-        .text_color(rgb(SOFT))
-        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(FG)))
+        .text_color(rgb(SOFT()))
+        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
         .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
         .child(icon(glyph, 14.))
 }
@@ -19,15 +19,15 @@ fn pill(id: &'static str, glyph: &'static str, title: &'static str) -> Stateful<
     h_flex()
         .id(id)
         .flex_none()
-        .gap(px(8.))
+        .gap(space_px(8.))
         .h(px(32.))
-        .px(px(12.))
+        .px(space_px(12.))
         .rounded_full()
         .cursor_pointer()
         .border_1()
-        .border_color(rgb(BORDER))
-        .text_color(rgb(SOFT))
-        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(FG)))
+        .border_color(rgb(BORDER()))
+        .text_color(rgb(SOFT()))
+        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
         .child(icon(glyph, 14.))
         .child(title)
 }
@@ -37,22 +37,26 @@ fn card(glyph: &'static str, title: &'static str, detail: &'static str) -> State
         .id(title)
         .w(px(220.))
         .h(px(if glyph == "plug" { 132. } else { 140. }))
-        .gap(px(4.))
-        .p(px(16.))
-        .rounded(px(12.))
+        .gap(space_px(4.))
+        .p(space_px(16.))
+        .rounded(radius_px(12.))
         .cursor_pointer()
-        .bg(rgb(PANEL))
+        .bg(rgb(PANEL()))
         .border_1()
-        .border_color(rgb(LINE))
-        .hover(|s| s.bg(rgb(SELECTED)))
-        .line_height(px(18.))
+        .border_color(rgb(LINE()))
+        .hover(|s| s.bg(rgb(SELECTED())))
+        .line_height(text_px(18.))
         .child(
             icon(glyph, 20.)
-                .mb(px(8.))
-                .text_color(rgb(if glyph == "folder-open" { GREEN } else { SOFT })),
+                .mb(space_px(8.))
+                .text_color(rgb(if glyph == "folder-open" {
+                    GREEN()
+                } else {
+                    SOFT()
+                })),
         )
         .child(title)
-        .child(div().text_color(rgb(SOFT)).child(detail))
+        .child(div().text_color(rgb(SOFT())).child(detail))
 }
 
 impl Workspace {
@@ -87,8 +91,8 @@ impl Workspace {
             .flex_none()
             .w_full()
             .h(px(36.))
-            .px(px(4.))
-            .gap(px(8.))
+            .px(space_px(4.))
+            .gap(space_px(8.))
             .child(
                 tool("sidebar", "panel-left", "Toggle sidebar   Ctrl Shift B")
                     .on_click(cx.listener(|s, _, _, c| s.toggle_sidebar(c))),
@@ -96,7 +100,7 @@ impl Workspace {
         if plain {
             return bar;
         }
-        let mut bar = bar.border_b_1().border_color(rgb(LINE));
+        let mut bar = bar.border_b_1().border_color(rgb(LINE()));
         if let Some(title) = page {
             return bar.child(title);
         }
@@ -127,7 +131,7 @@ impl Workspace {
                 div()
                     .max_w(px(180.))
                     .truncate()
-                    .text_color(rgb(SOFT))
+                    .text_color(rgb(SOFT()))
                     .child(folder(&tab.cwd).to_owned()),
             );
         }
@@ -160,7 +164,7 @@ impl Workspace {
             .w_full()
             .max_w(px(452.))
             .min_h(px(284.))
-            .gap(px(12.))
+            .gap(space_px(12.))
             .child(
                 card(
                     "folder-open",
@@ -197,23 +201,23 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .overflow_y_scroll()
-                    .gap(px(80.))
-                    .child(icon("butterfly", 52.).text_color(rgb(FG)))
+                    .gap(space_px(80.))
+                    .child(icon("butterfly", 52.).text_color(rgb(FG())))
                     .child(cards),
             )
             .child(
                 h_flex()
                     .flex_none()
                     .h(px(76.))
-                    .pb(px(44.))
-                    .gap(px(32.))
+                    .pb(space_px(44.))
+                    .gap(space_px(32.))
                     .children(links.map(|(glyph, title, url)| {
                         h_flex()
                             .id(title)
-                            .gap(px(8.))
+                            .gap(space_px(8.))
                             .cursor_pointer()
-                            .text_color(rgb(SOFT))
-                            .hover(|s| s.text_color(rgb(FG)))
+                            .text_color(rgb(SOFT()))
+                            .hover(|s| s.text_color(rgb(FG())))
                             .child(icon(glyph, 14.))
                             .child(title)
                             .on_click(move |_, _, c| c.open_url(url))
@@ -232,34 +236,34 @@ impl Workspace {
             h_flex()
                 .id(panel)
                 .cursor_pointer()
-                .gap(px(4.))
+                .gap(space_px(4.))
                 .min_w_0()
-                .text_color(rgb(SOFT))
-                .hover(|s| s.text_color(rgb(FG)))
+                .text_color(rgb(SOFT()))
+                .hover(|s| s.text_color(rgb(FG())))
                 .on_click(cx.listener(move |s, _, w, c| s.sidebar_action(panel, w, c)))
         };
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .pb(px(64.))
+            .pb(space_px(64.))
             .child(
                 v_flex()
                     .w_full()
                     .max_w(px(820.))
                     .child(
                         div()
-                            .px(px(24.))
-                            .text_size(px(20.))
-                            .line_height(px(26.))
-                            .mb(px(32.))
+                            .px(space_px(24.))
+                            .text_size(text_px(20.))
+                            .line_height(text_px(26.))
+                            .mb(space_px(32.))
                             .child("New workspace"),
                     )
                     .child(
                         h_flex()
-                            .px(px(24.))
-                            .gap(px(24.))
-                            .mb(px(24.))
+                            .px(space_px(24.))
+                            .gap(space_px(24.))
+                            .mb(space_px(24.))
                             .child(
                                 chooser("folders")
                                     .child(sidebar::badge(project, name))
@@ -283,7 +287,7 @@ impl Workspace {
                                                     .bg(rgb(if self.connected {
                                                         0x35c264
                                                     } else {
-                                                        SOFT
+                                                        SOFT()
                                                     })),
                                             ),
                                     )
@@ -301,7 +305,7 @@ impl Workspace {
                     )
                     .child(view.composer.clone())
                     .child(
-                        h_flex().px(px(16.)).child(
+                        h_flex().px(space_px(16.)).child(
                             pill("import-session", "import", "Import session").on_click(
                                 cx.listener(|s, _, w, c| s.sidebar_action("import", w, c)),
                             ),
@@ -321,14 +325,14 @@ impl Workspace {
             body.child(timeline).child(
                 h_flex()
                     .w_full()
-                    .px(px(16.))
-                    .pb(px(10.))
+                    .px(space_px(16.))
+                    .pb(space_px(10.))
                     .justify_center()
                     .child(
                         h_flex().w_full().max_w(px(820.)).child(
                             pill("import-session", "import", "Import session")
-                                .text_size(px(12.))
-                                .bg(rgb(PANEL))
+                                .text_size(text_px(12.))
+                                .bg(rgb(PANEL()))
                                 .on_click(
                                     cx.listener(|s, _, w, c| s.sidebar_action("import", w, c)),
                                 ),
@@ -342,7 +346,7 @@ impl Workspace {
     fn chat_header(&self, id: Option<&str>, title: String) -> Div {
         h_flex()
             .min_w_0()
-            .gap(px(8.))
+            .gap(space_px(8.))
             .when_some(id.and_then(|key| self.agents.get(key)), |s, agent| {
                 s.child(sidebar::Status::of(agent).mark())
             })
@@ -365,14 +369,14 @@ impl Workspace {
             .w_full()
             .h(px(40.))
             .flex_none()
-            .px(px(12.))
+            .px(space_px(12.))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE()))
             .child(
                 div()
                     .max_w(relative(0.5))
                     .truncate()
-                    .text_color(rgb(SOFT))
+                    .text_color(rgb(SOFT()))
                     .child(folder(&hub.repo).to_owned()),
             );
         let mut dock = v_flex()
@@ -381,7 +385,7 @@ impl Workspace {
             .min_w_0()
             .overflow_hidden()
             .border_l_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE()))
             .child(header);
         if let Some(id) = hub.agent.as_deref() {
             if self.board_chat.as_deref() != Some(id)
@@ -395,9 +399,9 @@ impl Workspace {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap(px(12.))
-                .p(px(20.))
-                .text_color(rgb(SOFT));
+                .gap(space_px(12.))
+                .p(space_px(20.))
+                .text_color(rgb(SOFT()));
             dock = dock.child(if let Some(error) = &hub.error {
                 status.child(error.clone()).child(
                     pill("retry-orchestrator", "refresh-cw", "Retry").on_click(cx.listener(
@@ -486,7 +490,7 @@ impl Workspace {
                         div()
                             .max_w(relative(0.4))
                             .truncate()
-                            .text_color(rgb(SOFT))
+                            .text_color(rgb(SOFT()))
                             .child(folder(&tab.cwd).to_owned()),
                     )
                 });
@@ -545,7 +549,7 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .bg(rgb(BG))
+            .bg(rgb(BG()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, _, c| {
@@ -589,8 +593,12 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .bg(rgb(PANEL))
-                    .text_color(rgb(if self.error.is_some() { 0xe89090 } else { SOFT }))
+                    .bg(rgb(PANEL()))
+                    .text_color(rgb(if self.error.is_some() {
+                        0xe89090
+                    } else {
+                        SOFT()
+                    }))
                     .child(
                         div()
                             .flex_1()
@@ -614,7 +622,7 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .bg(rgb(SIDE))
+                    .bg(rgb(SIDE()))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.path)))
                     .child(
                         pill(
@@ -640,7 +648,7 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .bg(rgb(SIDE))
+                    .bg(rgb(SIDE()))
                     .child(
                         div()
                             .flex_1()
@@ -760,6 +768,8 @@ impl Render for Workspace {
             area = area.child(content);
         }
         let navigate = cx.listener(Self::mouse_navigation);
+        #[cfg(target_os = "linux")]
+        let last_input = self.reload.last_input.clone();
         div()
             .track_focus(&self.focus)
             .relative()
@@ -768,6 +778,16 @@ impl Render for Workspace {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
+                        #[cfg(target_os = "linux")]
+                        {
+                            let scroll = last_input.clone();
+                            window.on_mouse_event(move |_: &ScrollWheelEvent, _, _, _| {
+                                scroll.set(Some(Instant::now()))
+                            });
+                            window.on_mouse_event(move |_: &MouseDownEvent, _, _, _| {
+                                last_input.set(Some(Instant::now()))
+                            });
+                        }
                         window.on_mouse_event(move |event: &MouseDownEvent, phase, w, c| {
                             if phase == DispatchPhase::Capture
                                 && let MouseButton::Navigate(direction) = event.button
@@ -780,10 +800,10 @@ impl Render for Workspace {
                 .absolute(),
             )
             .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(FG))
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .bg(rgb(BG()))
+            .text_color(rgb(FG()))
+            .text_size(text_px(14.))
+            .line_height(text_px(20.))
             .key_context("Workspace")
             .capture_action(cx.listener(|s, _: &gpui_component::input::Escape, w, c| {
                 s.escape_overlay(w, c);

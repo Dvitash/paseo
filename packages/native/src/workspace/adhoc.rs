@@ -9,14 +9,14 @@ fn spawn_button(glyph: &'static str, hint: &'static str) -> Stateful<Div> {
         .size(px(26.))
         .flex_none()
         .justify_center()
-        .rounded(px(5.))
+        .rounded(radius_px(5.))
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(PANEL))
+        .border_color(rgb(BORDER()))
+        .bg(rgb(PANEL()))
         .tooltip(move |w, c| Tooltip::new(hint).build(w, c))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(SELECTED)))
-        .child(icon(glyph, 15.).text_color(rgb(FG)))
+        .hover(|s| s.bg(rgb(SELECTED())))
+        .child(icon(glyph, 15.).text_color(rgb(FG())))
 }
 
 struct DragRow {
@@ -36,17 +36,17 @@ impl Render for DragPreview {
         h_flex()
             .w(px(260.))
             .h(px(32.))
-            .px(px(11.))
-            .gap(px(9.))
-            .rounded(px(6.))
+            .px(space_px(11.))
+            .gap(space_px(9.))
+            .rounded(radius_px(6.))
             .border_1()
-            .border_color(rgb(ACCENT))
-            .bg(rgb(SELECTED))
-            .text_size(px(15.))
-            .text_color(rgb(FG))
+            .border_color(rgb(ACCENT()))
+            .bg(rgb(SELECTED()))
+            .text_size(text_px(15.))
+            .text_color(rgb(FG()))
             .shadow_md()
             .opacity(0.92)
-            .child(icon(self.glyph, 16.).text_color(rgb(FG)))
+            .child(icon(self.glyph, 16.).text_color(rgb(FG())))
             .child(
                 div()
                     .flex_1()
@@ -110,17 +110,17 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .text_color(rgb(SOFT))
+            .text_color(rgb(SOFT()))
             .child(
                 h_flex()
                     .flex_none()
-                    .px(px(11.))
-                    .pt(px(9.))
-                    .pb(px(6.))
-                    .text_size(px(12.5))
+                    .px(space_px(11.))
+                    .pt(space_px(9.))
+                    .pb(space_px(6.))
+                    .text_size(text_px(12.5))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("TERMINALS"))
                     .when(count > 0, |s| {
-                        s.child(div().ml(px(6.)).child(count.to_string()))
+                        s.child(div().ml(space_px(6.)).child(count.to_string()))
                     })
                     .child(div().flex_1())
                     .child(
@@ -132,7 +132,7 @@ impl Workspace {
                     )
                     .child(
                         spawn_button("terminal", "New terminal in /tmp")
-                            .ml(px(4.))
+                            .ml(space_px(4.))
                             .on_click(cx.listener(|this, _, w, c| {
                                 this.create("/tmp".into(), true, false, w, c);
                             })),
@@ -141,9 +141,9 @@ impl Workspace {
             .when(count == 0, |s| {
                 s.child(
                     div()
-                        .px(px(16.))
-                        .py(px(6.))
-                        .text_size(px(14.))
+                        .px(space_px(16.))
+                        .py(space_px(6.))
+                        .text_size(text_px(14.))
                         .child("No agents or terminals"),
                 )
             })
@@ -179,9 +179,9 @@ impl Workspace {
             provider_icon(string(entry, "provider"))
         };
         let color = match (active, terminal) {
-            (true, true) => ACCENT,
-            (true, false) => FG,
-            _ => SOFT,
+            (true, true) => ACCENT(),
+            (true, false) => FG(),
+            _ => SOFT(),
         };
         let status = Status::of(entry);
         let mark = h_flex()
@@ -191,7 +191,7 @@ impl Workspace {
             .flex_none()
             .child(icon(glyph, if terminal { 14. } else { 16. }).text_color(rgb(color)))
             .when(self.show_status && status != Status::Idle, |s| {
-                s.child(status.corner(if active { SELECTED } else { SIDE }))
+                s.child(status.corner(if active { SELECTED() } else { SIDE() }))
             });
         let depth = entry["depth"].as_u64().unwrap_or_default();
         let key = id.to_owned();
@@ -201,25 +201,25 @@ impl Workspace {
             .min_w_0()
             .h(px(32.))
             .overflow_hidden()
-            .pl(px(11. + 14. * depth.saturating_sub(1) as f32))
-            .pr(px(10.))
-            .gap(px(9.))
-            .rounded(px(6.))
+            .pl(space_px(11. + 14. * depth.saturating_sub(1) as f32))
+            .pr(space_px(10.))
+            .gap(space_px(9.))
+            .rounded(radius_px(6.))
             .cursor_pointer()
-            .text_size(px(15.))
-            .text_color(rgb(FG))
+            .text_size(text_px(15.))
+            .text_color(rgb(FG()))
             .when(active, |s| {
-                s.bg(rgb(SELECTED)).font_weight(FontWeight::SEMIBOLD)
+                s.bg(rgb(SELECTED())).font_weight(FontWeight::SEMIBOLD)
             })
-            .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER))))
+            .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER()))))
             .when(depth > 0, |s| {
                 s.child(
                     div()
                         .w(px(10.))
-                        .mr(px(-4.))
+                        .mr(space_px(-4.))
                         .flex_none()
-                        .text_size(px(12.))
-                        .text_color(rgb(DIM))
+                        .text_size(text_px(12.))
+                        .text_color(rgb(DIM()))
                         .child(if entry["last"] == true { "└" } else { "├" }),
                 )
             })
@@ -252,7 +252,7 @@ impl Workspace {
                 cx.new(|_| DragPreview { title, glyph })
             })
             .drag_over::<DragRow>(|s, _, _, _| {
-                s.bg(rgb(HOVER)).border_1().border_color(rgb(ACCENT))
+                s.bg(rgb(HOVER())).border_1().border_color(rgb(ACCENT()))
             })
             .on_drop(
                 cx.listener(move |this, from: &DragRow, _, c| this.move_row(&from.id, &target, c)),
@@ -268,8 +268,8 @@ impl Workspace {
         };
         div()
             .w_full()
-            .px(px(7.))
-            .pb(px(2.))
+            .px(space_px(7.))
+            .pb(space_px(2.))
             .child(row)
             .into_any_element()
     }

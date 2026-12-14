@@ -3,11 +3,17 @@ use gpui::{
     SharedString, Styled, Svg, Window, div, pulsating_between, rgb, rgba, svg,
 };
 use gpui_component::Theme;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use std::{
     borrow::Cow,
     cell::Cell,
-    sync::LazyLock,
-    time::{Duration, Instant},
+    fs,
+    path::PathBuf,
+    sync::{
+        LazyLock, OnceLock, RwLock,
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
 // GPUI handles monitor DPI. These are design pixels on the UI thread;
@@ -61,8 +67,24 @@ pub(crate) fn zoom() -> i64 {
     ZOOM.get()
 }
 
+/// A design pixel: zoom times `scale.ui`. Use for widths, heights and icon boxes.
 pub(crate) fn px(value: f32) -> Pixels {
-    gpui::px(value * (zoom() as f32 / 100.))
+    gpui::px(value * (zoom() as f32 / 100.) * SCALE.ui.get())
+}
+
+/// Type sizes and line heights: [`px`] times `scale.text`.
+pub(crate) fn text_px(value: f32) -> Pixels {
+    px(value * SCALE.text.get())
+}
+
+/// Padding, margins and gaps: [`px`] times `scale.spacing`.
+pub(crate) fn space_px(value: f32) -> Pixels {
+    px(value * SCALE.spacing.get())
+}
+
+/// Corner radii: [`px`] times `scale.radius`.
+pub(crate) fn radius_px(value: f32) -> Pixels {
+    px(value * SCALE.radius.get())
 }
 
 pub(crate) fn set_zoom(percent: i64, cx: &mut App) {
@@ -70,74 +92,484 @@ pub(crate) fn set_zoom(percent: i64, cx: &mut App) {
     if ZOOM.replace(percent) == percent {
         return;
     }
+    EPOCH.fetch_add(1, Relaxed);
     // Root uses the theme's font size for rem-based spacing and controls.
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(16.);
-    theme.mono_font_size = px(13.);
+    apply_theme(Theme::global_mut(cx));
     cx.refresh_windows();
 }
 
-// Default dark tint in packages/app/src/styles/theme.ts.
-pub const BG: u32 = 0x181b1a;
-pub const SIDE: u32 = 0x141716;
-pub const LINE: u32 = 0x252b2a;
-pub const BORDER: u32 = 0x2f3534;
-pub const FG: u32 = 0xfafafa;
-pub const SOFT: u32 = 0xa1a5a4;
-pub const DIM: u32 = 0x717574;
-pub const ACCENT: u32 = 0x7ccba0;
-pub const GREEN: u32 = 0x20744a;
-pub const HOVER: u32 = 0x202322;
-pub const SELECTED: u32 = 0x272a29;
-pub const PANEL: u32 = 0x1e2120;
-pub const BUBBLE: u32 = 0x434645;
-pub const RED: u32 = 0xc64f43;
-
-pub fn mono() -> &'static str {
-    static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    FAMILY.get_or_init(|| {
-        std::process::Command::new("fc-match")
-            .args(["-f", "%{family[0]}", "monospace"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .filter(|family| !family.is_empty())
-            .unwrap_or_else(|| "monospace".into())
-    })
+/// Changes whenever zoom or the design changes. Views that keep measured
+/// heights or colored text compare it to drop what they cached.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LayoutKey {
+    epoch: u64,
+    /// The type scale relative to design pixels, for keeping a scroll offset.
+    pub(crate) scale: f32,
 }
 
-pub fn apply(theme: &mut Theme) {
-    // Linux Chromium uses the desktop's interface font for system-ui. Fontconfig
-    // alone can resolve it to the browser's Arial fallback instead.
-    if let Ok(output) = std::process::Command::new("gsettings")
+pub(crate) fn epoch() -> u64 {
+    EPOCH.load(Relaxed)
+}
+
+pub(crate) fn layout() -> LayoutKey {
+    LayoutKey {
+        epoch: EPOCH.load(Relaxed),
+        scale: zoom() as f32 / 100. * SCALE.ui.get() * SCALE.text.get(),
+    }
+}
+
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// An f32 readable from any thread.
+struct Live(AtomicU32);
+
+impl Live {
+    const fn new(value: f32) -> Self {
+        Self(AtomicU32::new(value.to_bits()))
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
+    }
+
+    fn set(&self, value: f32) {
+        self.0.store(value.to_bits(), Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rgb(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rgba(u32);
+
+fn hex(text: &str, digits: usize) -> Option<u32> {
+    let digits_text = text.strip_prefix('#')?;
+    (digits_text.len() == digits && digits_text.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(digits_text, 16).ok())
+        .flatten()
+}
+
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        hex(&text, 6)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom(format!("expected \"#rrggbb\", got {text:?}")))
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgba {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        hex(&text, 8)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom(format!("expected \"#rrggbbaa\", got {text:?}")))
+    }
+}
+
+// Each token is a function so design.json can change it while Paseo runs.
+// Defaults follow the dark tint in packages/app/src/styles/theme.ts.
+macro_rules! colors {
+    ($($name:ident $key:ident = $default:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct Colors {
+            $($key: Rgb,)*
+        }
+
+        impl Default for Colors {
+            fn default() -> Self {
+                Self { $($key: Rgb($default),)* }
+            }
+        }
+
+        struct LiveColors {
+            $($key: AtomicU32,)*
+        }
+
+        static COLORS: LiveColors = LiveColors { $($key: AtomicU32::new($default),)* };
+
+        impl Colors {
+            fn store(&self) {
+                $(COLORS.$key.store(self.$key.0, Relaxed);)*
+            }
+        }
+
+        $(
+            #[allow(non_snake_case)]
+            pub fn $name() -> u32 {
+                COLORS.$key.load(Relaxed)
+            }
+        )*
+    };
+}
+
+colors! {
+    BG bg = 0x181b1a,
+    SIDE side = 0x141716,
+    LINE line = 0x252b2a,
+    BORDER border = 0x2f3534,
+    FG fg = 0xfafafa,
+    SOFT soft = 0xa1a5a4,
+    DIM dim = 0x717574,
+    ACCENT accent = 0x7ccba0,
+    GREEN green = 0x20744a,
+    HOVER hover = 0x202322,
+    SELECTED selected = 0x272a29,
+    PANEL panel = 0x1e2120,
+    BUBBLE bubble = 0x434645,
+    RED red = 0xc64f43,
+    FIELD field = 0x262a29,
+    AMBER amber = 0xeabe7f,
+    GOLD gold = 0xf2c178,
+    BLUE blue = 0x8ab4e8,
+    ROSE rose = 0xff9299,
+    CYAN cyan = 0x72d4e4,
+    VIOLET violet = 0xbb9af7,
+    SUCCESS success = 0x6cb17b,
+    WARNING warning = 0xc09664,
+    DANGER danger = 0xd8847b,
+    REMOVED removed = 0xf28c82,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Fonts {
+    /// Interface family; empty follows the desktop's interface font.
+    ui: String,
+    /// Code and terminal family; empty follows fontconfig's monospace.
+    mono: String,
+    /// The theme's rem base, used by gpui-component controls.
+    ui_size: f32,
+    mono_size: f32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self {
+            ui: String::new(),
+            mono: String::new(),
+            ui_size: 16.,
+            mono_size: 13.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Scale {
+    ui: f32,
+    text: f32,
+    spacing: f32,
+    radius: f32,
+}
+
+impl Default for Scale {
+    fn default() -> Self {
+        Self {
+            ui: 1.,
+            text: 1.,
+            spacing: 1.,
+            radius: 1.,
+        }
+    }
+}
+
+struct LiveScale {
+    ui: Live,
+    text: Live,
+    spacing: Live,
+    radius: Live,
+}
+
+static SCALE: LiveScale = LiveScale {
+    ui: Live::new(1.),
+    text: Live::new(1.),
+    spacing: Live::new(1.),
+    radius: Live::new(1.),
+};
+
+/// gpui-component's own surfaces: inputs, popovers, scrollbars and dialogs.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Controls {
+    selection: Rgba,
+    scrollbar_thumb: Rgba,
+    scrollbar_thumb_hover: Rgba,
+    radius: f32,
+    radius_lg: f32,
+    shadow: bool,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            selection: Rgba(0xffffff33),
+            scrollbar_thumb: Rgba(0xffffff30),
+            scrollbar_thumb_hover: Rgba(0xffffff50),
+            radius: 6.,
+            radius_lg: 8.,
+            shadow: true,
+        }
+    }
+}
+
+const PALETTE: [u32; 16] = [
+    0x141716, 0xe07070, 0x5dba80, 0xd4a44a, 0x6a9de0, 0xb07ad0, 0x4aabb8, 0xd4d4d8, 0x747c7a,
+    0xe89090, 0x7ecf9a, 0xe0be6e, 0x8ab4e8, 0xc49ae0, 0x6ec2cc, 0xf0f0f2,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TerminalDesign {
+    font_size: f32,
+    /// ANSI colors 0-15.
+    palette: [Rgb; 16],
+}
+
+impl Default for TerminalDesign {
+    fn default() -> Self {
+        Self {
+            font_size: 16.,
+            palette: PALETTE.map(Rgb),
+        }
+    }
+}
+
+static ANSI: [AtomicU32; 16] = {
+    let mut slots = [const { AtomicU32::new(0) }; 16];
+    let mut i = 0;
+    while i < 16 {
+        slots[i] = AtomicU32::new(PALETTE[i]);
+        i += 1;
+    }
+    slots
+};
+static TERMINAL_SIZE: Live = Live::new(16.);
+
+/// The contents of design.json. Missing keys keep their defaults, unknown keys
+/// are rejected so a typo never silently does nothing.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Design {
+    colors: Colors,
+    fonts: Fonts,
+    scale: Scale,
+    controls: Controls,
+    terminal: TerminalDesign,
+}
+
+impl Design {
+    fn parse(text: &str) -> std::result::Result<Self, String> {
+        let design: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let ranges = [
+            ("scale.ui", design.scale.ui, 0.5, 3.),
+            ("scale.text", design.scale.text, 0.5, 3.),
+            ("scale.spacing", design.scale.spacing, 0., 4.),
+            ("scale.radius", design.scale.radius, 0., 4.),
+            ("fonts.ui_size", design.fonts.ui_size, 6., 48.),
+            ("fonts.mono_size", design.fonts.mono_size, 6., 48.),
+            ("controls.radius", design.controls.radius, 0., 32.),
+            ("controls.radius_lg", design.controls.radius_lg, 0., 32.),
+            ("terminal.font_size", design.terminal.font_size, 10., 32.),
+        ];
+        for (key, value, min, max) in ranges {
+            if !(min..=max).contains(&value) {
+                return Err(format!(
+                    "{key} must be between {min} and {max}, got {value}"
+                ));
+            }
+        }
+        Ok(design)
+    }
+
+    fn store(&self) {
+        self.colors.store();
+        SCALE.ui.set(self.scale.ui);
+        SCALE.text.set(self.scale.text);
+        SCALE.spacing.set(self.scale.spacing);
+        SCALE.radius.set(self.scale.radius);
+        for (slot, color) in ANSI.iter().zip(self.terminal.palette) {
+            slot.store(color.0, Relaxed);
+        }
+        TERMINAL_SIZE.set(self.terminal.font_size);
+        let family = self.fonts.mono.trim();
+        *MONO.write().unwrap() = if family.is_empty() {
+            SYSTEM_MONO.as_str().into()
+        } else {
+            SharedString::new(family)
+        };
+    }
+}
+
+static DESIGN: LazyLock<RwLock<Design>> = LazyLock::new(Default::default);
+static MONO: LazyLock<RwLock<SharedString>> =
+    LazyLock::new(|| RwLock::new(SYSTEM_MONO.as_str().into()));
+/// gpui-component's mono family, restored when design.json clears `fonts.mono`.
+static THEME_MONO: OnceLock<SharedString> = OnceLock::new();
+
+pub(crate) fn mono() -> SharedString {
+    MONO.read().unwrap().clone()
+}
+
+pub(crate) fn terminal_font_size() -> f32 {
+    TERMINAL_SIZE.get()
+}
+
+pub(crate) fn ansi(index: usize) -> u32 {
+    ANSI[index].load(Relaxed)
+}
+
+static SYSTEM_MONO: LazyLock<String> = LazyLock::new(|| {
+    std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", "monospace"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .filter(|family| !family.is_empty())
+        .unwrap_or_else(|| "monospace".into())
+});
+
+// Linux Chromium uses the desktop's interface font for system-ui. Fontconfig
+// alone can resolve it to the browser's Arial fallback instead.
+static SYSTEM_UI: LazyLock<String> = LazyLock::new(|| {
+    std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "font-name"])
         .output()
-        && output.status.success()
-        && let Ok(font) = std::str::from_utf8(&output.stdout)
-        && let Some((family, _)) = font.trim().trim_matches('\'').rsplit_once(' ')
-    {
-        theme.font_family = family.to_owned().into();
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let font = String::from_utf8(output.stdout).ok()?;
+            let (family, _) = font.trim().trim_matches('\'').rsplit_once(' ')?;
+            Some(family.to_owned())
+        })
+        .unwrap_or_else(|| ".SystemUIFont".into())
+});
+
+fn apply_theme(theme: &mut Theme) {
+    let design = DESIGN.read().unwrap();
+    let theme_mono = THEME_MONO.get_or_init(|| theme.mono_font_family.clone());
+    let ui = design.fonts.ui.trim();
+    theme.font_family = if ui.is_empty() {
+        SYSTEM_UI.as_str().into()
     } else {
-        theme.font_family = ".SystemUIFont".into();
+        SharedString::new(ui)
+    };
+    theme.mono_font_family = if design.fonts.mono.trim().is_empty() {
+        theme_mono.clone()
+    } else {
+        mono()
+    };
+    theme.font_size = text_px(design.fonts.ui_size);
+    theme.mono_font_size = text_px(design.fonts.mono_size);
+    theme.radius = gpui::px(design.controls.radius * SCALE.radius.get());
+    theme.radius_lg = gpui::px(design.controls.radius_lg * SCALE.radius.get());
+    theme.shadow = design.controls.shadow;
+    theme.background = rgb(BG()).into();
+    theme.foreground = rgb(FG()).into();
+    theme.caret = rgb(FG()).into();
+    theme.border = rgb(LINE()).into();
+    theme.input = rgb(BORDER()).into();
+    theme.muted = rgb(PANEL()).into();
+    theme.muted_foreground = rgb(DIM()).into();
+    theme.popover = rgb(SELECTED()).into();
+    theme.popover_foreground = rgb(FG()).into();
+    theme.accent = rgb(HOVER()).into();
+    theme.accent_foreground = rgb(FG()).into();
+    theme.primary = rgb(GREEN()).into();
+    theme.primary_foreground = rgb(FG()).into();
+    theme.ring = rgb(BUBBLE()).into();
+    theme.selection = rgba(design.controls.selection.0).into();
+    theme.scrollbar_thumb = rgba(design.controls.scrollbar_thumb.0).into();
+    theme.scrollbar_thumb_hover = rgba(design.controls.scrollbar_thumb_hover.0).into();
+}
+
+fn install(design: Design) -> bool {
+    if *DESIGN.read().unwrap() == design {
+        return false;
     }
-    theme.background = rgb(BG).into();
-    theme.foreground = rgb(FG).into();
-    theme.caret = rgb(FG).into();
-    theme.border = rgb(LINE).into();
-    theme.input = rgb(BORDER).into();
-    theme.muted = rgb(PANEL).into();
-    theme.muted_foreground = rgb(DIM).into();
-    theme.popover = rgb(SELECTED).into();
-    theme.popover_foreground = rgb(FG).into();
-    theme.accent = rgb(HOVER).into();
-    theme.accent_foreground = rgb(FG).into();
-    theme.primary = rgb(GREEN).into();
-    theme.primary_foreground = rgb(FG).into();
-    theme.ring = rgb(BUBBLE).into();
-    theme.selection = rgba(0xffffff33).into();
-    theme.scrollbar_thumb = rgba(0xffffff30).into();
-    theme.scrollbar_thumb_hover = rgba(0xffffff50).into();
+    design.store();
+    *DESIGN.write().unwrap() = design;
+    EPOCH.fetch_add(1, Relaxed);
+    true
+}
+
+/// design.json beside the executable, or `PASEO_DESIGN`.
+fn design_path() -> Option<PathBuf> {
+    std::env::var_os("PASEO_DESIGN")
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::current_exe().ok()?.with_file_name("design.json")))
+}
+
+/// Polls one file and hands back each valid new version. An invalid or
+/// missing file keeps whatever design was applied last.
+struct Watch {
+    path: PathBuf,
+    seen: Option<(SystemTime, u64)>,
+}
+
+impl Watch {
+    fn poll(&mut self) -> Option<Design> {
+        let stamp = fs::metadata(&self.path)
+            .ok()
+            .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+        if stamp == self.seen {
+            return None;
+        }
+        let was_present = self.seen.is_some();
+        self.seen = stamp;
+        if stamp.is_none() {
+            if was_present {
+                eprintln!(
+                    "Paseo design {} was removed; keeping the current design.",
+                    self.path.display()
+                );
+            }
+            return None;
+        }
+        let parsed = fs::read_to_string(&self.path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| Design::parse(&text));
+        match parsed {
+            Ok(design) => Some(design),
+            Err(error) => {
+                eprintln!(
+                    "Paseo ignored {}: {error}. Keeping the last good design.",
+                    self.path.display()
+                );
+                None
+            }
+        }
+    }
+}
+
+/// Applies the design file and the base theme, then reloads the file whenever it changes.
+pub(crate) fn init(cx: &mut App) {
+    const POLL: Duration = Duration::from_millis(400);
+    let mut watch = design_path().map(|path| Watch { path, seen: None });
+    if let Some(design) = watch.as_mut().and_then(Watch::poll) {
+        install(design);
+    }
+    apply_theme(Theme::global_mut(cx));
+    let Some(mut watch) = watch else { return };
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(POLL).await;
+            let Some(design) = watch.poll() else { continue };
+            let applied = cx.update(|cx| {
+                if install(design) {
+                    apply_theme(Theme::global_mut(cx));
+                    cx.refresh_windows();
+                }
+            });
+            if applied.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 pub struct Assets;
@@ -184,5 +616,57 @@ pub fn icon(name: &'static str, size: f32) -> Svg {
         .path(name)
         .size(px(size))
         .flex_none()
-        .text_color(rgb(SOFT))
+        .text_color(rgb(SOFT()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_design_keeps_other_defaults() {
+        let design =
+            Design::parse(r##"{"colors": {"bg": "#000000"}, "scale": {"spacing": 1.5}}"##).unwrap();
+        assert_eq!(design.colors.bg, Rgb(0));
+        assert_eq!(design.colors.fg, Colors::default().fg);
+        assert_eq!(design.scale.spacing, 1.5);
+        assert_eq!(design.fonts, Fonts::default());
+    }
+
+    #[test]
+    fn invalid_designs_are_rejected() {
+        for text in [
+            r##"{"colors": {"bg": "#12345"}}"##,
+            r##"{"colors": {"bg": "181b1a"}}"##,
+            r##"{"colors": {"bg": "#gggggg"}}"##,
+            r##"{"controls": {"selection": "#ffffff"}}"##,
+            r##"{"colours": {}}"##,
+            r##"{"colors": {"backgrond": "#000000"}}"##,
+            r##"{"scale": {"ui": 0}}"##,
+            r##"{"terminal": {"palette": ["#000000"]}}"##,
+            r##"{"colors": {"bg": "#000000"}"##,
+        ] {
+            assert!(Design::parse(text).is_err(), "accepted {text}");
+        }
+    }
+
+    #[test]
+    fn watch_keeps_last_good_design_across_bad_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("design.json");
+        let mut watch = Watch {
+            path: path.clone(),
+            seen: None,
+        };
+        assert_eq!(watch.poll(), None);
+        fs::write(&path, r##"{"colors": {"bg": "#010203"}}"##).unwrap();
+        assert_eq!(watch.poll().unwrap().colors.bg, Rgb(0x010203));
+        assert_eq!(watch.poll(), None, "unchanged file reloads");
+        fs::write(&path, r##"{"colors": {"bg": "#0102"##).unwrap();
+        assert_eq!(watch.poll(), None, "half-written file applies");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(watch.poll(), None);
+        fs::write(&path, r#"{"scale": {"text": 1.25}}"#).unwrap();
+        assert_eq!(watch.poll().unwrap().scale.text, 1.25);
+    }
 }

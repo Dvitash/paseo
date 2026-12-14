@@ -150,7 +150,7 @@ impl Overview {
         let tile = div()
             .size(px(size))
             .flex_none()
-            .rounded(px(size * 0.23))
+            .rounded(radius_px(size * 0.23))
             .overflow_hidden();
         if let Some(image) = self.thumbnail(text(&project["icon"])) {
             return tile.child(image.object_fit(ObjectFit::Cover));
@@ -162,13 +162,13 @@ impl Overview {
             .bg(rgba((color << 8) | 0x20))
             .text_color(rgb(color))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(size * 0.39))
+            .text_size(text_px(size * 0.39))
             .child(initials.to_owned())
     }
 }
 
 fn tint(project: &Value) -> u32 {
-    let colors = [GREEN, BLUE, AMBER, 0xc4abed, 0xe79a8b, 0x75cece];
+    let colors = [GREEN(), BLUE(), AMBER(), 0xc4abed, 0xe79a8b, 0x75cece];
     colors[text(&project["name"])
         .bytes()
         .map(usize::from)
@@ -216,14 +216,14 @@ impl Plugins {
                     format!("All projects  {}", projects.len()),
                     |s, _, _| s.needs_only = false,
                 )
-                .when(!self.needs_only, |d| d.bg(rgb(style::BUBBLE))),
+                .when(!self.needs_only, |d| d.bg(rgb(style::BUBBLE()))),
             )
             .child(
                 button(cx, format!("Needs you  {needs}"), |s, _, _| {
                     s.needs_only = true
                 })
                 .when(self.needs_only, |d| {
-                    d.bg(rgb(0x473923)).text_color(rgb(AMBER))
+                    d.bg(rgb(0x473923)).text_color(rgb(AMBER()))
                 }),
             )
             .child(div().flex_1())
@@ -232,31 +232,32 @@ impl Plugins {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .p(px(2.))
-                    .bg(rgb(style::SIDE));
+                    .p(space_px(2.))
+                    .bg(rgb(style::SIDE()));
                 for (mode, glyph, label) in
                     [(false, "grid-2x2", "Grid"), (true, "list", "Compact list")]
                 {
-                    views =
-                        views.child(
-                            div()
-                                .id(glyph)
-                                .size(px(28.))
-                                .rounded_md()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .when(mode == compact, |el| el.bg(rgb(style::BUBBLE)))
-                                .hover(|s| s.bg(rgb(style::SELECTED)))
-                                .child(style::icon(glyph, 16.).text_color(rgb(
-                                    if mode == compact { style::FG } else { MUTED },
-                                )))
-                                .tooltip(move |w, c| Tooltip::new(label).build(w, c))
-                                .on_click(cx.listener(move |s, _, _, _| {
-                                    s.update_preference(json!({"compact":mode}))
-                                })),
-                        );
+                    views = views.child(
+                        div()
+                            .id(glyph)
+                            .size(px(28.))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(mode == compact, |el| el.bg(rgb(style::BUBBLE())))
+                            .hover(|s| s.bg(rgb(style::SELECTED())))
+                            .child(style::icon(glyph, 16.).text_color(rgb(if mode == compact {
+                                style::FG()
+                            } else {
+                                MUTED()
+                            })))
+                            .tooltip(move |w, c| Tooltip::new(label).build(w, c))
+                            .on_click(cx.listener(move |s, _, _, _| {
+                                s.update_preference(json!({"compact":mode}))
+                            })),
+                    );
                 }
                 d.child(
                     button(
@@ -283,11 +284,11 @@ impl Plugins {
                     Input::new(&self.projects.search)
                         .prefix(style::icon("search", 14.))
                         .cleanable(true)
-                        .text_size(px(13.)),
+                        .text_size(text_px(13.)),
                 ),
             )
             .when(!self.preference_error.is_empty(), |d| {
-                d.child(hint(self.preference_error.clone()).text_color(rgb(RED)))
+                d.child(hint(self.preference_error.clone()).text_color(rgb(RED())))
             })
     }
 
@@ -310,7 +311,7 @@ impl Plugins {
             .justify_center()
             .rounded_full()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(style::BUBBLE)))
+            .hover(|s| s.bg(rgb(style::BUBBLE())))
             .tooltip(move |w, c| {
                 Tooltip::new(if pinned {
                     "Unpin project"
@@ -319,13 +320,13 @@ impl Plugins {
                 })
                 .build(w, c)
             })
-            .child(style::icon("pin", 16.).text_color(rgb(if pinned { AMBER } else { MUTED })))
+            .child(style::icon("pin", 16.).text_color(rgb(if pinned { AMBER() } else { MUTED() })))
             .on_click(cx.listener(move |s, _, _, c| {
                 c.stop_propagation();
                 s.update_preference(json!({"pin":{"repo":key,"pinned":!pinned}}));
             }));
         let title = title(text(&project["title"]).to_owned())
-            .text_size(px(if compact { 15. } else { 17. }))
+            .text_size(text_px(if compact { 15. } else { 17. }))
             .truncate();
         let active = count(&project["agents"]);
         let age = text(&project["lastActive"]);
@@ -340,8 +341,8 @@ impl Plugins {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_color(rgb(GREEN))
-                        .child(style::icon("bot", 15.).text_color(rgb(GREEN)))
+                        .text_color(rgb(GREEN()))
+                        .child(style::icon("bot", 15.).text_color(rgb(GREEN())))
                         .child(format!(
                             "{active} active agent{}",
                             if active == 1 { "" } else { "s" }
@@ -356,12 +357,12 @@ impl Plugins {
             .flex()
             .min_w_0()
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(radius_px(10.))
             .border_1()
-            .border_color(rgb(style::BORDER))
-            .bg(rgb(style::PANEL))
+            .border_color(rgb(style::BORDER()))
+            .bg(rgb(style::PANEL()))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(style::SELECTED)).border_color(rgb(style::DIM)))
+            .hover(|s| s.bg(rgb(style::SELECTED())).border_color(rgb(style::DIM())))
             .on_click(cx.listener(move |s, _, _, c| {
                 s.navigate("board", Some(repo.clone()), c);
                 c.notify();
@@ -393,7 +394,7 @@ impl Plugins {
                 .bg(linear_gradient(
                     125.,
                     linear_color_stop(rgba((color << 8) | 0x42), 0.),
-                    linear_color_stop(rgb(style::SIDE), 1.),
+                    linear_color_stop(rgb(style::SIDE()), 1.),
                 ))
                 .child(self.projects.emblem(project, (height * 0.54).min(100.)))
         };
@@ -449,7 +450,7 @@ impl Plugins {
         let mut grid = div()
             .grid()
             .grid_cols(columns)
-            .gap(px(if compact { 4. } else { 12. }))
+            .gap(space_px(if compact { 4. } else { 12. }))
             .w_full()
             .flex_none();
         let pins = list(&self.preferences["pinned"]);
@@ -500,7 +501,7 @@ impl Plugins {
                 .child(hint(format!("{} open", count(&project["open"]))))
                 .child(hint(format!("{} merged", count(&project["merged"]))));
             if attention > 0 {
-                meta = meta.child(hint(format!("{attention} waiting")).text_color(rgb(AMBER)));
+                meta = meta.child(hint(format!("{attention} waiting")).text_color(rgb(AMBER())));
             }
             let repo = repo.to_owned();
             grid = grid.child(
@@ -513,9 +514,9 @@ impl Plugins {
                     .border_color(rgb(if attention > 0 {
                         0x5b4932
                     } else {
-                        style::BORDER
+                        style::BORDER()
                     }))
-                    .hover(|s| s.bg(rgb(style::SELECTED)).border_color(rgb(style::DIM)))
+                    .hover(|s| s.bg(rgb(style::SELECTED())).border_color(rgb(style::DIM())))
                     .child(
                         div()
                             .flex()

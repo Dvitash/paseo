@@ -33,9 +33,14 @@ PASEO_URL=ws://127.0.0.1:6768/ws \
   "packages/native/dist/$(rustc -vV | awk '/^host:/ {print $2}')/paseo-native"
 ```
 
-The build script prints the executable path and defaults to a release build. Keep `bridge.mjs`
-beside the executable. Rebuild the client SDK after changing it. For cross-build and delivery
-instructions, see [Spark native sync](spark-install.md#native-desktop).
+The build script prints the executable path and defaults to a release build. Keep `bridge.mjs`,
+`runtime.sha256` and `design.json` beside the executable. Edit that copy of `design.json` to
+preview colors, fonts and spacing in the open window. Invalid edits leave the last good design
+in place. Put permanent changes in `packages/native/design.json`.
+
+On Linux, running `build.sh` again replaces the open app after a successful runtime change.
+It carries tabs, drafts and scroll positions into the new process. Rebuild the client SDK after
+changing it. For automatic delivery, see [Spark native sync](spark-install.md#native-desktop).
 
 The [React Native GPUI experiment](../packages/app/gpui/README.md) is separate from the Rust
 client. It exercises the Expo app's components and adapters; it is not the desktop build.

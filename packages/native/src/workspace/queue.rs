@@ -64,19 +64,19 @@ impl Workspace {
         }
         let agent = SharedString::new(id);
         let header = h_flex()
-            .gap(px(6.))
-            .px(px(6.))
+            .gap(space_px(6.))
+            .px(space_px(6.))
             .h(px(24.))
             .flex_none()
-            .text_size(px(12.))
-            .text_color(rgb(ACCENT))
+            .text_size(text_px(12.))
+            .text_color(rgb(ACCENT()))
             .child(icon("list-end", 14.))
             .child(format!("{} queued", queue.messages.len()))
             .when(queue.held, |d| {
                 d.child(
                     div()
                         .truncate()
-                        .text_color(rgb(SOFT))
+                        .text_color(rgb(SOFT()))
                         .child("Paused · Send now to resume"),
                 )
             });
@@ -92,21 +92,21 @@ impl Workspace {
                 .w_full()
                 .flex_none()
                 .h(px(30.))
-                .gap(px(4.))
-                .pl(px(6.))
-                .text_color(rgb(SOFT))
+                .gap(space_px(4.))
+                .pl(space_px(6.))
+                .text_color(rgb(SOFT()))
                 .child(
                     div()
                         .id("preview")
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(FG))
+                        .text_color(rgb(FG()))
                         .child(preview.clone())
                         .tooltip(move |w, c| Tooltip::new(preview.clone()).build(w, c)),
                 );
             if let Some(progress) = message.progress.or((!self.connected).then_some("Offline")) {
-                rows = rows.child(row.child(div().pr(px(6.)).child(progress)));
+                rows = rows.child(row.child(div().pr(space_px(6.)).child(progress)));
                 continue;
             }
             let action = |command: &'static str, hint: &'static str| {
@@ -117,9 +117,9 @@ impl Workspace {
                     .flex_none()
                     .justify_center()
                     .h(px(24.))
-                    .rounded(px(6.))
+                    .rounded(radius_px(6.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BORDER)).text_color(rgb(FG)))
+                    .hover(|s| s.bg(rgb(BORDER())).text_color(rgb(FG())))
                     .tooltip(move |w, c| Tooltip::new(hint).build(w, c))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.sender.send(json!({
@@ -135,8 +135,8 @@ impl Workspace {
                         "queue.promote",
                         "Send now, including earlier queued messages",
                     )
-                    .px(px(7.))
-                    .bg(rgb(SELECTED))
+                    .px(space_px(7.))
+                    .bg(rgb(SELECTED()))
                     .child("Send now"),
                 )
                 .child(
@@ -151,18 +151,18 @@ impl Workspace {
                 .w_full()
                 .flex_none()
                 .justify_center()
-                .px(px(16.))
-                .pb(px(8.))
+                .px(space_px(16.))
+                .pb(space_px(8.))
                 .child(
                     v_flex()
                         .w_full()
                         .max_w(px(820.))
-                        .p(px(6.))
-                        .rounded(px(12.))
+                        .p(space_px(6.))
+                        .rounded(radius_px(12.))
                         .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(PANEL))
-                        .text_size(px(13.))
+                        .border_color(rgb(BORDER()))
+                        .bg(rgb(PANEL()))
+                        .text_size(text_px(13.))
                         .child(header)
                         .child(rows),
                 ),

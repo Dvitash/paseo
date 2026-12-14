@@ -133,49 +133,54 @@ impl Render for NewSlice {
             .flex_1()
             .min_w_0()
             .gap_2()
-            .child(style::icon("git-branch", 16.).text_color(rgb(GREEN)))
-            .child(title("New slice").text_size(px(17.)))
+            .child(style::icon("git-branch", 16.).text_color(rgb(GREEN())))
+            .child(title("New slice").text_size(text_px(17.)))
             .child(hint(text(&board["name"]).to_owned()).truncate().flex_1());
-        let mut panel = col().flex_none().gap_3().p_4().bg(rgb(style::PANEL)).child(
-            div()
-                .bg(rgb(style::BG))
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(style::BUBBLE))
-                .p_3()
-                .capture_action(cx.listener(|s, _: &input::Enter, w, c| {
-                    if s.editor
-                        .update(c, |i, c| i.marked_text_range(w, c).is_none())
-                    {
-                        c.stop_propagation();
-                        s.submit(c);
-                    }
-                }))
-                .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
-                    if e.keystroke.key == "enter" && e.keystroke.modifiers.shift && !s.sending {
-                        c.stop_propagation();
-                        s.editor.update(c, |i, c| i.replace("\n", w, c));
-                    }
-                }))
-                .child(field),
-        );
+        let mut panel = col()
+            .flex_none()
+            .gap_3()
+            .p_4()
+            .bg(rgb(style::PANEL()))
+            .child(
+                div()
+                    .bg(rgb(style::BG()))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(style::BUBBLE()))
+                    .p_3()
+                    .capture_action(cx.listener(|s, _: &input::Enter, w, c| {
+                        if s.editor
+                            .update(c, |i, c| i.marked_text_range(w, c).is_none())
+                        {
+                            c.stop_propagation();
+                            s.submit(c);
+                        }
+                    }))
+                    .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, c| {
+                        if e.keystroke.key == "enter" && e.keystroke.modifiers.shift && !s.sending {
+                            c.stop_propagation();
+                            s.editor.update(c, |i, c| i.replace("\n", w, c));
+                        }
+                    }))
+                    .child(field),
+            );
         let width = (window.viewport_size().width / px(1.) - 64.).min(618.);
         panel = panel.child(self.model_buttons(h_flex().gap_1(), width, window, cx));
         if let Some(error) = &self.error {
-            panel = panel.child(hint(error.clone()).text_color(rgb(RED)));
+            panel = panel.child(hint(error.clone()).text_color(rgb(RED())));
         }
         let busy = self.sending || self.files.read(cx).staging();
         panel = panel.child(
             h_flex()
                 .border_t_1()
-                .border_color(rgb(style::BORDER))
+                .border_color(rgb(style::BORDER()))
                 .pt_3()
                 .child(hint("Enter to start   ·   Shift+Enter for a new line").flex_1())
                 .child(
                     div()
                         .id("start-slice")
                         .rounded_md()
-                        .bg(rgb(style::GREEN))
+                        .bg(rgb(style::GREEN()))
                         .px_3()
                         .py_1()
                         .font_weight(FontWeight::SEMIBOLD)

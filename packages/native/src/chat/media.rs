@@ -17,11 +17,11 @@ impl Media<'_> {
         let height = if images.len() == 1 { 320. } else { 210. };
         div().id(("gallery",index)).flex().flex_col().w_full().gap_2().children(images.chunks(2).enumerate().map(|(row,pair)|{
             div().flex().w_full().gap_2().h(px(height)).flex_none().children(pair.iter().enumerate().map(|(col,url)|{
-                let tile=div().id(("tile",row*2+col)).flex_1().min_w_0().h_full().flex().items_center().justify_center().rounded_lg().overflow_hidden().bg(rgb(PANEL)).text_color(rgb(MUTED)).text_size(px(13.));
+                let tile=div().id(("tile",row*2+col)).flex_1().min_w_0().h_full().flex().items_center().justify_center().rounded_lg().overflow_hidden().bg(rgb(PANEL())).text_color(rgb(MUTED())).text_size(text_px(13.));
                 let key=format!("image:{url}");
                 match self.files.get(&key) {
                     Some(FileView::Ready(view))=>tile.child(view.clone()),
-                    Some(FileView::Failed(error))=>tile.child(format!("Retry · {error}")).cursor_pointer().hover(|s|s.bg(rgb(HOVER))).on_click(cx.listener(move|chat,_,_,cx|{
+                    Some(FileView::Failed(error))=>tile.child(format!("Retry · {error}")).cursor_pointer().hover(|s|s.bg(rgb(HOVER()))).on_click(cx.listener(move|chat,_,_,cx|{
                         chat.files.remove(&key);
                         cx.notify();
                     })),
@@ -79,7 +79,7 @@ impl Render for WorkingDots {
                         .top(px((dot / 2) as f32 * 5.))
                         .size(px(3.))
                         .rounded_full()
-                        .bg(rgb(INK))
+                        .bg(rgb(INK()))
                         .opacity([1., 0.78, 0.56, 0.34, 0., 0.][age])
                 }),
         );

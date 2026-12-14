@@ -1,9 +1,7 @@
 use super::*;
 
 // Paseo's dark status colors (distinct from the action and destructive colors).
-const SUCCESS: u32 = 0x6cb17b;
-const WARNING: u32 = 0xc09664;
-const DANGER: u32 = 0xd8847b;
+use crate::style::{DANGER, SUCCESS, WARNING};
 
 fn percent(share: Option<f64>) -> String {
     share.map_or_else(|| "–".into(), |v| format!("{}%", (100. * v).round()))
@@ -11,19 +9,19 @@ fn percent(share: Option<f64>) -> String {
 
 fn busy(share: Option<f64>, danger: f64) -> u32 {
     match share {
-        Some(v) if v >= danger => DANGER,
-        Some(v) if v >= 0.75 => WARNING,
-        _ => SOFT,
+        Some(v) if v >= danger => DANGER(),
+        Some(v) if v >= 0.75 => WARNING(),
+        _ => SOFT(),
     }
 }
 
 fn row() -> Div {
-    h_flex().w_full().flex_wrap().gap_y(px(6.))
+    h_flex().w_full().flex_wrap().gap_y(space_px(6.))
 }
 
 fn quiet(color: u32) -> Rgba {
-    if color == SOFT {
-        rgba((SOFT << 8) | 0x99)
+    if color == SOFT() {
+        rgba((SOFT() << 8) | 0x99)
     } else {
         rgb(color)
     }
@@ -32,8 +30,8 @@ fn quiet(color: u32) -> Rgba {
 fn suffix(text: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex_none()
-        .ml(px(-1.))
-        .text_size(px(9.))
+        .ml(space_px(-1.))
+        .text_size(text_px(9.))
         .text_color(quiet(color))
         .child(text.into())
 }
@@ -50,7 +48,7 @@ fn symbol(glyph: Glyph<'_>, quiet: Rgba) -> AnyElement {
             .flex_none()
             .w(px(12.))
             .text_center()
-            .text_size(px(10.))
+            .text_size(text_px(10.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(quiet)
             .child(
@@ -80,13 +78,13 @@ fn cell(
         .w(relative(0.2))
         .min_w(px(60.))
         .flex_grow()
-        .pr(px(4.))
-        .gap(px(2.))
+        .pr(space_px(4.))
+        .gap(space_px(2.))
         .child(
             h_flex()
                 .w_full()
                 .h(px(16.))
-                .gap(px(3.))
+                .gap(space_px(3.))
                 .child(glyph)
                 .child(
                     div()
@@ -106,10 +104,16 @@ fn cell(
                     div()
                         .w_full()
                         .h(px(2.))
-                        .rounded(px(1.))
-                        .bg(rgba((FG << 8) | 0x14))
+                        .rounded(radius_px(1.))
+                        .bg(rgba((FG() << 8) | 0x14))
                         .when_some(fill, |track, v| {
-                            track.child(div().h_full().w(position(v)).rounded(px(1.)).bg(quiet))
+                            track.child(
+                                div()
+                                    .h_full()
+                                    .w(position(v))
+                                    .rounded(radius_px(1.))
+                                    .bg(quiet),
+                            )
                         }),
                 )
                 .when_some(mark, |track, v| {
@@ -120,7 +124,7 @@ fn cell(
                             .top_0()
                             .w(px(1.))
                             .h_full()
-                            .bg(rgba((FG << 8) | 0x8c)),
+                            .bg(rgba((FG() << 8) | 0x8c)),
                     )
                 }),
         )
@@ -220,21 +224,21 @@ fn provider_glyph(p: &Value) -> Glyph<'_> {
 
 fn remaining_color(left: Option<f64>, normal: u32) -> u32 {
     match left {
-        Some(v) if v <= 0.1 => DANGER,
-        Some(v) if v <= 0.3 => WARNING,
+        Some(v) if v <= 0.1 => DANGER(),
+        Some(v) if v <= 0.3 => WARNING(),
         _ => normal,
     }
 }
 
 fn provider(p: &Value) -> Div {
     let left = p["left"].as_f64();
-    let color = remaining_color(left, SOFT);
+    let color = remaining_color(left, SOFT());
     let pace = p["pace"].as_f64();
     let arrow = pace.filter(|v| (v.abs() * 100.).round() > 0.).map(|v| {
         if v > 0. {
-            suffix("▲", SUCCESS)
+            suffix("▲", SUCCESS())
         } else {
-            suffix("▼", WARNING)
+            suffix("▼", WARNING())
         }
     });
     // Pace is share left minus the share of the reset window still to run.
@@ -258,15 +262,15 @@ fn heading(label: impl Into<SharedString>) -> Div {
         .min_w_0()
         .truncate()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(13.))
-        .text_color(rgb(FG))
+        .text_size(text_px(13.))
+        .text_color(rgb(FG()))
         .child(label.into())
 }
 
 fn limit_row(label: Div, left: Div, pace: Div, reset: Div) -> Div {
     h_flex()
         .h(px(21.))
-        .gap(px(8.))
+        .gap(space_px(8.))
         .child(label)
         .child(left.w(px(40.)).text_right())
         .child(pace.w(px(40.)).text_right())
@@ -275,11 +279,11 @@ fn limit_row(label: Div, left: Div, pace: Div, reset: Div) -> Div {
 
 fn limits(p: &Value, elapsed_ms: f64) -> Div {
     let accounts = p["accounts"].as_u64().unwrap_or_default();
-    let mut group = v_flex().mt(px(6.)).child(
+    let mut group = v_flex().mt(space_px(6.)).child(
         h_flex()
-            .gap(px(6.))
+            .gap(space_px(6.))
             .h(px(22.))
-            .child(symbol(provider_glyph(p), rgb(FG)))
+            .child(symbol(provider_glyph(p), rgb(FG())))
             .child(heading(string(p, "name").to_owned()))
             .when(accounts > 1, |s| {
                 s.child(format!("{accounts} accounts, pooled"))
@@ -296,14 +300,14 @@ fn limits(p: &Value, elapsed_ms: f64) -> Div {
                 .truncate()
                 .child(string(limit, "label").to_owned()),
             div()
-                .text_color(rgb(remaining_color(left, FG)))
+                .text_color(rgb(remaining_color(left, FG())))
                 .child(percent(left)),
             div().when_some(pace, |s, points| match points.cmp(&0) {
                 std::cmp::Ordering::Greater => {
-                    s.text_color(rgb(SUCCESS)).child(format!("▲{points}"))
+                    s.text_color(rgb(SUCCESS())).child(format!("▲{points}"))
                 }
                 std::cmp::Ordering::Less => {
-                    s.text_color(rgb(WARNING)).child(format!("▼{}", -points))
+                    s.text_color(rgb(WARNING())).child(format!("▼{}", -points))
                 }
                 std::cmp::Ordering::Equal => s.child("0"),
             }),
@@ -323,10 +327,10 @@ impl Workspace {
     }
 
     fn meter_details(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let mut body = v_flex().flex_none().w_full().p(px(12.)).child(
+        let mut body = v_flex().flex_none().w_full().p(space_px(12.)).child(
             h_flex()
-                .gap(px(8.))
-                .mb(px(4.))
+                .gap(space_px(8.))
+                .mb(space_px(4.))
                 .child(heading("Machine"))
                 .child(
                     div()
@@ -336,7 +340,7 @@ impl Workspace {
                 ),
         );
         if let Some(error) = self.stats["error"].as_str() {
-            body = body.child(div().text_color(rgb(DANGER)).child(error.to_owned()));
+            body = body.child(div().text_color(rgb(DANGER())).child(error.to_owned()));
         } else if self.stats["metrics"].is_null() {
             body = body.child("Waiting for a sample…");
         }
@@ -349,11 +353,11 @@ impl Workspace {
             body = body.child(
                 h_flex()
                     .h(px(22.))
-                    .gap(px(8.))
+                    .gap(space_px(8.))
                     .child(div().w(px(72.)).child(field(0)))
                     .child(
                         div()
-                            .text_color(rgb(if color == SOFT { FG } else { color }))
+                            .text_color(rgb(if color == SOFT() { FG() } else { color }))
                             .child(field(1)),
                     )
                     .child(
@@ -368,10 +372,10 @@ impl Workspace {
         }
         body = body.child(
             div()
-                .mt(px(9.))
-                .pt(px(8.))
+                .mt(space_px(9.))
+                .pt(space_px(8.))
                 .border_t_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(BORDER()))
                 .child(limit_row(
                     heading("OMP limits"),
                     div().child("Left"),
@@ -380,7 +384,7 @@ impl Workspace {
                 )),
         );
         if let Some(error) = &self.strip_error {
-            body = body.child(div().text_color(rgb(DANGER)).child(error.clone()));
+            body = body.child(div().text_color(rgb(DANGER())).child(error.clone()));
         } else if self.strip_providers().is_empty() {
             body = body.child(if self.strip_usage.is_null() {
                 "Reading provider limits…"
@@ -395,14 +399,14 @@ impl Workspace {
             .w(px(360.))
             .max_h(px(420.))
             .overflow_y_scroll()
-            .bg(rgb(PANEL))
+            .bg(rgb(PANEL()))
             .border_1()
-            .border_color(rgb(BORDER))
-            .rounded(px(10.))
+            .border_color(rgb(BORDER()))
+            .rounded(radius_px(10.))
             .shadow_lg()
-            .text_size(px(12.))
-            .line_height(px(17.))
-            .text_color(rgb(SOFT))
+            .text_size(text_px(12.))
+            .line_height(text_px(17.))
+            .text_color(rgb(SOFT()))
             .on_mouse_down_out(cx.listener(|s, _, _, c| {
                 s.meters_open = false;
                 c.notify();
@@ -434,15 +438,15 @@ impl Workspace {
                     .id("machine-stats")
                     .w_full()
                     .border_t_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(SIDE))
-                    .px(px(14.))
-                    .py(px(10.5))
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .border_color(rgb(LINE()))
+                    .bg(rgb(SIDE()))
+                    .px(space_px(14.))
+                    .py(space_px(10.5))
+                    .gap(space_px(6.))
+                    .text_size(text_px(12.))
+                    .line_height(text_px(16.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .hover(|s| s.bg(rgb(HOVER())))
                     .when(sample.is_object(), |s| s.child(machine(sample)))
                     .when(!providers.is_empty(), |s| {
                         s.child(row().children(providers.iter().map(provider)))

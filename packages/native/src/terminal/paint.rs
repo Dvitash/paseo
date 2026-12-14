@@ -10,9 +10,13 @@ use gpui::{BorderStyle, Hsla, TextRun, UnderlineStyle, fill, outline, point, siz
 
 impl Terminal {
     pub(super) fn metrics(&mut self, window: &mut Window) {
+        let family = style::mono();
+        if self.font.family != family {
+            self.font.family = family;
+        }
         let system = window.text_system();
         let font = system.resolve_font(&self.font);
-        let size = px(self.font_size);
+        let size = text_px(self.font_size());
         // The ink bounds don't include the side bearings. Keep the fractional advance
         // all the way through sizing, hit testing and glyph placement.
         self.cell = system.em_advance(font, size).unwrap_or(size * 0.6);
@@ -29,7 +33,7 @@ impl Terminal {
             cursor.shape = CursorShape::HollowBlock;
         }
         let cursor_color = ansi(view.colors, Color::Named(NamedColor::Cursor));
-        let font_size = px(self.font_size);
+        let font_size = text_px(self.font_size());
         let system = cx.text_system();
         let font = system.resolve_font(&self.font);
         // GPUI's Linux font metrics report a negative descent, unlike LineLayout.
@@ -93,19 +97,19 @@ impl Terminal {
                     .selection
                     .is_some_and(|range| range.contains_cell(&indexed, cursor.point, cursor.shape))
                 {
-                    (fg, bg) = (FG, 0x405950);
+                    (fg, bg) = (FG(), 0x405950);
                     flags.remove(Flags::DIM);
                 } else if matches.get(hit).is_some_and(|m| m.contains(&pos)) {
                     (fg, bg) = if hit == self.search.active {
-                        (BG, ACCENT)
+                        (BG(), ACCENT())
                     } else {
-                        (FG, 0x765621)
+                        (FG(), 0x765621)
                     };
                     flags.remove(Flags::DIM);
                 }
                 if pos == cursor.point {
                     if cursor.shape == CursorShape::Block {
-                        (fg, bg) = (BG, cursor_color);
+                        (fg, bg) = (BG(), cursor_color);
                         flags.remove(Flags::DIM);
                     } else {
                         cursor_bounds = Some(rect(col, end));
@@ -128,7 +132,7 @@ impl Terminal {
             // Paint backgrounds before text so italic overhangs aren't erased by
             // the next span. Coalesce across foreground and font changes.
             for span in row.chunk_by(|a, b| a.style.bg == b.style.bg) {
-                if span[0].style.bg != BG {
+                if span[0].style.bg != BG() {
                     let bounds = rect(span[0].col, span.last().unwrap().end);
                     window.paint_quad(fill(snap(bounds, scale), rgb(span[0].style.bg)));
                 }
@@ -368,24 +372,6 @@ fn block(window: &mut Window, mut bounds: Bounds<Pixels>, c: char, mut color: Hs
 }
 
 fn ansi(colors: &Colors, color: Color) -> u32 {
-    const PALETTE: [u32; 16] = [
-        style::SIDE,
-        0xe07070,
-        0x5dba80,
-        0xd4a44a,
-        0x6a9de0,
-        0xb07ad0,
-        0x4aabb8,
-        0xd4d4d8,
-        0x747c7a,
-        0xe89090,
-        0x7ecf9a,
-        0xe0be6e,
-        0x8ab4e8,
-        0xc49ae0,
-        0x6ec2cc,
-        0xf0f0f2,
-    ];
     let index = match color {
         Color::Spec(c) => return u32::from_be_bytes([0, c.r, c.g, c.b]),
         Color::Indexed(i) => i as usize,
@@ -395,18 +381,18 @@ fn ansi(colors: &Colors, color: Color) -> u32 {
         return u32::from_be_bytes([0, c.r, c.g, c.b]);
     }
     match index {
-        0..=15 => PALETTE[index],
+        0..=15 => style::ansi(index),
         16..=231 => {
             let n = index as u8 - 16;
             let channel = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
             u32::from_be_bytes([0, channel(n / 36), channel(n / 6 % 6), channel(n % 6)])
         }
         232..=255 => (8 + (index as u32 - 232) * 10) * 0x010101,
-        i if i == NamedColor::Background as usize => BG,
-        i if i == NamedColor::Cursor as usize => ACCENT,
+        i if i == NamedColor::Background as usize => BG(),
+        i if i == NamedColor::Cursor as usize => ACCENT(),
         i if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&i) => {
-            PALETTE[i - NamedColor::DimBlack as usize]
+            style::ansi(i - NamedColor::DimBlack as usize)
         }
-        _ => FG,
+        _ => FG(),
     }
 }

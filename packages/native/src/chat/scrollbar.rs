@@ -190,7 +190,7 @@ impl Render for ChatScrollbar {
                             let width = px(6. + 2. * active);
                             let origin = point(bounds.right() - px(2.) - width, thumb.top);
                             let rect = Bounds::new(origin, size(width, thumb.height));
-                            let mut color = rgb(INK);
+                            let mut color = rgb(INK());
                             color.a = (0.32 + 0.14 * active) * opacity;
                             window.paint_quad(fill(rect, color).corner_radii(width * 0.5));
                         }

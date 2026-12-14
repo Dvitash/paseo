@@ -3,8 +3,9 @@
 set -euo pipefail
 
 state="$HOME/.local/share/paseo-native-sync"
+native="$(dirname "$(realpath "$0")")/../../packages/native"
 app=opt/paseo-native
-files=("$app"/{node,NODE-LICENSE,bridge.mjs,paseo-native} bin/paseo-native
+files=("$app"/{node,NODE-LICENSE,bridge.mjs,paseo-native,design.json} bin/paseo-native
        share/icons/paseo.png share/applications/paseo.desktop)
 ssh=(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes
      -o ForwardAgent=no -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2)
@@ -15,11 +16,11 @@ usage() {
 }
 
 stage() (
-  dist="$(dirname "$(realpath "$0")")/../../packages/native/dist/x86_64-unknown-linux-gnu"
+  dist="$native/dist/x86_64-unknown-linux-gnu"
   next=$(mktemp -d "$state/release.XXXXXXXX")
   trap 'rm -rf -- "$next"' EXIT
   install -m 755 -D -t "$next/$app" "$dist/node" "$dist/paseo-native"
-  install -m 644 "$dist/NODE-LICENSE" "$next/$app/"
+  install -m 644 "$dist"/{NODE-LICENSE,design.json,runtime.sha256} "$next/$app/"
   install -m 600 "$dist/bridge.mjs" "$next/$app/"
   install -m 644 -D "$1" "$next/share/icons/paseo.png"
   install -m 755 -D /dev/stdin "$next/bin/paseo-native" <<'LAUNCHER'
@@ -39,6 +40,10 @@ Terminal=false
 StartupWMClass=paseo-native
 Categories=Development;
 DESKTOP
+  publish
+)
+
+publish() {
   # Publish the manifest and the exact bytes it describes in one rename.
   (cd "$next" && sha256sum "${files[@]}" > SHA256SUMS)
   old=$(readlink "$state/ready" || true)
@@ -47,13 +52,26 @@ DESKTOP
   mv -Tf "$state/.next" "$state/ready"
   if [[ $old =~ ^release\.[[:alnum:]]{8}$ ]]; then rm -rf -- "$state/$old"; fi
   sha256sum "$state/ready/SHA256SUMS"
+}
+
+# A design edit needs no compiler. Reuse the verified runtime without modifying
+# any file in a published release, even if an editor replaces the source file.
+refresh_design() (
+  cmp -s "$native/design.json" "$state/ready/$app/design.json" && return 0
+  next=$(mktemp -d "$state/release.XXXXXXXX")
+  trap 'rm -rf -- "$next"' EXIT
+  cp -al "$state/ready/." "$next/"
+  rm "$next/$app/design.json" "$next/SHA256SUMS"
+  install -m 644 "$native/design.json" "$next/$app/design.json"
+  jq -e 'type == "object"' "$next/$app/design.json" >/dev/null
+  publish
 )
 
 sync_host() {
   local host=$1 receipt="$state/$1.verified" snapshot current
   # Remember a verified release on Spark, not on the device. Inode, mode, size and
   # nanosecond ctime let us notice local changes without rehashing Node every minute.
-  snapshot="stat -c '%i %f %s %z' ${files[*]}"
+  snapshot="stat -c '%i %f %s %z' ${files[*]} && cat $app/runtime.sha256"
   if ! current=$("${ssh[@]}" -n "$host" "cd .local 2>/dev/null && $snapshot 2>/dev/null || echo incomplete"); then
     echo "$host: unreachable; will retry on the next tick" >&2
     return 0
@@ -64,7 +82,10 @@ sync_host() {
   # permissions or replace live executables until all changed files have arrived.
   printf '%s\n' "${files[@]}" | rsync -e "${ssh[*]}" --files-from=- --no-implied-dirs \
     --checksum --perms --delay-updates --timeout=90 ./ "$host:.local/" || return 1
-  current=$("${ssh[@]}" "$host" "cd .local && $snapshot && sha256sum --quiet -c -" < SHA256SUMS) || return 1
+  # A running desktop must never see the restart signal for a partial transfer.
+  current=$("${ssh[@]}" "$host" "cd .local && sha256sum --quiet -c - &&
+    printf '%s\\n' '$runtime' > $app/.runtime.new &&
+    mv -f $app/.runtime.new $app/runtime.sha256 && $snapshot" < SHA256SUMS) || return 1
   printf '%s %s\n' "$version" "$current" > "$receipt.tmp" || return 1
   mv -f "$receipt.tmp" "$receipt" || return 1
   echo "$host: verified $version"
@@ -84,7 +105,11 @@ case ${1-} in
     elif [[ $# != 1 || ( $1 != legion && $1 != daniel-pc ) ]]; then
       usage
     fi
+    [[ -f $state/ready/$app/runtime.sha256 ]] || exit 0
+    refresh_design
     cd "$state/ready"
+    runtime=$(<"$app/runtime.sha256")
+    [[ $runtime =~ ^[0-9a-f]{64}$ ]] || exit 1
     version=$(sha256sum SHA256SUMS)
     version=${version%% *}
     failed=0

@@ -1,7 +1,6 @@
 use super::*;
 
-const WARNING: u32 = 0xc09664;
-const DANGER: u32 = 0xd8847b;
+use crate::style::{DANGER, WARNING};
 
 impl Workspace {
     pub(super) fn projects_enabled(&self) -> bool {
@@ -48,8 +47,11 @@ impl Workspace {
         if let Some(id) = hub.as_ref().and_then(|hub| hub.agent.as_deref()) {
             self.ensure_tab(id, window, cx);
         }
+        // The plugin catalog can arrive after a restored project chat.
+        if self.hub.is_some() {
+            self.clear_board_chat();
+        }
         self.hub = hub;
-        self.clear_board_chat();
         self.track_panel = None;
         true
     }
@@ -118,12 +120,12 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
+                .rounded(radius_px(4.))
                 .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(PANEL))
-                .text_size(px(11.))
-                .text_color(rgb(FG))
+                .border_color(rgb(BORDER()))
+                .bg(rgb(PANEL()))
+                .text_size(text_px(11.))
+                .text_color(rgb(FG()))
                 .child((ix + 1).to_string())
         })
     }
@@ -166,9 +168,9 @@ impl Workspace {
         let header = h_flex()
             .flex_none()
             .h(px(36.))
-            .px(px(11.))
-            .gap(px(7.))
-            .text_size(px(12.5))
+            .px(space_px(11.))
+            .gap(space_px(7.))
+            .text_size(text_px(12.5))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("PROJECTS"))
             .when(!projects.is_empty(), |s| {
                 s.child(projects.len().to_string())
@@ -178,12 +180,13 @@ impl Workspace {
                 div()
                     .id("project-needs")
                     .cursor_pointer()
-                    .rounded(px(5.))
-                    .px(px(6.))
-                    .py(px(2.))
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .rounded(radius_px(5.))
+                    .px(space_px(6.))
+                    .py(space_px(2.))
+                    .hover(|s| s.bg(rgb(HOVER())))
                     .when(needs > 0, |s| {
-                        s.font_weight(FontWeight::SEMIBOLD).text_color(rgb(WARNING))
+                        s.font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(WARNING()))
                     })
                     .child(if needs > 0 {
                         format!("Needs · {needs}")
@@ -200,16 +203,20 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.project_scroll)
-            .px(px(7.))
-            .gap(px(2.))
+            .px(space_px(7.))
+            .gap(space_px(2.))
             .when(projects.is_empty(), |s| {
-                s.child(div().px(px(11.)).py(px(6.)).text_size(px(13.)).child(
-                    if self.project_strip.is_null() {
-                        "Loading…"
-                    } else {
-                        "No active projects"
-                    },
-                ))
+                s.child(
+                    div()
+                        .px(space_px(11.))
+                        .py(space_px(6.))
+                        .text_size(text_px(13.))
+                        .child(if self.project_strip.is_null() {
+                            "Loading…"
+                        } else {
+                            "No active projects"
+                        }),
+                )
             });
         v_flex()
             .flex_1()
@@ -237,25 +244,25 @@ impl Workspace {
             .get(string(p, "hub"))
             .is_some_and(|a| a["attention"] == true && a["attentionReason"] == "finished");
         let color = match status {
-            "stalled" => DANGER,
-            "needs" => DANGER,
+            "stalled" => DANGER(),
+            "needs" => DANGER(),
             "working" => 0xf2c94c,
             _ if unread => 0x6cb17b,
-            _ => SOFT,
+            _ => SOFT(),
         };
         let mut row = h_flex()
             .id(("sidebar-project", ix))
             .flex_none()
             .h(px(32.))
-            .px(px(11.))
-            .gap(px(9.))
-            .rounded(px(6.))
-            .text_color(rgb(FG))
-            .text_size(px(15.))
+            .px(space_px(11.))
+            .gap(space_px(9.))
+            .rounded(radius_px(6.))
+            .text_color(rgb(FG()))
+            .text_size(text_px(15.))
             .cursor_pointer()
-            .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER))))
+            .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER()))))
             .when(active, |s| {
-                s.bg(rgb(SELECTED)).font_weight(FontWeight::SEMIBOLD)
+                s.bg(rgb(SELECTED())).font_weight(FontWeight::SEMIBOLD)
             });
         if self.show_status {
             let slot = h_flex().flex_none().w(px(14.)).justify_center();
@@ -286,21 +293,21 @@ impl Workspace {
                     .h(px(16.))
                     .min_w(px(16.))
                     .justify_center()
-                    .px(px(4.))
+                    .px(space_px(4.))
                     .rounded_full()
                     .bg(rgb(color))
                     .text_color(rgb(0xffffff))
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(11.))
-                    .line_height(px(16.))
+                    .text_size(text_px(11.))
+                    .line_height(text_px(16.))
                     .child(attention.to_string()),
             )
         })
         .when(self.show_badges && attention == 0 && open > 0, |s| {
             s.child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(rgb(SOFT))
+                    .text_size(text_px(12.))
+                    .text_color(rgb(SOFT()))
                     .child(open.to_string()),
             )
         })

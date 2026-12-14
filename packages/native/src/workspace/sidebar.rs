@@ -26,11 +26,11 @@ pub(super) fn badge(key: &str, name: &str) -> Div {
     h_flex()
         .flex_none()
         .size(px(16.))
-        .rounded(px(4.))
+        .rounded(radius_px(4.))
         .justify_center()
         .bg(rgb(COLORS[hash as usize % COLORS.len()]))
-        .text_size(px(9.))
-        .line_height(px(16.))
+        .text_size(text_px(9.))
+        .line_height(text_px(16.))
         .text_color(rgb(0xffffff))
         .child(initial)
 }
@@ -63,9 +63,9 @@ impl Status {
                 .rounded_full()
                 .justify_center()
                 .bg(rgb(0xf7796d))
-                .text_color(rgb(SIDE))
-                .text_size(px(8.))
-                .line_height(px(9.))
+                .text_color(rgb(SIDE()))
+                .text_size(text_px(8.))
+                .line_height(text_px(9.))
                 .child("!"),
             Self::Running => div().flex_none().child(spinner("running", 12., 0xf2c94c)),
             Self::Failed => dot.bg(rgb(0xf7796d)),
@@ -100,10 +100,10 @@ fn control(id: &'static str, glyph: &'static str, hint: &'static str) -> Statefu
         .size(px(24.))
         .flex_none()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(radius_px(6.))
         .cursor_pointer()
-        .text_color(rgb(SOFT))
-        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(FG)))
+        .text_color(rgb(SOFT()))
+        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
         .tooltip(move |w, c| Tooltip::new(hint).build(w, c))
         .child(icon(glyph, 14.))
 }
@@ -261,12 +261,12 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .gap(px(8.))
-            .pl(px(8.))
-            .pr(px(2.))
-            .rounded(px(8.))
+            .gap(space_px(8.))
+            .pl(space_px(8.))
+            .pr(space_px(2.))
+            .rounded(radius_px(8.))
             .cursor_pointer();
-        let outer = div().w_full().px(px(8.));
+        let outer = div().w_full().px(space_px(8.));
         match self.rows[ix] {
             Row::Folder(index, status) => {
                 let (cwd, name) = &self.folders[index];
@@ -283,7 +283,7 @@ impl Workspace {
                     .flex_none()
                     .when(self.show_badges, |s| {
                         s.child(
-                            self.project_badge(cwd, name, status, SIDE)
+                            self.project_badge(cwd, name, status, SIDE())
                                 .group_hover("project-row", |style| style.opacity(0.)),
                         )
                     })
@@ -304,18 +304,18 @@ impl Workspace {
                             }),
                     );
                 outer
-                    .pb(px(4.))
+                    .pb(space_px(4.))
                     .child(
                         row.h(px(40.))
                             .group("project-row")
-                            .text_color(rgb(SOFT))
-                            .hover(|s| s.bg(rgb(HOVER)))
+                            .text_color(rgb(SOFT()))
+                            .hover(|s| s.bg(rgb(HOVER())))
                             .tooltip(move |w, c| Tooltip::new(label.clone()).build(w, c))
                             .child(leading)
                             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                             .child(
                                 h_flex()
-                                    .gap(px(2.))
+                                    .gap(space_px(2.))
                                     .flex_none()
                                     .child(
                                         control("new-in-folder", "plus", "New workspace").on_click(
@@ -373,15 +373,17 @@ impl Workspace {
                 let right_click = key.clone();
                 let end_of_group = matches!(self.rows.get(ix + 1), None | Some(Row::Folder(..)));
                 outer
-                    .pb(px(if end_of_group { 14. } else { 2. }))
+                    .pb(space_px(if end_of_group { 14. } else { 2. }))
                     .child(
                         row.h(px(36.))
-                            .when(!string(agent, "parentId").is_empty(), |s| s.pl(px(24.)))
-                            .when(active, |s| s.bg(rgb(SELECTED)))
+                            .when(!string(agent, "parentId").is_empty(), |s| {
+                                s.pl(space_px(24.))
+                            })
+                            .when(active, |s| s.bg(rgb(SELECTED())))
                             .text_color(rgba(if active { 0xfafafaff } else { 0xfafafac2 }))
                             .hover(|s| {
-                                s.bg(rgb(if active { SELECTED } else { HOVER }))
-                                    .text_color(rgb(FG))
+                                s.bg(rgb(if active { SELECTED() } else { HOVER() }))
+                                    .text_color(rgb(FG()))
                             })
                             .when(self.show_status, |s| {
                                 s.child(
@@ -420,7 +422,7 @@ impl Workspace {
             control(action, glyph, title)
                 .size(px(28.))
                 .when(self.sidebar_panel == Some(action), |s| {
-                    s.bg(rgb(HOVER)).text_color(rgb(FG))
+                    s.bg(rgb(HOVER())).text_color(rgb(FG()))
                 })
                 .on_click(cx.listener(move |this, _, w, c| this.sidebar_action(action, w, c)))
         };
@@ -437,33 +439,33 @@ impl Workspace {
             .h_full()
             .min_w_0()
             .overflow_hidden()
-            .bg(rgb(SIDE))
+            .bg(rgb(SIDE()))
             .border_r_1()
-            .border_color(rgb(LINE))
-            .text_color(rgb(SOFT))
+            .border_color(rgb(LINE()))
+            .text_color(rgb(SOFT()))
             .child(
                 v_flex()
-                    .p(px(10.))
-                    .pb(px(7.))
-                    .gap(px(2.))
+                    .p(space_px(10.))
+                    .pb(space_px(7.))
+                    .gap(space_px(2.))
                     .flex_none()
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(LINE()))
                     .children(nav.into_iter().map(|(action, glyph, title)| {
                         h_flex()
                             .id(action)
                             .group("nav-row")
                             .h(px(32.))
-                            .px(px(8.))
-                            .gap(px(9.))
-                            .text_size(px(15.75))
-                            .rounded(px(8.))
+                            .px(space_px(8.))
+                            .gap(space_px(9.))
+                            .text_size(text_px(15.75))
+                            .rounded(radius_px(8.))
                             .cursor_pointer()
                             .when(
                                 self.sidebar_panel == Some(action) && action != "search",
-                                |s| s.bg(rgb(HOVER)).text_color(rgb(FG)),
+                                |s| s.bg(rgb(HOVER())).text_color(rgb(FG())),
                             )
-                            .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+                            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
                             .child(icon(glyph, 16.))
                             .child(title)
                             .child(div().flex_1())
@@ -479,28 +481,33 @@ impl Workspace {
             )
             .when(projects, |s| {
                 s.child(self.projects(cx))
-                    .child(div().flex_none().h(px(1.)).bg(rgb(LINE)))
+                    .child(div().flex_none().h(px(1.)).bg(rgb(LINE())))
                     .child(self.terminals(cx))
             })
             .when(!projects, |s| {
                 s.child(
                     h_flex()
-                        .pl(px(16.))
-                        .pr(px(12.))
-                        .pt(px(2.))
+                        .pl(space_px(16.))
+                        .pr(space_px(12.))
+                        .pt(space_px(2.))
                         .h(px(38.))
                         .flex_none()
                         .justify_between()
-                        .text_size(px(12.))
+                        .text_size(text_px(12.))
                         .child("Workspaces")
                         .child(shortcut("display", "sliders-horizontal", "Display options")),
                 )
                 .when(self.rows.is_empty(), |s| {
-                    s.child(div().px(px(16.)).py(px(8.)).child(if self.connected {
-                        "No workspaces yet"
-                    } else {
-                        "Waiting for the daemon"
-                    }))
+                    s.child(
+                        div()
+                            .px(space_px(16.))
+                            .py(space_px(8.))
+                            .child(if self.connected {
+                                "No workspaces yet"
+                            } else {
+                                "Waiting for the daemon"
+                            }),
+                    )
                 })
                 .child(
                     list(
@@ -517,11 +524,11 @@ impl Workspace {
             .child(
                 h_flex()
                     .h(px(41.))
-                    .gap(px(4.))
-                    .px(px(8.))
+                    .gap(space_px(4.))
+                    .px(space_px(8.))
                     .flex_none()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(LINE()))
                     .child(shortcut("add-project", "folder-plus", "Add a project"))
                     .child(shortcut("usage", "gauge", "Usage"))
                     .child(
@@ -533,7 +540,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(text_px(12.))
                             .when(!self.connected, |s| s.child(self.status.clone())),
                     )
                     .child(shortcut("help", "circle-help", "Help"))
@@ -561,11 +568,11 @@ fn shortcut_hint(action: &str) -> Div {
         _ => return div(),
     };
     div()
-        .text_color(rgb(SOFT))
-        .text_size(px(12.))
-        .rounded(px(4.))
-        .px(px(4.))
-        .bg(rgb(SELECTED))
+        .text_color(rgb(SOFT()))
+        .text_size(text_px(12.))
+        .rounded(radius_px(4.))
+        .px(space_px(4.))
+        .bg(rgb(SELECTED()))
         .child(keys)
 }
 
@@ -756,13 +763,17 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .when(results.items.is_empty(), |s| {
-                s.child(div().px(px(16.)).py(px(12.)).text_color(rgb(SOFT)).child(
-                    if history && results.query.is_empty() {
-                        "No history yet"
-                    } else {
-                        "No results"
-                    },
-                ))
+                s.child(
+                    div()
+                        .px(space_px(16.))
+                        .py(space_px(12.))
+                        .text_color(rgb(SOFT()))
+                        .child(if history && results.query.is_empty() {
+                            "No history yet"
+                        } else {
+                            "No results"
+                        }),
+                )
             })
             .child(
                 list(
@@ -778,12 +789,12 @@ impl Workspace {
     fn result_row(&self, ix: usize, history: bool, now: u64, cx: &Context<Self>) -> AnyElement {
         let results = &self.search_results;
         let previous = ix.checked_sub(1).map(|i| results.items[i]);
-        let mut block = v_flex().w_full().min_w_0().text_color(rgb(SOFT));
+        let mut block = v_flex().w_full().min_w_0().text_color(rgb(SOFT()));
         let row = h_flex()
             .id(("match", ix))
             .w_full()
             .cursor_pointer()
-            .text_color(rgb(FG))
+            .text_color(rgb(FG()))
             .when(results.cursor == Some(ix), |s| s.bg(rgb(0x2b2e2d)))
             .on_mouse_move(cx.listener(move |this, _, _, c| {
                 if this.search_results.cursor != Some(ix) {
@@ -800,32 +811,32 @@ impl Workspace {
                 let agent = &self.agents[id];
                 let group = history_group(now, agent);
                 if !matches!(previous, Some(Target::Chat(i)) if history_group(now, &self.agents[&self.order[i]]) == group) {
-                    block = block.child(h_flex().h(px(36.)).px(px(12.)).child(group));
+                    block = block.child(h_flex().h(px(36.)).px(space_px(12.)).child(group));
                 }
                 let title = SharedString::from(self.title(id));
                 let provider = string(agent, "provider");
-                block.child(row.h(px(36.)).px(px(12.)).rounded(px(8.)).text_color(rgb(SOFT))
-                    .child(h_flex().w(relative(0.45)).pr(px(12.)).min_w_0().gap(px(8.)).overflow_hidden()
-                        .child(div().min_w_0().max_w(relative(0.56)).truncate().text_color(rgb(FG)).child(title))
+                block.child(row.h(px(36.)).px(space_px(12.)).rounded(radius_px(8.)).text_color(rgb(SOFT()))
+                    .child(h_flex().w(relative(0.45)).pr(space_px(12.)).min_w_0().gap(space_px(8.)).overflow_hidden()
+                        .child(div().min_w_0().max_w(relative(0.56)).truncate().text_color(rgb(FG())).child(title))
                         .child(icon("chevron-right", 10.))
                         .when(provider == "codex", |s| s.child(icon("codex", 14.)))
                         .when(provider == "claude", |s| s.child(icon("claude", 14.)))
                         .child(div().min_w_0().flex_1().truncate().child(string(agent,"title").to_owned())))
-                    .child(div().w(relative(0.22)).pr(px(12.)).truncate().child(folder(string(agent, "cwd")).to_owned()))
-                    .child(div().flex_1().min_w_0().pr(px(12.)).truncate().child(self.hostname.clone()))
+                    .child(div().w(relative(0.22)).pr(space_px(12.)).truncate().child(folder(string(agent, "cwd")).to_owned()))
+                    .child(div().flex_1().min_w_0().pr(space_px(12.)).truncate().child(self.hostname.clone()))
                     .child(div().flex_none().child(age(now, agent))))
             }
             Target::Action(index) => {
                 if !matches!(previous, Some(Target::Action(_))) {
-                    block = block.child(h_flex().when(ix > 0, |s| s.mt(px(16.)).border_t_1().border_color(rgb(LINE)))
-                        .h(px(33.)).px(px(16.)).text_size(px(12.)).child("Actions"));
+                    block = block.child(h_flex().when(ix > 0, |s| s.mt(space_px(16.)).border_t_1().border_color(rgb(LINE())))
+                        .h(px(33.)).px(space_px(16.)).text_size(text_px(12.)).child("Actions"));
                 }
                 let (action, glyph, title) = ACTIONS[index];
-                block.child(row.h(px(32.)).px(px(16.)).gap(px(12.)).child(icon(glyph, 16.).text_color(rgb(SOFT))).child(title).child(div().flex_1()).child(shortcut_hint(action)))
+                block.child(row.h(px(32.)).px(space_px(16.)).gap(space_px(12.)).child(icon(glyph, 16.).text_color(rgb(SOFT()))).child(title).child(div().flex_1()).child(shortcut_hint(action)))
             }
             target => {
                 if ix == 0 {
-                    block = block.child(h_flex().h(px(36.)).px(px(16.)).text_size(px(12.))
+                    block = block.child(h_flex().h(px(36.)).px(space_px(16.)).text_size(text_px(12.))
                         .child(if results.scope == "All" && results.query.is_empty() { "Recent workspaces" } else { "Workspaces" }));
                 }
                 let (cwd, title, detail, status) = match target {
@@ -841,10 +852,10 @@ impl Workspace {
                     }
                     Target::Action(_) => unreachable!(),
                 };
-                block.child(row.h(px(46.)).px(px(16.)).py(px(6.)).gap(px(12.)).items_start()
-                    .child(div().pt(px(1.)).child(self.project_badge(cwd, folder(cwd), status, BG)))
-                    .child(v_flex().min_w_0().flex_1().child(div().line_height(px(18.)).truncate().child(title))
-                        .child(div().text_color(rgb(SOFT)).text_size(px(12.)).line_height(px(16.)).truncate().child(detail))))
+                block.child(row.h(px(46.)).px(space_px(16.)).py(space_px(6.)).gap(space_px(12.)).items_start()
+                    .child(div().pt(space_px(1.)).child(self.project_badge(cwd, folder(cwd), status, BG())))
+                    .child(v_flex().min_w_0().flex_1().child(div().line_height(text_px(18.)).truncate().child(title))
+                        .child(div().text_color(rgb(SOFT())).text_size(text_px(12.)).line_height(text_px(16.)).truncate().child(detail))))
             }
         }.into_any_element()
     }
@@ -853,7 +864,7 @@ impl Workspace {
         h_flex()
             .w_full()
             .flex_none()
-            .gap(px(8.))
+            .gap(space_px(8.))
             .capture_action(cx.listener(|this, _: &input::MoveUp, _, c| this.step_result(false, c)))
             .capture_action(
                 cx.listener(|this, _: &input::MoveDown, _, c| this.step_result(true, c)),
@@ -865,24 +876,24 @@ impl Workspace {
             .when(history, |s| {
                 s.h(px(32.))
                     .max_w(px(420.))
-                    .px(px(12.))
-                    .bg(rgb(SELECTED))
-                    .rounded(px(8.))
+                    .px(space_px(12.))
+                    .bg(rgb(SELECTED()))
+                    .rounded(radius_px(8.))
                     .child(icon("search", 14.))
             })
             .when(!history, |s| {
                 s.h(px(49.))
-                    .px(px(16.))
+                    .px(space_px(16.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(LINE()))
             })
             .child(
                 div().min_w_0().flex_1().child(
                     Input::new(&self.search)
                         .appearance(false)
                         .px_0()
-                        .text_size(px(14.))
-                        .text_color(rgb(FG)),
+                        .text_size(text_px(14.))
+                        .text_color(rgb(FG())),
                 ),
             )
     }
@@ -891,11 +902,11 @@ impl Workspace {
         v_flex()
             .size_full()
             .min_h_0()
-            .px(px(24.))
-            .pt(px(16.))
-            .gap(px(14.))
-            .bg(rgb(BG))
-            .text_color(rgb(SOFT))
+            .px(space_px(24.))
+            .pt(space_px(16.))
+            .gap(space_px(14.))
+            .bg(rgb(BG()))
+            .text_color(rgb(SOFT()))
             .child(self.search_input(true, cx))
             .child(self.result_list(true, cx))
     }
@@ -912,9 +923,9 @@ impl Workspace {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(48.))
-            .px(px(16.))
-            .pb(px(16.))
+            .pt(space_px(48.))
+            .px(space_px(16.))
+            .pb(space_px(16.))
             .child(
                 v_flex()
                     .w_full()
@@ -923,32 +934,32 @@ impl Workspace {
                     .max_h(px(560.))
                     .min_h_0()
                     .overflow_hidden()
-                    .bg(rgb(BG))
-                    .text_color(rgb(SOFT))
+                    .bg(rgb(BG()))
+                    .text_color(rgb(SOFT()))
                     .border_1()
-                    .border_color(rgb(LINE))
-                    .rounded(px(8.))
+                    .border_color(rgb(LINE()))
+                    .rounded(radius_px(8.))
                     .shadow_xl()
                     .on_mouse_down_out(cx.listener(|this, _, w, c| this.dismiss(w, c)))
                     .child(self.search_input(false, cx))
                     .child(
                         h_flex()
-                            .px(px(16.))
+                            .px(space_px(16.))
                             .h(px(44.))
                             .flex_none()
-                            .gap(px(4.))
-                            .text_size(px(12.))
+                            .gap(space_px(4.))
+                            .text_size(text_px(12.))
                             .children(["All", "Workspaces", "Actions"].into_iter().map(|scope| {
                                 h_flex()
                                     .id(scope)
                                     .h(px(24.))
-                                    .px(px(9.))
+                                    .px(space_px(9.))
                                     .cursor_pointer()
                                     .rounded_full()
                                     .when(self.search_results.scope == scope, |s| {
-                                        s.bg(rgb(0x434645)).text_color(rgb(FG))
+                                        s.bg(rgb(0x434645)).text_color(rgb(FG()))
                                     })
-                                    .hover(|s| s.text_color(rgb(FG)))
+                                    .hover(|s| s.text_color(rgb(FG())))
                                     .child(scope)
                                     .on_click(cx.listener(move |this, _, w, c| {
                                         this.search_results.clear();

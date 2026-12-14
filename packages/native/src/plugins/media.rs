@@ -35,7 +35,7 @@ impl Plugins {
                 .grid()
                 .grid_cols(columns as u16)
                 .h((tile_height + px(10.)) * rows as f32 - px(10.))
-                .gap(px(10.))
+                .gap(space_px(10.))
                 .w_full()
                 .flex_none();
             for (i, shot) in shots.iter().enumerate() {
@@ -100,7 +100,7 @@ impl Plugins {
                     )
                     .rounded_full()
                     .px_3()
-                    .bg(rgb(style::SELECTED))
+                    .bg(rgb(style::SELECTED()))
                     .when_some(duration_label(clip), |d, duration| d.child(hint(duration))),
                 ),
             );
@@ -123,8 +123,8 @@ impl Plugins {
                         )
                         .rounded_full()
                         .px_3()
-                        .bg(rgb(style::SELECTED))
-                        .text_color(rgb(BLUE)),
+                        .bg(rgb(style::SELECTED()))
+                        .text_color(rgb(BLUE())),
                     ),
                 );
             } else if let Some(link) = link(cx, label, url) {
@@ -161,7 +161,7 @@ impl Plugins {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .bg(rgb(style::SIDE));
+            .bg(rgb(style::SIDE()));
         if let Some(image) = self.projects.thumbnail(path) {
             frame = frame.child(image.object_fit(ObjectFit::Contain));
         } else if video.is_none() {
@@ -197,7 +197,7 @@ impl Plugins {
                             .rounded_sm()
                             .px_1()
                             .bg(rgba(0x000000cc))
-                            .text_size(px(12.))
+                            .text_size(text_px(12.))
                             .child(duration),
                     )
                 });
@@ -209,9 +209,9 @@ impl Plugins {
             .rounded_md()
             .cursor_pointer()
             .border_1()
-            .border_color(rgb(style::LINE))
-            .bg(rgb(style::SIDE))
-            .hover(|d| d.border_color(rgb(BLUE)).bg(rgb(style::SELECTED)))
+            .border_color(rgb(style::LINE()))
+            .bg(rgb(style::SIDE()))
+            .hover(|d| d.border_color(rgb(BLUE())).bg(rgb(style::SELECTED())))
             .child(frame)
             .child(
                 div()
@@ -221,7 +221,7 @@ impl Plugins {
                     .px_2()
                     .h(px(28.))
                     .child(hint(label.to_owned()).truncate().min_w_0().flex_1())
-                    .child(style::icon("maximize-2", 13.).text_color(rgb(MUTED))),
+                    .child(style::icon("maximize-2", 13.).text_color(rgb(MUTED()))),
             )
     }
 

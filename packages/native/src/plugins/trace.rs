@@ -7,12 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LANES: [(&str, u32); 6] = [
+const LANES: [(&str, fn() -> u32); 6] = [
     ("read", MUTED),
     ("edit", GREEN),
     ("bash", AMBER),
     ("studio", BLUE),
-    ("agent", 0xbb9af7),
+    ("agent", style::VIOLET),
     ("other", MUTED),
 ];
 const WINDOWS: [f64; 7] = [15., 30., 60., 120., 240., 480., 900.];
@@ -285,10 +285,10 @@ impl Chart {
             }
             rows[i] = y;
             if self.lanes != 0 {
-                let line = shape((*name).into(), MUTED, window);
+                let line = shape((*name).into(), MUTED(), window);
                 let _ = line.paint(point(left - px(6.) - line.width, y), px(BAR), window, cx);
             }
-            rect(window, left, right, y, px(BAR), style::LINE, 1.);
+            rect(window, left, right, y, px(BAR), style::LINE(), 1.);
             y += px(ROW);
         }
         let plot = Bounds::new(point(left, top), size(width, h));
@@ -296,7 +296,7 @@ impl Chart {
             for call in self.calls.iter().filter(|c| c.lane.is_none()) {
                 let a = x(call.start);
                 let b = call.end.map_or(right, x).max(a + px(2.));
-                rect(window, a.max(left), b, top, h, MUTED, 0.13);
+                rect(window, a.max(left), b, top, h, MUTED(), 0.13);
             }
             let pulse = 0.38 + 0.14 * ((now % 0.9) * std::f64::consts::TAU / 0.9).cos() as f32;
             for call in &self.calls {
@@ -307,7 +307,7 @@ impl Chart {
                     continue;
                 }
                 let y = rows[i];
-                let color = LANES[i].1;
+                let color = LANES[i].1();
                 let run = x(call.ran).min(b - px(2.)).max(a);
                 rect(window, a.max(left), b, y, px(BAR), color, 0.2);
                 rect(
@@ -316,12 +316,12 @@ impl Chart {
                     b,
                     y,
                     px(BAR),
-                    if call.failed { RED } else { color },
+                    if call.failed { RED() } else { color },
                     if call.end.is_none() { pulse } else { 0.42 },
                 );
                 let space = b.min(right) - a - px(6.);
                 if space >= px(62.) {
-                    let line = shape(call.label.clone(), style::FG, window);
+                    let line = shape(call.label.clone(), style::FG(), window);
                     let n = line.index_for_x(space).map_or(line.len(), |i| {
                         if line.text.as_bytes().get(i) == Some(&b' ') {
                             i
@@ -341,7 +341,7 @@ impl Chart {
             for &(at, user) in &self.ticks {
                 let at = x(at);
                 if at >= left {
-                    let color = if user { style::FG } else { MUTED };
+                    let color = if user { style::FG() } else { MUTED() };
                     rect(
                         window,
                         at,
@@ -370,7 +370,7 @@ impl Chart {
                 _ if age % 60 != 0 => format!("−{}m{}s", age / 60, age % 60).into(),
                 _ => format!("−{}m", age / 60).into(),
             });
-            let line = shape(label.clone(), MUTED, window);
+            let line = shape(label.clone(), MUTED(), window);
             let start = (at - line.width * 0.5).min(right - line.width).max(left);
             let tick = at.min(right - px(1.));
             rect(
@@ -379,7 +379,7 @@ impl Chart {
                 tick + px(1.),
                 top + h + px(2.),
                 px(2.),
-                style::BUBBLE,
+                style::BUBBLE(),
                 1.,
             );
             let _ = line.paint(point(start, top + h + px(4.)), px(BAR), window, cx);

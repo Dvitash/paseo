@@ -1,6 +1,9 @@
 use crate::{
     bridge::Sender,
-    style::{ACCENT, BG, DIM, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon, px},
+    style::{
+        ACCENT, BG, DIM, FG, HOVER, LINE, REMOVED, SELECTED, SIDE, SOFT, icon, px, radius_px,
+        space_px, text_px,
+    },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
@@ -13,7 +16,6 @@ use std::{
 };
 
 const ROOT: &str = ".";
-const REMOVED: u32 = 0xf28c82;
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
@@ -81,6 +83,7 @@ struct Tree {
     toggled: HashSet<SharedString>,
     rows: Vec<(usize, Entry)>,
     scroll: UniformListScrollHandle,
+    pending_offset: Option<Point<Pixels>>,
 }
 
 impl Tree {
@@ -91,6 +94,7 @@ impl Tree {
             toggled: HashSet::new(),
             rows: vec![(0, Entry::notice("Loading…"))],
             scroll: UniformListScrollHandle::new(),
+            pending_offset: None,
         }
     }
 
@@ -121,6 +125,15 @@ impl Tree {
         }
         self.folders.insert(SharedString::new(path), entries);
         self.rebuild();
+        if self.pending_offset.is_some()
+            && self.folders.contains_key(ROOT)
+            && (self.expanded_by_default
+                || self.toggled.iter().all(|p| self.folders.contains_key(p))
+                || event["type"] == "explorer.commits")
+            && let Some(offset) = self.pending_offset.take()
+        {
+            self.scroll.0.borrow().base_handle.set_offset(offset);
+        }
     }
 
     fn directory(&mut self, event: &Value) {
@@ -212,6 +225,8 @@ impl Tree {
 
 struct Preview {
     path: SharedString,
+    sha: Option<String>,
+    pending_top: Option<ListOffset>,
     notice: Option<SharedString>,
     image: Option<Arc<Image>>,
     text: String,
@@ -224,6 +239,8 @@ impl Preview {
     fn new(path: SharedString) -> Self {
         Self {
             path,
+            sha: None,
+            pending_top: None,
             notice: Some("Loading…".into()),
             image: None,
             text: String::new(),
@@ -257,6 +274,9 @@ impl Preview {
                 self.notice = Some("Empty file".into());
             }
             self.list.reset(self.lines.len());
+            if let Some(top) = self.pending_top.take() {
+                self.list.scroll_to(top);
+            }
         }
     }
 
@@ -266,13 +286,13 @@ impl Preview {
             .w_full()
             .items_start()
             .min_h(px(18.))
-            .px(px(8.))
-            .gap(px(8.));
+            .px(space_px(8.))
+            .gap(space_px(8.));
         if self.diff {
             row = match line.as_bytes().first() {
-                Some(b'+') => row.bg(rgb(0x193329)).text_color(rgb(ACCENT)),
-                Some(b'-') => row.bg(rgb(0x382322)).text_color(rgb(REMOVED)),
-                Some(b'@') => row.bg(rgb(SELECTED)).text_color(rgb(SOFT)),
+                Some(b'+') => row.bg(rgb(0x193329)).text_color(rgb(ACCENT())),
+                Some(b'-') => row.bg(rgb(0x382322)).text_color(rgb(REMOVED())),
+                Some(b'@') => row.bg(rgb(SELECTED())).text_color(rgb(SOFT())),
                 _ => row,
             };
         } else {
@@ -281,12 +301,47 @@ impl Preview {
                     .w(px(36.))
                     .flex_shrink_0()
                     .text_right()
-                    .text_color(rgb(DIM))
+                    .text_color(rgb(DIM()))
                     .child((index + 1).to_string()),
             );
         }
         row.child(div().flex_1().min_w_0().child(SharedString::new(line)))
             .into_any_element()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Reload {
+    cwd: String,
+    files: bool,
+    mode: String,
+    tree: TreeState,
+    commits: Option<TreeState>,
+    preview: Option<(String, Option<String>, usize, Pixels)>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TreeState {
+    toggled: Vec<String>,
+    offset: Point<Pixels>,
+}
+
+#[cfg(target_os = "linux")]
+impl Tree {
+    fn snapshot(&self) -> TreeState {
+        TreeState {
+            toggled: self.toggled.iter().map(ToString::to_string).collect(),
+            offset: self
+                .pending_offset
+                .unwrap_or_else(|| self.scroll.0.borrow().base_handle.offset()),
+        }
+    }
+
+    fn restore(&mut self, state: TreeState) {
+        self.toggled = state.toggled.into_iter().map(SharedString::from).collect();
+        self.pending_offset = Some(state.offset);
     }
 }
 
@@ -318,6 +373,70 @@ impl Explorer {
             commits: None,
             request: 0,
             preview: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn snapshot(&self) -> Option<Reload> {
+        if self.cwd.is_empty() {
+            return None;
+        }
+        Some(Reload {
+            cwd: self.cwd.clone(),
+            files: self.tab == "files",
+            mode: self.mode.to_owned(),
+            tree: self.tree.snapshot(),
+            commits: self.commits.as_ref().map(Tree::snapshot),
+            preview: self.preview.as_ref().map(|view| {
+                let top = view
+                    .pending_top
+                    .unwrap_or_else(|| view.list.logical_scroll_top());
+                (
+                    view.path.to_string(),
+                    view.sha.clone(),
+                    top.item_ix,
+                    top.offset_in_item,
+                )
+            }),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore(&mut self, cwd: &str, state: Reload, cx: &mut Context<Self>) {
+        if state.cwd != cwd {
+            return self.open(cwd, cx);
+        }
+        self.cwd = state.cwd;
+        self.tab = if state.files { "files" } else { "changes" };
+        self.mode = match state.mode.as_str() {
+            "base" => "base",
+            "uncommitted" => "uncommitted",
+            _ => "all",
+        };
+        self.reload(cx);
+        self.tree.restore(state.tree);
+        if state.files {
+            for path in &self.tree.toggled {
+                self.send.send(
+                    json!({"type":"explorer.directory", "token":self.token, "path":path.as_str()}),
+                );
+            }
+        }
+        if let Some(commits) = state.commits {
+            let mut tree = Tree::new(false);
+            tree.restore(commits);
+            self.commits = Some(tree);
+            self.send
+                .send(json!({"type":"explorer.commits", "token":self.token}));
+        }
+        if let Some((path, sha, item_ix, offset_in_item)) = state.preview {
+            let mut preview = Preview::new(path.into());
+            preview.pending_top = Some(ListOffset {
+                item_ix,
+                offset_in_item,
+            });
+            preview.sha = sha;
+            self.preview = Some(preview);
         }
     }
 
@@ -363,6 +482,19 @@ impl Explorer {
     pub fn event(&mut self, event: &Value, cx: &mut Context<Self>) {
         if event["token"].as_u64() != Some(self.token) {
             return;
+        }
+        // A diff preview needs the bridge's file snapshot before it can open.
+        if (event["type"] == "explorer.changes"
+            || (event["type"] == "explorer.directory" && event["path"] == ROOT))
+            && let Some(view) = self.preview.as_ref()
+            && view.pending_top.is_some()
+            && self.request == 0
+        {
+            self.request += 1;
+            self.send.send(
+                json!({"type":"explorer.preview","token":self.token,"request":self.request,
+                "path":view.path.as_str(),"sha":view.sha}),
+            );
         }
         match text(event, "type") {
             "explorer.directory" => self.tree.directory(event),
@@ -415,7 +547,9 @@ impl Explorer {
                 _ => None,
             };
             self.request += 1;
-            self.preview = Some(Preview::new(entry.path.clone()));
+            let mut preview = Preview::new(entry.path.clone());
+            preview.sha = sha.map(str::to_owned);
+            self.preview = Some(preview);
             self.send.send(
                 json!({"type":"explorer.preview", "token":self.token, "request":self.request,
                 "path":entry.path.as_str(), "sha":sha}),
@@ -439,8 +573,8 @@ fn centered(message: SharedString) -> Div {
         .min_h_0()
         .w_full()
         .justify_center()
-        .p(px(12.))
-        .text_color(rgb(SOFT))
+        .p(space_px(12.))
+        .text_color(rgb(SOFT()))
         .child(message)
 }
 
@@ -458,14 +592,14 @@ impl Explorer {
             .id(tab)
             .h(px(28.))
             .w(px(width))
-            .gap(px(4.))
-            .pl(px(8.))
-            .rounded(px(6.))
+            .gap(space_px(4.))
+            .pl(space_px(8.))
+            .rounded(radius_px(6.))
             .cursor_pointer()
-            .text_color(rgb(if selected { FG } else { SOFT }))
-            .when(selected, |el| el.bg(rgb(SELECTED)))
+            .text_color(rgb(if selected { FG() } else { SOFT() }))
+            .when(selected, |el| el.bg(rgb(SELECTED())))
             .when(!selected, |el| {
-                el.hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+                el.hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
             })
             .child(glyph)
             .child(name)
@@ -484,10 +618,10 @@ impl Explorer {
             .w_full()
             .h(px(36.))
             .flex_shrink_0()
-            .gap(px(4.))
-            .px(px(4.))
+            .gap(space_px(4.))
+            .px(space_px(4.))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE()))
             .child(self.tab_button("files", "Files", icon("files", 14.), 70., cx))
             .child(self.tab_button("changes", "Changes", icon("file-diff", 14.), 99., cx))
             .child(
@@ -495,10 +629,10 @@ impl Explorer {
                     .id("refresh-explorer")
                     .size(px(28.))
                     .justify_center()
-                    .rounded(px(6.))
-                    .text_color(rgb(DIM))
+                    .rounded(radius_px(6.))
+                    .text_color(rgb(DIM()))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+                    .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
                     .tooltip(|w, c| Tooltip::new("Refresh").build(w, c))
                     .child(icon("refresh-cw", 13.))
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
@@ -516,12 +650,12 @@ impl Explorer {
             .w_full()
             .h(px(38.))
             .flex_shrink_0()
-            .px(px(12.))
-            .gap(px(6.))
-            .text_color(rgb(SOFT))
-            .text_size(px(13.))
+            .px(space_px(12.))
+            .gap(space_px(6.))
+            .text_color(rgb(SOFT()))
+            .text_size(text_px(13.))
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE()))
             .child(icon("git-branch", 14.))
             .child(
                 div()
@@ -533,14 +667,14 @@ impl Explorer {
             .child(
                 h_flex()
                     .id("change-mode")
-                    .gap(px(5.))
-                    .px(px(6.))
+                    .gap(space_px(5.))
+                    .px(space_px(6.))
                     .h(px(26.))
-                    .rounded(px(5.))
+                    .rounded(radius_px(5.))
                     .child(label)
                     .when(!self.base.is_empty(), |el| {
                         el.cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+                            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
                             .tooltip(move |w, c| Tooltip::new(details.clone()).build(w, c))
                             .child(icon("repeat", 12.))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -558,9 +692,9 @@ impl Explorer {
             .h(px(32.))
             .w_full()
             .overflow_hidden()
-            .pl(px(12. + 16. * *depth as f32))
-            .pr(px(8.))
-            .gap(px(8.))
+            .pl(space_px(12. + 16. * *depth as f32))
+            .pr(space_px(8.))
+            .gap(space_px(8.))
             .children((0..*depth).map(|level| {
                 div()
                     .absolute()
@@ -568,11 +702,11 @@ impl Explorer {
                     .top_0()
                     .bottom_0()
                     .w(px(1.))
-                    .bg(rgb(LINE))
+                    .bg(rgb(LINE()))
             }));
         if matches!(entry.kind, Kind::Notice) {
             return row
-                .text_color(rgb(SOFT))
+                .text_color(rgb(SOFT()))
                 .child(div().truncate().child(entry.name.clone()))
                 .into_any_element();
         }
@@ -590,9 +724,9 @@ impl Explorer {
             .id((if history { "commit-row" } else { "tree-row" }, ix))
             .cursor_pointer()
             .text_color(rgb(0xc3c4c4))
-            .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
             .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
-            .child(glyph.text_color(rgb(DIM)))
+            .child(glyph.text_color(rgb(DIM())))
             .child(
                 div()
                     .flex_1()
@@ -604,17 +738,21 @@ impl Explorer {
             Kind::Change { added, removed, .. } => {
                 row = row.child(
                     h_flex()
-                        .gap(px(5.))
-                        .text_size(px(12.))
-                        .child(div().text_color(rgb(ACCENT)).child(format!("+{added}")))
-                        .child(div().text_color(rgb(REMOVED)).child(format!("-{removed}"))),
+                        .gap(space_px(5.))
+                        .text_size(text_px(12.))
+                        .child(div().text_color(rgb(ACCENT())).child(format!("+{added}")))
+                        .child(
+                            div()
+                                .text_color(rgb(REMOVED()))
+                                .child(format!("-{removed}")),
+                        ),
                 );
             }
             Kind::Commit { short, .. } => {
                 row = row.child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(rgb(SOFT))
+                        .text_size(text_px(12.))
+                        .text_color(rgb(SOFT()))
                         .child(short.clone()),
                 );
             }
@@ -656,7 +794,7 @@ impl Explorer {
             .w_full()
             .flex_shrink_0()
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE()))
             .when(self.commits.is_some(), |el| el.h(relative(0.4)))
             .child(
                 h_flex()
@@ -664,11 +802,11 @@ impl Explorer {
                     .w_full()
                     .h(px(32.))
                     .flex_shrink_0()
-                    .pl(px(13.))
-                    .gap(px(10.))
+                    .pl(space_px(13.))
+                    .gap(space_px(10.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(chevron(self.commits.is_some(), 12.).text_color(rgb(SOFT)))
+                    .hover(|s| s.bg(rgb(HOVER())))
+                    .child(chevron(self.commits.is_some(), 12.).text_color(rgb(SOFT())))
                     .child(div().font_weight(FontWeight::MEDIUM).child("Commits"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.commits.take().is_none() {
@@ -691,13 +829,13 @@ impl Explorer {
             .h(px(34.))
             .w_full()
             .flex_shrink_0()
-            .gap(px(8.))
-            .px(px(12.))
+            .gap(space_px(8.))
+            .px(space_px(12.))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .text_color(rgb(SOFT))
+            .border_color(rgb(LINE()))
+            .text_color(rgb(SOFT()))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
             .tooltip(move |w, c| Tooltip::new(path.clone()).build(w, c))
             .child(icon("arrow-left", 15.))
             .child(
@@ -716,7 +854,7 @@ impl Explorer {
             .w_full()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(BG))
+            .bg(rgb(BG()))
             .child(header);
         if let Some(message) = &preview.notice {
             pane.child(centered(message.clone()))
@@ -732,8 +870,8 @@ impl Explorer {
                 .min_h_0()
                 .w_full()
                 .font_family("monospace")
-                .text_size(px(12.))
-                .line_height(px(18.)),
+                .text_size(text_px(12.))
+                .line_height(text_px(18.)),
             )
         }
     }
@@ -746,10 +884,10 @@ impl Render for Explorer {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(SIDE))
+            .bg(rgb(SIDE()))
             .border_l_1()
-            .border_color(rgb(LINE))
-            .text_color(rgb(FG))
+            .border_color(rgb(LINE()))
+            .text_color(rgb(FG()))
             .child(self.header(cx));
         if let Some(preview) = &self.preview {
             return panel.child(self.preview(preview, cx));

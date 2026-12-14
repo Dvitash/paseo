@@ -8,7 +8,7 @@ const EXPANDED_BYTES: usize = 128 * 1024;
 pub(super) struct State {
     started: Option<Instant>,
     tick: Option<Task<()>>,
-    cells: Vec<Disclosure>,
+    pub(super) cells: Vec<Disclosure>,
     write: Option<Box<WritePreview>>,
 }
 
@@ -70,8 +70,8 @@ impl WritePreview {
     }
 }
 
-#[derive(Default, Clone, Copy)]
-struct Disclosure {
+#[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) struct Disclosure {
     collapsed: bool,
     more: bool,
 }
@@ -129,7 +129,7 @@ fn first_line(s: &str) -> &str {
 
 // Highlight the CLI layout without adding escape sequences to copied text.
 fn find_spans(text: &str) -> Spans {
-    const CYAN: u32 = 0x72d4e4;
+    use crate::style::CYAN;
     let mut spans = Spans::new();
     let mut offset = 0;
     for line in text.lines() {
@@ -144,35 +144,35 @@ fn find_spans(text: &str) -> Spans {
             && let Ok(value) = score.parse::<f32>()
         {
             let color = if value >= 0.7 {
-                GREEN
+                GREEN()
             } else if value >= 0.4 {
-                AMBER
+                AMBER()
             } else {
-                MUTED
+                MUTED()
             };
             paint(0, meter.trim_end_matches('─').len(), color);
             paint(meter.len() + 1, score.len(), color);
             let path = rest.rsplit_once("  ").map_or(rest, |(path, _)| path);
-            paint(line.len() - rest.len(), path.len(), CYAN);
+            paint(line.len() - rest.len(), path.len(), CYAN());
         } else if let Some(rest) = line
             .strip_prefix("  └─ ")
             .or_else(|| line.strip_prefix("  "))
             && let Some((location, tail)) = rest.split_once("  ")
         {
-            paint(line.len() - rest.len(), location.len(), CYAN);
+            paint(line.len() - rest.len(), location.len(), CYAN());
             let snippet = tail
                 .split_once("  ")
                 .filter(|(score, _)| score.parse::<f32>().is_ok())
                 .map_or(tail, |(_, snippet)| snippet);
-            paint(line.len() - snippet.len(), snippet.len(), INK);
+            paint(line.len() - snippet.len(), snippet.len(), INK());
         } else if line.starts_with("partial") || line.starts_with("no hits") {
-            paint(0, line.len(), AMBER);
+            paint(0, line.len(), AMBER());
         } else if line.starts_with("find unavailable") {
-            paint(0, line.len(), RED);
+            paint(0, line.len(), RED());
         } else if let Some((count, _)) = line.split_once(" · ")
             && count.ends_with("hit(s)")
         {
-            paint(0, count.len(), INK);
+            paint(0, count.len(), INK());
         }
         offset += line.len() + 1;
     }
@@ -200,14 +200,14 @@ impl Chip {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(space_px(4.))
             .rounded_full()
-            .px(px(7.))
+            .px(space_px(7.))
             .h(px(18.))
             .bg(gpui::rgba((self.color << 8) | 0x20))
             .text_color(rgb(self.color))
-            .text_size(px(12.))
-            .line_height(px(18.))
+            .text_size(text_px(12.))
+            .line_height(text_px(18.))
             .font_weight(FontWeight::SEMIBOLD)
             .map(|el| match self.icon {
                 "" => el,
@@ -361,36 +361,36 @@ impl Card {
         self.chip = if msg.kind == "todo" {
             let done = msg.tasks.iter().filter(|(_, completed)| *completed).count();
             self.progress = Some(done);
-            Chip::new("", GREEN, format!("{done}/{}", msg.tasks.len()))
+            Chip::new("", GREEN(), format!("{done}/{}", msg.tasks.len()))
         } else if msg.running() {
-            Chip::new("loader-circle", ACCENT, "Running")
+            Chip::new("loader-circle", ACCENT(), "Running")
         } else if details["timedOut"] == true {
-            Chip::new("clock", AMBER, "Timed out")
+            Chip::new("clock", AMBER(), "Timed out")
         } else if matches!(status, "canceled" | "cancelled" | "aborted") {
-            Chip::new("", AMBER, "Canceled")
+            Chip::new("", AMBER(), "Canceled")
         } else if failed {
             let text = exit.map_or_else(|| "Failed".into(), |code| format!("Exit {code}"));
-            Chip::new("x", RED, text)
+            Chip::new("x", RED(), text)
         } else if status == "warning" {
-            Chip::new("circle-alert", AMBER, "Warning")
+            Chip::new("circle-alert", AMBER(), "Warning")
         } else if msg.category() == "edit" && !patch_source(msg).is_empty() {
             let (add, del) = patch::counts(patch_source(msg));
             if add + del == 0 {
-                Chip::new("check", GREEN, "")
+                Chip::new("check", GREEN(), "")
             } else {
-                Chip::new("", GREEN, format!("+{add} −{del}"))
+                Chip::new("", GREEN(), format!("+{add} −{del}"))
             }
         } else if msg.category() == "write" {
             let lines = msg.detail.lines().count();
             Chip::new(
                 "",
-                GREEN,
+                GREEN(),
                 format!("{lines} {}", if lines == 1 { "line" } else { "lines" }),
             )
         } else if msg.category() == "background" {
-            Chip::new("check", GREEN, "Completed")
+            Chip::new("check", GREEN(), "Completed")
         } else {
-            Chip::new("check", GREEN, "")
+            Chip::new("check", GREEN(), "")
         };
     }
 
@@ -688,11 +688,11 @@ fn inset() -> Div {
     div()
         .w_full()
         .min_w_0()
-        .rounded(px(6.))
+        .rounded(radius_px(6.))
         .overflow_hidden()
         .bg(gpui::rgba(0x00000047))
-        .px(px(10.))
-        .py(px(8.))
+        .px(space_px(10.))
+        .py(space_px(8.))
 }
 
 fn with_copy(content: Div, source: &SharedString) -> Div {
@@ -703,7 +703,7 @@ fn with_copy(content: Div, source: &SharedString) -> Div {
         .w_full()
         .min_w_0()
         .relative()
-        .pr(px(28.))
+        .pr(space_px(28.))
         .child(content.w_full().min_w_0())
         .child(
             div()
@@ -729,11 +729,11 @@ impl Card {
         let toggle_key = key.clone();
         let msg = &row.msg;
         let color = if msg.running() {
-            ACCENT
-        } else if self.chip.color == RED {
-            RED
+            ACCENT()
+        } else if self.chip.color == RED() {
+            RED()
         } else {
-            MUTED
+            MUTED()
         };
         let elapsed = if msg.running() {
             row.tools
@@ -751,17 +751,17 @@ impl Card {
             .items_center()
             .w_full()
             .min_w_0()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(6.))
-            .text_size(px(13.))
-            .line_height(px(20.))
-            .text_color(rgb(MUTED))
+            .gap(space_px(8.))
+            .px(space_px(12.))
+            .py(space_px(6.))
+            .text_size(text_px(13.))
+            .line_height(text_px(20.))
+            .text_color(rgb(MUTED()))
             .child(icon(self.icon, 14.).text_color(rgb(color)))
             .child(
                 div()
                     .flex_none()
-                    .text_color(rgb(INK))
+                    .text_color(rgb(INK()))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.name.clone()),
             )
@@ -771,17 +771,19 @@ impl Card {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(space_px(8.))
                     .overflow_hidden()
-                    .when(self.mono, |el| el.font_family(mono()).text_size(px(12.)))
+                    .when(self.mono, |el| {
+                        el.font_family(mono()).text_size(text_px(12.))
+                    })
                     .child(
                         div()
                             .min_w_0()
                             .max_w_full()
-                            .when(msg.tool == "find", |el| el.flex_1().text_color(rgb(INK)))
+                            .when(msg.tool == "find", |el| el.flex_1().text_color(rgb(INK())))
                             .when(msg.tool != "find", |el| el.truncate())
                             .when(!self.folder.is_empty(), |el| {
-                                el.flex_none().text_color(rgb(INK))
+                                el.flex_none().text_color(rgb(INK()))
                             })
                             .child(self.subject.clone()),
                     )
@@ -803,14 +805,14 @@ impl Card {
                         .flex()
                         .justify_end()
                         .font_family(mono())
-                        .text_size(px(12.))
+                        .text_size(text_px(12.))
                         .child(time),
                 )
             })
             .child(self.chip.render())
             .when(has_body, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(SELECTED())))
                     .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
                     .on_click(cx.listener(move |chat, _, _, cx| {
                         toggle(chat, &toggle_key, index, false, open, cx)
@@ -819,9 +821,9 @@ impl Card {
         let frame = div()
             .w_full()
             .min_w_0()
-            .my(px(5.))
-            .rounded(px(8.))
-            .bg(rgb(PANEL))
+            .my(space_px(5.))
+            .rounded(radius_px(8.))
+            .bg(rgb(PANEL()))
             .flex()
             .flex_col()
             .child(div().id(("cell", index)).child(header));
@@ -833,13 +835,13 @@ impl Card {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(px(8.))
-            .px(px(12.))
-            .pt(px(4.))
-            .pb(px(10.))
-            .text_size(px(12.))
-            .line_height(px(18.))
-            .text_color(rgb(INK));
+            .gap(space_px(8.))
+            .px(space_px(12.))
+            .pt(space_px(4.))
+            .pb(space_px(10.))
+            .text_size(text_px(12.))
+            .line_height(text_px(18.))
+            .text_color(rgb(INK()));
         if let Some(done) = self.progress {
             let total = msg.tasks.len();
             let limit = if self.more { EXPANDED_LINES } else { 20 };
@@ -849,18 +851,18 @@ impl Card {
                         .h(px(3.))
                         .w_full()
                         .rounded_full()
-                        .bg(rgb(BORDER))
+                        .bg(rgb(BORDER()))
                         .child(
                             div()
                                 .h_full()
                                 .w(relative(done as f32 / total.max(1) as f32))
-                                .bg(rgb(GREEN))
+                                .bg(rgb(GREEN()))
                                 .rounded_full(),
                         ),
                 )
                 .children(msg.tasks.iter().take(limit).map(|(text, completed)| {
                     let glyph = if *completed {
-                        icon("circle-check", 15.).text_color(rgb(GREEN))
+                        icon("circle-check", 15.).text_color(rgb(GREEN()))
                     } else {
                         icon("square", 15.)
                     };
@@ -873,7 +875,7 @@ impl Card {
                                     thickness: px(1.),
                                     color: None,
                                 }),
-                                ..foreground(MUTED)
+                                ..foreground(MUTED())
                             },
                         )]);
                     }
@@ -882,14 +884,14 @@ impl Card {
                         .min_w_0()
                         .flex()
                         .items_start()
-                        .gap(px(8.))
-                        .child(glyph.mt(px(2.)))
+                        .gap(space_px(8.))
+                        .child(glyph.mt(space_px(2.)))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(13.))
-                                .line_height(px(19.))
+                                .text_size(text_px(13.))
+                                .line_height(text_px(19.))
                                 .child(label),
                         )
                 }));
@@ -914,35 +916,36 @@ impl Card {
             }
             if !self.panel.is_empty() {
                 let muted = !matches!(msg.category(), "read" | "write");
-                let output = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .children(self.panel.clone().map(|i| {
-                        match &doc.blocks[i] {
-                            Block::Code { body, language, .. } => div()
-                                .min_w_0()
-                                .w_full()
-                                .when(language.is_empty() && muted, |el| {
-                                    el.text_color(rgb(if self.chip.color == RED {
-                                        RED
-                                    } else {
-                                        MUTED
-                                    }))
-                                })
-                                .child(
-                                    if i == 0
-                                        && let Some(write) = &row.tools.write
-                                    {
-                                        write.shown.render((i, 0), selection, cx)
-                                    } else {
-                                        body.render((i, 0), selection, cx)
-                                    },
-                                )
-                                .into_any_element(),
-                            block => block.render(i, selection, media, cx),
-                        }
-                    }));
+                let output =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space_px(4.))
+                        .children(self.panel.clone().map(|i| {
+                            match &doc.blocks[i] {
+                                Block::Code { body, language, .. } => div()
+                                    .min_w_0()
+                                    .w_full()
+                                    .when(language.is_empty() && muted, |el| {
+                                        el.text_color(rgb(if self.chip.color == RED() {
+                                            RED()
+                                        } else {
+                                            MUTED()
+                                        }))
+                                    })
+                                    .child(
+                                        if i == 0
+                                            && let Some(write) = &row.tools.write
+                                        {
+                                            write.shown.render((i, 0), selection, cx)
+                                        } else {
+                                            body.render((i, 0), selection, cx)
+                                        },
+                                    )
+                                    .into_any_element(),
+                                block => block.render(i, selection, media, cx),
+                            }
+                        }));
                 let output = if self.patch.is_some() {
                     output
                 } else {
@@ -951,7 +954,7 @@ impl Card {
                 body = body.child(div().id(("output", index)).child(inset().child(output)));
             }
             if self.input.is_none() && self.panel.is_empty() && self.patch.is_none() {
-                body = body.child(div().text_color(rgb(MUTED)).child(if msg.running() {
+                body = body.child(div().text_color(rgb(MUTED())).child(if msg.running() {
                     "Waiting for output…"
                 } else {
                     "No output"
@@ -970,8 +973,8 @@ impl Card {
                     div()
                         .id(("more", index))
                         .cursor_pointer()
-                        .text_color(rgb(MUTED))
-                        .hover(|s| s.text_color(rgb(INK)))
+                        .text_color(rgb(MUTED()))
+                        .hover(|s| s.text_color(rgb(INK())))
                         .child(label)
                         .on_click(cx.listener(move |chat, _, _, cx| {
                             toggle(chat, &key, index, true, open, cx)

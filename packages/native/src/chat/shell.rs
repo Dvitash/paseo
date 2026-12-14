@@ -129,10 +129,10 @@ fn token(style: &str) -> u32 {
             "str" | "path" => Some(0xe5946f),
             "num" => Some(0xa7d48e),
             "cmd" | "fn" => Some(0xe1dc8d),
-            "chip" | "badge" => Some(ACCENT),
+            "chip" | "badge" => Some(ACCENT()),
             _ => None,
         })
-        .unwrap_or(INK)
+        .unwrap_or(INK())
 }
 
 pub(super) fn trace(rows: &[Value], running: bool, limit: usize) -> (RichText, bool) {
@@ -155,17 +155,17 @@ pub(super) fn trace(rows: &[Value], running: bool, limit: usize) -> (RichText, b
             && !segments.iter().any(|s| s["state"] == "fail")
             && !matches!(field(row, "role"), "head" | "mid" | "tail")
         {
-            out.push("✘ ", foreground(RED));
+            out.push("✘ ", foreground(RED()));
         } else if running && segments.iter().any(|s| s["active"] == true) {
-            out.push("▶ ", foreground(ACCENT));
+            out.push("▶ ", foreground(ACCENT()));
         } else {
-            out.push(if depth == 0 { "› " } else { "  " }, foreground(MUTED));
+            out.push(if depth == 0 { "› " } else { "  " }, foreground(MUTED()));
         }
         for _ in 0..depth {
             out.text.push_str("  ");
         }
         for effect in array(row, "effects").iter().filter_map(Value::as_str) {
-            out.push(effect, foreground(INK));
+            out.push(effect, foreground(INK()));
         }
         if !array(row, "effects").is_empty() {
             out.text.push(' ');
@@ -176,7 +176,7 @@ pub(super) fn trace(rows: &[Value], running: bool, limit: usize) -> (RichText, b
                 && let Some(id) = seg["execution"].as_str()
                 && failures.insert(id)
             {
-                out.push("✘ ", foreground(RED));
+                out.push("✘ ", foreground(RED()));
             }
             let inactive = (running && !seg["active"].as_bool().unwrap_or(row["active"] == true))
                 || seg["state"].as_str().unwrap_or(field(row, "state")) == "skipped";
@@ -203,20 +203,20 @@ pub(super) fn trace(rows: &[Value], running: bool, limit: usize) -> (RichText, b
         }
         if let Some(meta) = row["meta"].as_str() {
             out.text.push_str("  ");
-            out.push(meta, foreground(if failed { RED } else { MUTED }));
+            out.push(meta, foreground(if failed { RED() } else { MUTED() }));
         }
         let watches = array(row, "annotations");
         for (i, watch) in watches.iter().enumerate() {
-            out.push(if i == 0 { "  ‹ " } else { " · " }, foreground(MUTED));
+            out.push(if i == 0 { "  ‹ " } else { " · " }, foreground(MUTED()));
             out.push(field(watch, "name"), foreground(token("var")));
-            out.push(" = ", foreground(MUTED));
+            out.push(" = ", foreground(MUTED()));
             out.push(&watch["value"].to_string(), foreground(token("str")));
             if watch["shortened"] == true {
                 out.text.push('…');
             }
         }
         if !watches.is_empty() {
-            out.push(" ›", foreground(MUTED));
+            out.push(" ›", foreground(MUTED()));
         }
     }
     (out.take(), clipped)

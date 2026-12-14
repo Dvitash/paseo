@@ -8,6 +8,9 @@ use std::{
     thread,
 };
 
+#[cfg(target_os = "linux")]
+pub(crate) static CHILD_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[derive(Clone)]
 pub struct Sender(mpsc::Sender<Value>);
 
@@ -49,6 +52,8 @@ fn run(commands: mpsc::Receiver<Value>, events: &async_channel::Sender<Value>) -
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
+    #[cfg(target_os = "linux")]
+    CHILD_PID.store(child.id(), std::sync::atomic::Ordering::Relaxed);
     let mut input = BufWriter::new(child.stdin.take().unwrap());
     let output = BufReader::new(child.stdout.take().unwrap());
     thread::spawn(move || {

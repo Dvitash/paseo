@@ -14,7 +14,10 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::style::{ACCENT, BORDER, BUBBLE, FG, HOVER, PANEL, SELECTED, SOFT, icon, px};
+use crate::style::{
+    ACCENT, BORDER, BUBBLE, FG, HOVER, PANEL, SELECTED, SOFT, icon, px, radius_px, space_px,
+    text_px,
+};
 use crate::{pip, story::Story, video::Video, workspace::Workspace};
 
 const TEXT_LIMIT: usize = 128 * 1024;
@@ -264,20 +267,20 @@ impl Render for Preview {
             .id("attachment-preview")
             .flex_none()
             .h(px(64.))
-            .rounded(px(9.))
+            .rounded(radius_px(9.))
             .overflow_hidden()
-            .bg(rgb(SELECTED))
+            .bg(rgb(SELECTED()))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(BORDER()))
             .cursor_pointer()
-            .hover(|el| el.bg(rgb(HOVER)).border_color(rgb(ACCENT)))
+            .hover(|el| el.bg(rgb(HOVER())).border_color(rgb(ACCENT())))
             .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 Viewer::open(preview.clone(), window, cx);
             });
         if let Content::Image(image) = &self.content {
-            card.when(self.inline, |d| d.size_full().bg(rgb(PANEL)))
+            card.when(self.inline, |d| d.size_full().bg(rgb(PANEL())))
                 .when(!self.inline, |d| d.w(px(80.)))
                 .child(
                     img(image.clone())
@@ -291,26 +294,26 @@ impl Render for Preview {
                 "file"
             };
             card.w(px(206.))
-                .px(px(12.))
-                .gap(px(9.))
+                .px(space_px(12.))
+                .gap(space_px(9.))
                 .child(icon(glyph, 19.))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(space_px(2.))
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(14.))
-                                .text_color(rgb(FG))
+                                .text_size(text_px(14.))
+                                .text_color(rgb(FG()))
                                 .child(self.name.clone()),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
-                                .text_color(rgb(SOFT))
+                                .text_size(text_px(12.))
+                                .text_color(rgb(SOFT()))
                                 .child(self.subtitle.clone()),
                         ),
                 )
@@ -495,32 +498,32 @@ fn button(glyph: &'static str, hint: &'static str) -> Stateful<Div> {
         .justify_center()
         .h(px(30.))
         .min_w(px(30.))
-        .rounded(px(6.))
+        .rounded(radius_px(6.))
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(BUBBLE)))
+        .hover(|el| el.bg(rgb(BUBBLE())))
         .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
-        .child(icon(glyph, 16.).text_color(rgb(FG)))
+        .child(icon(glyph, 16.).text_color(rgb(FG())))
 }
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = self.preview.read(cx);
         let is_story = matches!(preview.content, Content::Story(_));
-        let mut header = h_flex().flex_1().min_w_0().gap(px(8.)).child(
+        let mut header = h_flex().flex_1().min_w_0().gap(space_px(8.)).child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(14.))
+                        .text_size(text_px(14.))
                         .child(preview.name.clone()),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(SOFT))
+                        .text_size(text_px(12.))
+                        .text_color(rgb(SOFT()))
                         .child(preview.subtitle.clone()),
                 ),
         );
@@ -619,8 +622,8 @@ impl Render for Viewer {
                     .appearance(false)
                     .size_full()
                     .font_family(crate::style::mono())
-                    .text_size(px(14.))
-                    .line_height(px(21.))
+                    .text_size(text_px(14.))
+                    .line_height(text_px(21.))
                     .into_any_element()
             }
             other => {
@@ -633,8 +636,8 @@ impl Render for Viewer {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .gap(px(12.))
-                    .text_color(rgb(SOFT))
+                    .gap(space_px(12.))
+                    .text_color(rgb(SOFT()))
                     .child(icon("file", 42.))
                     .child(message)
                     .into_any_element()

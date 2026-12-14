@@ -30,10 +30,9 @@ mod scrollbar;
 mod shell;
 mod tools;
 
-const BLUE: u32 = ACCENT;
-const GREEN: u32 = ACCENT;
-const AMBER: u32 = 0xeabe7f;
-use crate::style::{mono, px, zoom};
+use crate::style::{
+    self, ACCENT as BLUE, ACCENT as GREEN, AMBER, mono, px, radius_px, space_px, text_px,
+};
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or_default()
@@ -189,6 +188,7 @@ struct Timeline {
     list: ListState,
     rendered_top: ListOffset,
     following: bool,
+    pending_scroll: Value,
     folds: HashMap<u64, Fold>,
     footers: HashMap<u64, usize>,
     marks: Vec<usize>,
@@ -203,6 +203,7 @@ impl Timeline {
             list: ListState::new(1, ListAlignment::Top, px(320.)),
             rendered_top: ListOffset::default(),
             following: true,
+            pending_scroll: Value::Null,
             folds: HashMap::new(),
             footers: HashMap::new(),
             marks: Vec::new(),
@@ -265,6 +266,81 @@ impl Timeline {
         self.list.scroll_to(ListOffset {
             item_ix: self.list.item_count(),
             offset_in_item: px(0.),
+        });
+    }
+
+    fn reload_scroll(&self) -> Value {
+        // Hidden tabs may not subscribe at all between two updates.
+        if !self.pending_scroll.is_null() {
+            return self.pending_scroll.clone();
+        }
+        // No anchor means follow the live tail, even if GPUI has resolved
+        // the end request to a measured offset inside a long answer.
+        let mut state = Value::Null;
+        let top = self.list.logical_scroll_top();
+        if !self.at_end()
+            && let Some(id) = self.order.get(top.item_ix.saturating_sub(1))
+        {
+            let row = &self.rows[id];
+            let summary = self
+                .folds
+                .get(&row.msg.turn)
+                .is_some_and(|fold| fold.first == top.item_ix && !row.show_work);
+            state = json!({
+                "anchor": id.as_str(),
+                "offset": f32::from(top.offset_in_item),
+                "history": top.item_ix == 0,
+                "summary": summary,
+            });
+        }
+        // Disclosures affect row heights. Keep just the user's choices,
+        // never the message text, tool output or rendered documents.
+        for (id, row) in &self.rows {
+            if row.expanded.is_some() || row.show_work || !row.tools.cells.is_empty() {
+                state["disclosures"][id.as_str()] = json!({
+                    "expanded": row.expanded,
+                    "work": row.show_work,
+                    "cells": row.tools.cells,
+                });
+            }
+        }
+        state
+    }
+
+    fn apply_reload_scroll(&mut self) {
+        let state = self.pending_scroll.take();
+        if let Some(disclosures) = state["disclosures"].as_object() {
+            for (id, saved) in disclosures {
+                if let Some(row) = self.rows.get_mut(id.as_str()) {
+                    row.expanded = saved["expanded"].as_bool();
+                    row.show_work = saved["work"] == true;
+                    row.tools.cells =
+                        serde::Deserialize::deserialize(&saved["cells"]).unwrap_or_default();
+                }
+            }
+        }
+        let Some(row) = self.rows.get(field(&state, "anchor")) else {
+            // A rewind or epoch change can retire the saved row.
+            self.latest();
+            return;
+        };
+        let index = row.index;
+        let history = state["history"] == true;
+        if !history
+            && state["summary"] != true
+            && let Some(fold) = self.folds.get(&row.msg.turn)
+            && (fold.first..fold.reply).contains(&index)
+        {
+            // The turn may have completed and folded while the app was away.
+            self.rows
+                .get_mut(&self.order[fold.first - 1])
+                .unwrap()
+                .show_work = true;
+        }
+        self.following = false;
+        self.list.scroll_to(ListOffset {
+            item_ix: if history && index == 1 { 0 } else { index },
+            offset_in_item: gpui::px(state["offset"].as_f64().unwrap_or_default() as f32),
         });
     }
 
@@ -416,7 +492,9 @@ impl Timeline {
         if snapshot {
             self.list.reset(self.order.len() + 1);
             self.layout_from(1);
-            if let Some(row) = anchor.and_then(|id| self.rows.get(&id)) {
+            if !self.pending_scroll.is_null() {
+                self.apply_reload_scroll();
+            } else if let Some(row) = anchor.and_then(|id| self.rows.get(&id)) {
                 self.following = false;
                 let folded = self.folds.get(&row.msg.turn).filter(|fold| {
                     (fold.first..fold.reply).contains(&row.index) && !self.row(fold.first).show_work
@@ -453,7 +531,7 @@ pub struct Chat {
     sender: Sender,
     timeline: Timeline,
     scrollbar: gpui::Entity<scrollbar::ChatScrollbar>,
-    measured_zoom: i64,
+    measured: style::LayoutKey,
     loaded: bool,
     has_more: bool,
     fetching: bool,
@@ -610,7 +688,7 @@ impl Chat {
             sender,
             timeline,
             scrollbar,
-            measured_zoom: zoom(),
+            measured: style::layout(),
             loaded: false,
             has_more: false,
             fetching: false,
@@ -626,6 +704,16 @@ impl Chat {
             selection: None,
             texts: RefCell::new(Vec::new()),
         }
+    }
+
+    pub fn reload_scroll(&self) -> Value {
+        self.timeline.reload_scroll()
+    }
+
+    pub fn restore_scroll(&mut self, state: &Value) {
+        // AgentTimeline backfills the saved resume cursor before publishing
+        // its first history snapshot. Row indices aren't stable until then.
+        self.timeline.pending_scroll = state.clone();
     }
 
     pub fn set_look(&mut self, allowed: bool, cx: &mut Context<Self>) {
@@ -743,8 +831,8 @@ impl Chat {
                 .rounded_md()
                 .px_3()
                 .py_1()
-                .text_size(px(12.))
-                .text_color(rgb(BLUE))
+                .text_size(text_px(12.))
+                .text_color(rgb(BLUE()))
                 .child(if self.fetching {
                     "Loading earlier messages…"
                 } else {
@@ -752,7 +840,7 @@ impl Chat {
                 })
                 .when(!self.fetching, |el| {
                     el.cursor_pointer()
-                        .hover(|s| s.bg(rgb(PANEL)))
+                        .hover(|s| s.bg(rgb(PANEL())))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.fetching = true;
                             this.sender.send(json!({"type":"older", "id":this.id}));
@@ -777,16 +865,16 @@ impl Chat {
                 .id(action_id.clone())
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .rounded(px(6.))
+                .gap(space_px(8.))
+                .rounded(radius_px(6.))
                 .border_1()
-                .border_color(rgb(BORDER))
-                .px(px(12.))
+                .border_color(rgb(BORDER()))
+                .px(space_px(12.))
                 .min_h(px(34.))
                 .text_color(rgb(if action["variant"] == "primary" {
-                    INK
+                    INK()
                 } else {
-                    MUTED
+                    MUTED()
                 }))
                 .child(if allow {
                     icon("check", 14.)
@@ -797,7 +885,7 @@ impl Chat {
                 .when(busy, |el| el.opacity(0.55))
                 .when(!busy, |el| {
                     el.cursor_pointer()
-                        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(INK)))
+                        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(INK())))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.answering.is_some()
                                 || !this.requests.iter().any(|r| field(r, "id") == key.as_str())
@@ -814,23 +902,23 @@ impl Chat {
                 })
         });
         div()
-            .mt(px(12.))
-            .p(px(12.))
+            .mt(space_px(12.))
+            .p(space_px(12.))
             .w_full()
             .min_w_0()
-            .rounded(px(8.))
+            .rounded(radius_px(8.))
             .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
+            .border_color(rgb(LINE()))
+            .bg(rgb(PANEL()))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .text_size(px(14.))
-            .line_height(px(21.))
-            .text_color(rgb(MUTED))
+            .gap(space_px(8.))
+            .text_size(text_px(14.))
+            .line_height(text_px(21.))
+            .text_color(rgb(MUTED()))
             .child(
                 div()
-                    .text_color(rgb(INK))
+                    .text_color(rgb(INK()))
                     .child(SharedString::new(if title.is_empty() {
                         "Permission required"
                     } else {
@@ -846,24 +934,24 @@ impl Chat {
                         .flex()
                         .items_center()
                         .h(px(32.))
-                        .pl(px(12.))
+                        .pl(space_px(12.))
                         .border_b_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(LINE()))
                         .child("Input"),
                 )
                 .child(
                     div()
                         .id("permission-detail")
-                        .mt(px(8.))
+                        .mt(space_px(8.))
                         .max_h(px(200.))
                         .overflow_y_scroll()
-                        .bg(rgb(SELECTED))
-                        .rounded(px(4.))
-                        .p(px(12.))
+                        .bg(rgb(SELECTED()))
+                        .rounded(radius_px(4.))
+                        .p(space_px(12.))
                         .font_family(mono())
-                        .text_color(rgb(INK))
-                        .text_size(px(12.))
-                        .line_height(px(18.5))
+                        .text_color(rgb(INK()))
+                        .text_size(text_px(12.))
+                        .line_height(text_px(18.5))
                         .child(SharedString::new(detail)),
                 )
             })
@@ -873,7 +961,7 @@ impl Chat {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(space_px(8.))
                     .children(buttons)
                     .when(self.requests.len() > 1, |el| {
                         el.child(format!("{} requests", self.requests.len()))
@@ -926,7 +1014,7 @@ impl Chat {
         let mut bar = footer_bar();
         if msg.kind == "assistant" {
             bar = bar
-                .child(self.copy(key.clone(), cx).ml(px(-4.)))
+                .child(self.copy(key.clone(), cx).ml(space_px(-4.)))
                 .child(self.fork(Some(msg.end), cx));
         }
         if !msg.metrics.is_empty() {
@@ -941,19 +1029,20 @@ impl Chat {
                         Tooltip::element(move |_, cx| {
                             let mut panel = div()
                                 .min_w(px(220.))
-                                .p(px(8.))
+                                .p(space_px(8.))
                                 .flex()
                                 .flex_col()
-                                .gap(px(8.))
-                                .text_size(px(13.))
-                                .text_color(rgb(INK))
+                                .gap(space_px(8.))
+                                .text_size(text_px(13.))
+                                .text_color(rgb(INK()))
                                 .child("Turn stats");
                             if let Some(chat) = chat.upgrade()
                                 && let Some(row) = chat.read(cx).timeline.rows.get(&id)
                             {
                                 for metric in &row.msg.metrics {
-                                    panel = panel
-                                        .child(div().text_color(rgb(MUTED)).child(metric.clone()));
+                                    panel = panel.child(
+                                        div().text_color(rgb(MUTED())).child(metric.clone()),
+                                    );
                                 }
                             }
                             panel
@@ -1014,11 +1103,11 @@ impl Chat {
                             .h(px(36.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .text_size(px(14.))
-                            .text_color(rgb(MUTED))
+                            .gap(space_px(8.))
+                            .text_size(text_px(14.))
+                            .text_color(rgb(MUTED()))
                             .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(INK)))
+                            .hover(|s| s.text_color(rgb(INK())))
                             .child(icon("list-tree", 14.))
                             .child(fold.label.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1045,8 +1134,8 @@ impl Chat {
                         .w_full()
                         .flex_wrap()
                         .justify_end()
-                        .gap(px(8.))
-                        .py(px(8.));
+                        .gap(space_px(8.))
+                        .py(space_px(8.));
                     for (ix, file) in row.msg.files.iter().enumerate() {
                         let id = field(file, "id");
                         let name = field(file, "fileName").to_owned();
@@ -1068,10 +1157,10 @@ impl Chat {
                             _ => "Preview file".into(),
                         };
                         let reference = file.clone();
-                        strip=strip.child(div().id(("attachment",ix)).h(px(64.)).w(px(206.)).flex().flex_col().justify_center().px_3().bg(rgb(PANEL)).rounded_lg()
-                            .child(div().truncate().text_size(px(13.)).child(name))
-                            .child(div().truncate().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
-                            .cursor_pointer().hover(|s|s.bg(rgb(HOVER)))
+                        strip=strip.child(div().id(("attachment",ix)).h(px(64.)).w(px(206.)).flex().flex_col().justify_center().px_3().bg(rgb(PANEL())).rounded_lg()
+                            .child(div().truncate().text_size(text_px(13.)).child(name))
+                            .child(div().truncate().text_size(text_px(12.)).text_color(rgb(MUTED())).child(label))
+                            .cursor_pointer().hover(|s|s.bg(rgb(HOVER())))
                             .on_click(cx.listener(move|s,_,_,c|{
                                 let id=field(&reference,"id");
                                 if matches!(s.files.get(id),Some(FileView::Loading)){return;}
@@ -1088,18 +1177,18 @@ impl Chat {
                         .flex()
                         .flex_col()
                         .items_end()
-                        .pb(px(14.))
+                        .pb(space_px(14.))
                         .when(!row.msg.text.is_empty(), |s| {
                             s.child(
                                 div()
                                     .min_w_0()
                                     .max_w_full()
-                                    .bg(rgb(BUBBLE))
-                                    .rounded(px(16.))
-                                    .rounded_tr(px(2.))
-                                    .p(px(16.))
-                                    .text_size(px(15.))
-                                    .line_height(px(21.))
+                                    .bg(rgb(BUBBLE()))
+                                    .rounded(radius_px(16.))
+                                    .rounded_tr(radius_px(2.))
+                                    .p(space_px(16.))
+                                    .text_size(text_px(15.))
+                                    .line_height(text_px(21.))
                                     .when_else(
                                         row.msg.parts.is_empty(),
                                         |d| d.child(row.msg.text.clone()),
@@ -1119,26 +1208,31 @@ impl Chat {
                         })
                         .child(
                             div()
-                                .mt(px(8.))
+                                .mt(space_px(8.))
                                 .h(px(24.))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
-                                .text_size(px(13.))
-                                .line_height(px(20.))
-                                .text_color(rgb(MUTED))
+                                .gap(space_px(8.))
+                                .text_size(text_px(13.))
+                                .line_height(text_px(20.))
+                                .text_color(rgb(MUTED()))
                                 .child(row.msg.time.clone())
-                                .child(self.copy(key.clone(), cx).mr(px(-4.))),
+                                .child(self.copy(key.clone(), cx).mr(space_px(-4.))),
                         ),
                 );
             } else {
                 let body = self.message(&key, cx);
                 column = column.child(body.when(nested, |el| {
-                    el.border_l_1().border_color(rgb(BORDER)).pl(px(16.))
+                    el.border_l_1()
+                        .border_color(rgb(BORDER()))
+                        .pl(space_px(16.))
                 }));
             }
             if finished {
-                column = column.child(self.footer(&key, cx).when(!last, |bar| bar.mb(px(32.))));
+                column = column.child(
+                    self.footer(&key, cx)
+                        .when(!last, |bar| bar.mb(space_px(32.))),
+                );
             }
         }
         if last {
@@ -1153,7 +1247,7 @@ impl Chat {
             if let Some(request) = self.requests.first() {
                 column = column.child(self.permission(request, cx));
             }
-            column = column.pb(px(32.));
+            column = column.pb(space_px(32.));
         }
         let wrapper = wrap_column(column);
         if index == 0 {
@@ -1211,16 +1305,20 @@ impl Chat {
             .flex()
             .flex_col()
             .when(card && open, |el| {
-                el.bg(rgb(PANEL))
+                el.bg(rgb(PANEL()))
                     .border_1()
-                    .border_color(rgb(LINE))
-                    .rounded(px(8.))
+                    .border_color(rgb(LINE()))
+                    .rounded(radius_px(8.))
                     .overflow_hidden()
             })
-            .when(!card, |el| el.pt(px(12.)))
+            .when(!card, |el| el.pt(space_px(12.)))
             .when(system, |el| {
-                el.text_color(rgb(if msg.status == "error" { RED } else { MUTED }))
-                    .text_size(px(14.))
+                el.text_color(rgb(if msg.status == "error" {
+                    RED()
+                } else {
+                    MUTED()
+                }))
+                .text_size(text_px(14.))
             });
         if card {
             body = body.child(thought_header(key.clone(), open, cx));
@@ -1232,16 +1330,16 @@ impl Chat {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(space_px(12.))
                     .when(card, |el| {
                         el.border_t_1()
-                            .border_color(rgb(LINE))
-                            .p(px(12.))
-                            .gap(px(8.))
-                            .text_size(px(14.))
-                            .line_height(px(21.))
+                            .border_color(rgb(LINE()))
+                            .p(space_px(12.))
+                            .gap(space_px(8.))
+                            .text_size(text_px(14.))
+                            .line_height(text_px(21.))
                     })
-                    .when(msg.kind == "thought", |el| el.text_color(rgb(MUTED)))
+                    .when(msg.kind == "thought", |el| el.text_color(rgb(MUTED())))
                     .children(
                         document
                             .blocks
@@ -1260,22 +1358,22 @@ fn wrap_column(column: Div) -> Div {
         .w_full()
         .flex()
         .justify_center()
-        .pl(px(24.))
-        .pr(px(32.))
+        .pl(space_px(24.))
+        .pr(space_px(32.))
         .child(column)
 }
 
 fn footer_bar() -> Div {
     div()
         .w_full()
-        .mt(px(20.))
+        .mt(space_px(20.))
         .h(px(24.))
         .flex()
         .items_center()
-        .gap(px(8.))
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .text_color(rgb(MUTED))
+        .gap(space_px(8.))
+        .text_size(text_px(13.))
+        .line_height(text_px(20.))
+        .text_color(rgb(MUTED()))
 }
 
 fn action(id: &'static str) -> Stateful<Div> {
@@ -1286,10 +1384,10 @@ fn action(id: &'static str) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(radius_px(6.))
         .cursor_pointer()
-        .text_color(rgb(MUTED))
-        .hover(|s| s.bg(rgb(SELECTED)).text_color(rgb(INK)))
+        .text_color(rgb(MUTED()))
+        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(INK())))
 }
 
 fn summarize_work<'a>(messages: impl Iterator<Item = &'a Message>) -> Option<SharedString> {
@@ -1388,13 +1486,13 @@ impl Chat {
                 .group("mark")
                 .absolute()
                 .top(relative(offset))
-                .mt(px(-4.))
+                .mt(space_px(-4.))
                 .h(px(8.))
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_end()
-                .pr(px(2.))
+                .pr(space_px(2.))
                 .cursor_pointer()
                 .child(
                     div()
@@ -1402,7 +1500,7 @@ impl Chat {
                         .h(px(2.))
                         .w(px(width))
                         .bg(rgb(if !prompt {
-                            BORDER
+                            BORDER()
                         } else if current {
                             0x60a5fa
                         } else {
@@ -1410,7 +1508,7 @@ impl Chat {
                         }))
                         .group_hover("mark", |s| {
                             s.w(px(width + 4.))
-                                .bg(rgb(if prompt { 0x3b82f6 } else { MUTED }))
+                                .bg(rgb(if prompt { 0x3b82f6 } else { MUTED() }))
                         }),
                 )
                 .when(prompt, |el| {
@@ -1449,12 +1547,17 @@ impl Render for Chat {
                 .map(|item| (top.item_ix, top.offset_in_item / item.size.height))
         };
         // A full-width chat can change type size without changing list width.
-        if self.measured_zoom != zoom() {
+        // A design reload also changes spacing and the colors parsed into documents.
+        let layout = style::layout();
+        if self.measured != layout {
+            for row in self.timeline.rows.values_mut() {
+                row.document = None;
+            }
             let mut anchor = state.logical_scroll_top();
-            anchor.offset_in_item *= zoom() as f32 / self.measured_zoom as f32;
+            anchor.offset_in_item *= layout.scale / self.measured.scale;
             state.reset(state.item_count());
             state.scroll_to(anchor);
-            self.measured_zoom = zoom();
+            self.measured = layout;
         }
         self.texts.borrow_mut().clear();
         let outline = self.outline(cx);
@@ -1479,9 +1582,9 @@ impl Render for Chat {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)),
             )
-            .text_size(px(15.))
-            .line_height(px(23.))
-            .text_color(rgb(INK))
+            .text_size(text_px(15.))
+            .line_height(text_px(23.))
+            .text_color(rgb(INK()))
             .child(list(state.clone(), cx.processor(Self::item)).size_full())
             .when(
                 self.timeline.order.is_empty() && !self.has_more && !self.loaded,
@@ -1493,8 +1596,8 @@ impl Render for Chat {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(14.))
-                            .text_color(rgb(MUTED))
+                            .text_size(text_px(14.))
+                            .text_color(rgb(MUTED()))
                             .child("Loading conversation…"),
                     )
                 },
@@ -1539,19 +1642,19 @@ impl Render for Chat {
                         .absolute()
                         .bottom(px(16.))
                         .left(relative(0.5))
-                        .ml(px(-16.))
+                        .ml(space_px(-16.))
                         .size(px(32.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(rgb(PANEL))
+                        .bg(rgb(PANEL()))
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(BORDER()))
                         .rounded_full()
                         .shadow_sm()
                         .cursor_pointer()
-                        .text_color(rgb(INK))
-                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .text_color(rgb(INK()))
+                        .hover(|s| s.bg(rgb(SELECTED())))
                         .child(icon("arrow-down", 16.))
                         .tooltip(|w, cx| Tooltip::new("Scroll to bottom").build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1579,15 +1682,15 @@ fn thought_header(key: SharedString, open: bool, cx: &mut Context<Chat>) -> impl
         .id("toggle")
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(space_px(8.))
         .w_full()
-        .when(open, |el| el.px(px(12.)))
+        .when(open, |el| el.px(space_px(12.)))
         .min_h(px(36.))
         .cursor_pointer()
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .text_color(rgb(MUTED))
-        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(INK)))
+        .text_size(text_px(14.))
+        .line_height(text_px(20.))
+        .text_color(rgb(MUTED()))
+        .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(INK())))
         .child(icon("brain", 14.))
         .child("Thinking")
         .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
@@ -1770,12 +1873,14 @@ impl Block {
             } => div()
                 .min_w_0()
                 .w_full()
-                .when(*indent > 0, |el| el.pl(px(16. * (*indent).min(8) as f32)))
+                .when(*indent > 0, |el| {
+                    el.pl(space_px(16. * (*indent).min(8) as f32))
+                })
                 .when(*quote, |el| {
                     el.border_l_2()
-                        .border_color(rgb(BLUE))
+                        .border_color(rgb(BLUE()))
                         .pl_3()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(MUTED()))
                 })
                 .when(*heading > 0, |el| {
                     let size = match heading {
@@ -1783,8 +1888,8 @@ impl Block {
                         2 => 17.,
                         _ => 15.,
                     };
-                    el.text_size(px(size))
-                        .line_height(px(size + 6.))
+                    el.text_size(text_px(size))
+                        .line_height(text_px(size + 6.))
                         .font_weight(FontWeight::SEMIBOLD)
                 })
                 .child(body.render((index, 0), selection, cx))
@@ -1800,7 +1905,7 @@ impl Block {
                 .min_w_0()
                 .rounded_md()
                 .overflow_hidden()
-                .bg(rgb(SELECTED))
+                .bg(rgb(SELECTED()))
                 .child(
                     div()
                         .flex()
@@ -1808,10 +1913,10 @@ impl Block {
                         .justify_between()
                         .pl_3()
                         .pr_1()
-                        .py(px(2.))
-                        .bg(rgb(PANEL))
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
+                        .py(space_px(2.))
+                        .bg(rgb(PANEL()))
+                        .text_size(text_px(11.))
+                        .text_color(rgb(MUTED()))
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                         .child(Clipboard::new("copy-code").value(source.clone())),
                 )
@@ -1820,30 +1925,30 @@ impl Block {
                         .p_2()
                         .w_full()
                         .font_family(mono())
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(rgb(INK))
+                        .text_size(text_px(12.))
+                        .line_height(text_px(18.))
+                        .text_color(rgb(INK()))
                         .child(body.render((index, 0), selection, cx)),
                 )
                 .into_any_element(),
-            Self::Rule => div().h_px().w_full().bg(rgb(LINE)).into_any_element(),
+            Self::Rule => div().h_px().w_full().bg(rgb(LINE())).into_any_element(),
             Self::Table(rows) => div()
                 .id(("table", index))
                 .overflow_x_scroll()
                 .w_full()
                 .border_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(LINE()))
                 .rounded_md()
                 .children(rows.iter().enumerate().map(|(i, row)| {
                     div()
                         .id(i)
                         .flex()
                         .min_w(px(108. * row.len() as f32))
-                        .text_size(px(13.))
+                        .text_size(text_px(13.))
                         .when(i == 0, |el| {
-                            el.bg(rgb(PANEL)).font_weight(FontWeight::SEMIBOLD)
+                            el.bg(rgb(PANEL())).font_weight(FontWeight::SEMIBOLD)
                         })
-                        .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
+                        .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE())))
                         .children(row.iter().enumerate().map(|(j, cell)| {
                             div().flex_1().min_w_0().px_2().py_1().child(cell.render(
                                 (index, i * 64 + j + 1),
@@ -2001,16 +2106,16 @@ fn diff_spans(text: &str) -> Spans {
             || line.starts_with("--- ")
             || line.starts_with("+++ ")
         {
-            Some(foreground(BLUE))
+            Some(foreground(BLUE()))
         } else if line.starts_with('+') {
             Some(HighlightStyle {
                 background_color: Some(rgb(0x14352d).into()),
-                ..foreground(GREEN)
+                ..foreground(GREEN())
             })
         } else if line.starts_with('-') {
             Some(HighlightStyle {
                 background_color: Some(rgb(0x3b232b).into()),
-                ..foreground(RED)
+                ..foreground(RED())
             })
         } else {
             None
@@ -2065,10 +2170,10 @@ fn markdown(text: &str) -> Document {
             }
             Event::Start(Tag::Item) => {
                 if let Some(Some(number)) = lists.last_mut() {
-                    line.push(&format!("{number}.  "), foreground(BLUE));
+                    line.push(&format!("{number}.  "), foreground(BLUE()));
                     *number += 1;
                 } else {
-                    line.push("•  ", foreground(BLUE));
+                    line.push("•  ", foreground(BLUE()));
                 }
             }
             Event::Start(Tag::TableHead | Tag::TableRow) => table.push(Vec::new()),
@@ -2139,7 +2244,7 @@ fn markdown(text: &str) -> Document {
                         if dest_url.starts_with("https://") || dest_url.starts_with("http://") =>
                     {
                         link = Some((line.text.len(), SharedString::new(dest_url.as_ref())));
-                        style.color = Some(rgb(BLUE).into());
+                        style.color = Some(rgb(BLUE()).into());
                     }
                     _ => {}
                 }
@@ -2158,15 +2263,15 @@ fn markdown(text: &str) -> Document {
             Event::Code(s) => line.push(
                 &s,
                 HighlightStyle {
-                    background_color: Some(rgb(BORDER).into()),
-                    color: Some(rgb(INK).into()),
+                    background_color: Some(rgb(BORDER()).into()),
+                    color: Some(rgb(INK()).into()),
                     ..style
                 },
             ),
             Event::SoftBreak | Event::HardBreak => line.text.push('\n'),
             Event::Rule => doc.blocks.push(Block::Rule),
             Event::TaskListMarker(done) => {
-                line.push(if done { "[x] " } else { "[ ] " }, foreground(MUTED))
+                line.push(if done { "[x] " } else { "[ ] " }, foreground(MUTED()))
             }
             _ => {}
         }
@@ -2338,6 +2443,70 @@ mod tests {
         t.latest();
         t.update(&[json!({"id":"d","kind":"tool"})], false);
         assert_eq!(t.list.logical_scroll_top().item_ix, t.list.item_count());
+    }
+
+    #[test]
+    fn reload_keeps_the_reader_across_inactive_tabs_backfill_and_a_completed_turn() {
+        let mut previous = Timeline::new();
+        previous.active = Some("".into());
+        let rows = [
+            json!({"id":"e:1","kind":"system","turn":1}),
+            json!({"id":"e:2","kind":"user","turn":2}),
+            json!({"id":"e:3","kind":"tool","turn":2,"toolType":"read","file":"a.rs"}),
+            json!({"id":"e:4","kind":"thought","turn":2}),
+            json!({"id":"e:5","kind":"assistant","turn":2}),
+        ];
+        previous.update(&rows[1..4], true);
+        previous.rows.get_mut("e:4").unwrap().expanded = Some(true);
+        previous.list.scroll_to(ListOffset {
+            item_ix: 3,
+            offset_in_item: gpui::px(183.5),
+        });
+        previous.finish_layout(false);
+
+        let mut hidden = Timeline::new();
+        hidden.pending_scroll = previous.reload_scroll();
+        // Another update arrives before the hidden tab has ever been shown.
+        let mut current = Timeline::new();
+        current.pending_scroll = hidden.reload_scroll();
+        current.update(&rows, true);
+        current.update(&[json!({"id":"e:6","kind":"user","turn":6})], false);
+
+        let top = current.list.logical_scroll_top();
+        assert_eq!(top.item_ix, 4);
+        assert_eq!(top.offset_in_item, gpui::px(183.5));
+        assert!(current.rows["e:3"].show_work);
+        assert!(current.rows["e:4"].open());
+        assert!(!current.at_end());
+
+        // Replacing the entire conversation must not reuse a stale index.
+        let mut replaced = Timeline::new();
+        replaced.pending_scroll = current.reload_scroll();
+        replaced.update(&[json!({"id":"other:4","kind":"assistant"})], true);
+        assert!(replaced.at_end());
+    }
+
+    #[test]
+    fn reload_follows_the_new_tail_instead_of_restoring_the_last_measured_top() {
+        let mut previous = Timeline::new();
+        let rows = [
+            json!({"id":"e:1","kind":"assistant"}),
+            json!({"id":"e:2","kind":"user"}),
+            json!({"id":"e:3","kind":"assistant"}),
+        ];
+        previous.update(&rows[..1], true);
+        previous.list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: gpui::px(200.),
+        });
+        previous.finish_layout(true);
+
+        let mut current = Timeline::new();
+        current.pending_scroll = previous.reload_scroll();
+        current.update(&rows[..2], true);
+        current.update(&rows[2..], false);
+        assert_eq!(current.list.logical_scroll_top().item_ix, 4);
+        assert!(current.at_end());
     }
 
     #[test]

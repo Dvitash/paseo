@@ -28,8 +28,8 @@ use url::Url;
 use crate::bridge::Sender;
 use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
-    ACCENT, BG, BORDER, BUBBLE, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SIDE, SOFT, icon,
-    provider_icon, px, spinner,
+    ACCENT, AMBER, BG, BORDER, BUBBLE, DANGER, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SIDE,
+    SOFT, icon, provider_icon, px, radius_px, space_px, spinner, text_px,
 };
 
 const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /skills";
@@ -85,7 +85,7 @@ pub(crate) struct ModelCatalog {
     switching: bool,
 }
 
-#[derive(Default, Deserialize, PartialEq)]
+#[derive(Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModelSelection {
     provider: String,
@@ -285,7 +285,7 @@ impl Attachment {
             ImageFormat::Tiff => ".tiff",
         };
         let mut file = tempfile::Builder::new()
-            .prefix("paste-")
+            .prefix(&files::paste_prefix())
             .suffix(extension)
             .tempfile()?;
         let size = io::copy(&mut bytes.take(IMAGE_LIMIT + 1), &mut file)?;
@@ -501,6 +501,18 @@ pub struct Composer {
     notice: Option<SharedString>,
     audio: String,
     staged: Option<ModelSelection>,
+    browsing: bool,
+    composing: bool,
+}
+
+#[derive(Deserialize)]
+struct ReloadState {
+    text: String,
+    cursor: input::Position,
+    files: Vec<files::ReloadFile>,
+    selection: ModelSelection,
+    staged: Option<ModelSelection>,
+    context: Option<Value>,
 }
 
 impl Composer {
@@ -514,6 +526,11 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).auto_grow(2, 8));
+        // Preedit changes notify the editor without emitting InputEvent::Change.
+        cx.observe_in(&input, window, |this, input, window, cx| {
+            this.composing = input.update(cx, |i, c| i.marked_text_range(window, c).is_some());
+        })
+        .detach();
         cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.notice = None;
@@ -546,7 +563,70 @@ impl Composer {
             notice: None,
             audio: "idle".into(),
             staged: None,
+            browsing: false,
+            composing: false,
         }
+    }
+
+    pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
+    pub(crate) fn reload_state(&self, cx: &App) -> Option<Value> {
+        let files = self.files.read(cx);
+        if self.pending.is_some()
+            || self.audio != "idle"
+            || self.browsing
+            || self.composing
+            || self.menus.is_open()
+            || files.staging()
+        {
+            return None;
+        }
+        let input = self.input.read(cx);
+        Some(json!({
+            "text": input.text().to_string(),
+            "cursor": input.cursor_position(),
+            "files": files.reload_files()?,
+            "selection": self.agent.selection,
+            "staged": self.staged,
+            "context": self.context,
+        }))
+    }
+
+    pub(crate) fn restore_reload(
+        &mut self,
+        state: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(mut draft) = ReloadState::deserialize(state) else {
+            return;
+        };
+        // An existing chat may already have a newer snapshot from the daemon.
+        if self.draft || self.agent.status.is_empty() {
+            self.agent.selection = draft.selection;
+            self.staged = draft.staged;
+        } else if self.agent.selection.provider == draft.selection.provider {
+            self.staged = draft.staged;
+        }
+        self.context = draft.context;
+        self.files.update(cx, |files, c| {
+            files.restore_reload(draft.files, &mut draft.text, c);
+        });
+        if !draft.text.is_empty() {
+            self.input.update(cx, |input, cx| {
+                input.set_value(draft.text, window, cx);
+                // set_cursor_position focuses the editor, including on hidden tabs.
+                let focus = window.focused(cx);
+                input.set_cursor_position(draft.cursor, window, cx);
+                match focus {
+                    Some(handle) => window.focus(&handle),
+                    None => window.blur(),
+                }
+            });
+        }
+        cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -956,17 +1036,17 @@ pub(crate) trait PickerHost: Sized + 'static {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space_px(8.))
             .h(px(ROW_HEIGHT))
-            .px(px(12.))
-            .when(row == picker.cursor, |el| el.bg(rgb(SELECTED)))
-            .hover(|el| el.bg(rgb(SELECTED)))
+            .px(space_px(12.))
+            .when(row == picker.cursor, |el| el.bg(rgb(SELECTED())))
+            .hover(|el| el.bg(rgb(SELECTED())))
             .cursor_pointer()
             .when(picker.menu == Menu::Model, |el| {
-                el.child(icon(provider_icon(&choice.detail), 14.).text_color(rgb(SOFT)))
+                el.child(icon(provider_icon(&choice.detail), 14.).text_color(rgb(SOFT())))
             })
             .when(picker.menu == Menu::Mode, |el| {
-                el.child(icon("shield-check", 14.).text_color(rgb(SOFT)))
+                el.child(icon("shield-check", 14.).text_color(rgb(SOFT())))
             })
             .child(div().min_w_0().truncate().child(choice.title.clone()))
             .when(
@@ -991,15 +1071,15 @@ pub(crate) trait PickerHost: Sized + 'static {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(SOFT))
+                            .text_size(text_px(12.))
+                            .text_color(rgb(SOFT()))
                             .child(detail),
                     )
                 },
             )
             .when(current, |el| {
                 el.child(div().flex_1())
-                    .child(icon("check", 14.).text_color(rgb(SOFT)))
+                    .child(icon("check", 14.).text_color(rgb(SOFT())))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.choose(row, window, cx)))
     }
@@ -1038,7 +1118,7 @@ pub(crate) trait PickerHost: Sized + 'static {
                 .flex_none()
                 .w(px((width * 0.345).min(192.)))
                 .border_r_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(LINE()))
                 .overflow_y_scroll();
             for (ix, provider) in self.providers().enumerate() {
                 let id = provider.id.clone();
@@ -1048,13 +1128,13 @@ pub(crate) trait PickerHost: Sized + 'static {
                         .id(("provider", ix))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(space_px(8.))
                         .h(px(ROW_HEIGHT))
-                        .px(px(12.))
-                        .when(selected, |el| el.bg(rgb(SELECTED)))
-                        .hover(|el| el.bg(rgb(SELECTED)))
+                        .px(space_px(12.))
+                        .when(selected, |el| el.bg(rgb(SELECTED())))
+                        .hover(|el| el.bg(rgb(SELECTED())))
                         .cursor_pointer()
-                        .child(icon(provider_icon(&id), 14.).text_color(rgb(SOFT)))
+                        .child(icon(provider_icon(&id), 14.).text_color(rgb(SOFT())))
                         .child(
                             div()
                                 .min_w_0()
@@ -1090,17 +1170,17 @@ pub(crate) trait PickerHost: Sized + 'static {
                     .flex_none()
                     .items_center()
                     .h(px(ROW_HEIGHT))
-                    .px(px(12.))
-                    .text_size(px(12.))
+                    .px(space_px(12.))
+                    .text_size(text_px(12.))
                     .child(heading.to_owned()),
             );
         }
         if n == 0 {
             results = results.child(
                 div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .text_color(rgb(SOFT))
+                    .px(space_px(12.))
+                    .py(space_px(8.))
+                    .text_color(rgb(SOFT()))
                     .child(message),
             );
         } else {
@@ -1127,12 +1207,12 @@ pub(crate) trait PickerHost: Sized + 'static {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(8.))
-            .bg(rgb(BG))
-            .text_size(px(14.))
-            .text_color(rgb(FG))
+            .rounded(radius_px(8.))
+            .bg(rgb(BG()))
+            .text_size(text_px(14.))
+            .text_color(rgb(FG()))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(LINE()))
             .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1157,18 +1237,18 @@ pub(crate) trait PickerHost: Sized + 'static {
                     .flex_none()
                     .h(px(48.))
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
+                    .gap(space_px(8.))
+                    .px(space_px(12.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
-                    .child(icon("search", 14.).text_color(rgb(DIM)))
+                    .border_color(rgb(LINE()))
+                    .child(icon("search", 14.).text_color(rgb(DIM())))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.menus().search)
                                 .appearance(false)
                                 .p_0()
-                                .text_size(px(14.))
-                                .text_color(rgb(FG)),
+                                .text_size(text_px(14.))
+                                .text_color(rgb(FG())),
                         ),
                     )
                     .when(models, |bar| {
@@ -1181,15 +1261,15 @@ pub(crate) trait PickerHost: Sized + 'static {
                                 .items_center()
                                 .justify_center()
                                 .size(px(28.))
-                                .rounded(px(6.))
+                                .rounded(radius_px(6.))
                                 .when(!refreshing, |el| {
-                                    el.cursor_pointer().hover(|el| el.bg(rgb(SELECTED)))
+                                    el.cursor_pointer().hover(|el| el.bg(rgb(SELECTED())))
                                 })
                                 .child(if refreshing {
-                                    spinner("refresh-providers-spin", 14., SOFT)
+                                    spinner("refresh-providers-spin", 14., SOFT())
                                 } else {
                                     icon("rotate-ccw", 14.)
-                                        .text_color(rgb(SOFT))
+                                        .text_color(rgb(SOFT()))
                                         .into_any_element()
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1277,7 +1357,7 @@ pub(crate) trait PickerHost: Sized + 'static {
             .min_w(px(28.))
             .max_w(px(if menu == Menu::Model { 265. } else { 180. }))
             .when(!show_label, |el| el.w(px(28.)).px_0())
-            .when(open.is_some(), |el| el.bg(rgb(SELECTED)))
+            .when(open.is_some(), |el| el.bg(rgb(SELECTED())))
             .when(show_icon, |el| el.child(icon(glyph, 16.)))
             .when(show_label, |el| {
                 el.child(div().min_w_0().truncate().child(label.to_owned()))
@@ -1327,9 +1407,10 @@ impl Composer {
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.browsing {
             return;
         }
+        self.browsing = true;
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1339,6 +1420,7 @@ impl Composer {
         cx.spawn_in(window, async move |this, cx| {
             let result = dialog.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.browsing = false;
                 match result {
                     Ok(Ok(Some(paths))) => this.attach(paths, window, cx),
                     Ok(Ok(None)) => (),
@@ -1521,12 +1603,12 @@ impl Composer {
                     .justify_center()
                     .rounded_full()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(SELECTED())))
                     .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
                     .child(icon("settings-2", 14.).text_color(rgb(if enabled {
-                        ACCENT
+                        ACCENT()
                     } else {
-                        SOFT
+                        SOFT()
                     })))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.sender.send(
@@ -1550,12 +1632,13 @@ impl Composer {
             .w(px(28.))
             .flex_none()
             .px_0()
-            .when(active, |el| el.bg(rgb(GREEN)))
-            .when(command == "voice.enable", |el| el.bg(rgb(BUBBLE)))
-            .child(icon(glyph, 16.).text_color(rgb(if active { FG } else { SOFT })))
+            .when(active, |el| el.bg(rgb(GREEN())))
+            .when(command == "voice.enable", |el| el.bg(rgb(BUBBLE())))
+            .child(icon(glyph, 16.).text_color(rgb(if active { FG() } else { SOFT() })))
             .on_click(cx.listener(move |s, _, _, c| {
                 if matches!(command, "voice.start" | "voice.enable") {
                     s.notice = None;
+                    s.audio = "processing".into();
                 }
                 s.sender.send(json!({"type":command,"id":s.id}));
                 c.notify();
@@ -1576,16 +1659,26 @@ impl Composer {
             _ => ("Context window: No context data".to_owned(), 0),
         };
         // Render both strokes in one coordinate system, including at fractional display scales.
-        use std::sync::{Arc, OnceLock};
-        static RINGS: [OnceLock<Arc<gpui::Image>>; 101] = [const { OnceLock::new() }; 101];
-        let ring = RINGS[percent].get_or_init(|| {
+        use std::{cell::RefCell, sync::Arc};
+        thread_local! {
+            // Rebuilt when design.json changes the ring colors.
+            static RINGS: RefCell<(u64, Vec<Option<Arc<gpui::Image>>>)> =
+                const { RefCell::new((u64::MAX, Vec::new())) };
+        }
+        let epoch = crate::style::epoch();
+        let ring = RINGS.with_borrow_mut(|(seen, rings)| {
+            if *seen != epoch {
+                *seen = epoch;
+                *rings = vec![None; 101];
+            }
+            rings[percent].get_or_insert_with(|| {
             // GPUI uploads SVG pixmaps directly to its BGRA atlas, unlike raster images.
             let bgra = |rgb: u32| rgb.swap_bytes() >> 8;
-            let track = bgra(BUBBLE);
+            let track = bgra(BUBBLE());
             let color = bgra(match percent {
-                91.. => 0xd8847b,
-                70.. => 0xeabe7f,
-                _ => SOFT,
+                91.. => DANGER(),
+                70.. => AMBER(),
+                _ => SOFT(),
             });
             let length = std::f32::consts::TAU * 7. * percent as f32 / 100.;
             let mut svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16" fill="none" stroke-width="2"><circle cx="8" cy="8" r="7" stroke="#{track:06x}"/>"##);
@@ -1594,6 +1687,7 @@ impl Composer {
             }
             svg.push_str("</svg>");
             Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg,svg.into_bytes()))
+            }).clone()
         });
         div()
             .id("context-window")
@@ -1603,7 +1697,7 @@ impl Composer {
             .items_center()
             .justify_center()
             .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
-            .child(gpui::img(ring.clone()).size(px(16.)))
+            .child(gpui::img(ring).size(px(16.)))
     }
 }
 
@@ -1642,12 +1736,12 @@ fn remove_button(ix: usize) -> Stateful<Div> {
         .justify_center()
         .size(px(22.))
         .rounded_full()
-        .bg(rgb(SELECTED))
+        .bg(rgb(SELECTED()))
         .border_1()
-        .border_color(rgb(BUBBLE))
+        .border_color(rgb(BUBBLE()))
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(BUBBLE)))
-        .child(icon("x", 12.).text_color(rgb(FG)))
+        .hover(|el| el.bg(rgb(BUBBLE())))
+        .child(icon("x", 12.).text_color(rgb(FG())))
         .tooltip(|window, cx| Tooltip::new("Remove attachment").build(window, cx))
 }
 
@@ -1655,16 +1749,16 @@ fn control(id: &'static str, hint: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(28.))
-        .px(px(8.))
+        .px(space_px(8.))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(4.))
+        .gap(space_px(4.))
         .rounded_full()
         .cursor_pointer()
-        .text_color(rgb(SOFT))
-        .text_size(px(14.))
-        .hover(|el| el.bg(rgb(SELECTED)).text_color(rgb(FG)))
+        .text_color(rgb(SOFT()))
+        .text_size(text_px(14.))
+        .hover(|el| el.bg(rgb(SELECTED())).text_color(rgb(FG())))
         .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
 }
 
@@ -1685,7 +1779,7 @@ fn ghost(input: Entity<InputState>, suffix: SharedString, cycle: bool) -> impl I
             let run = TextRun {
                 len: suffix.len(),
                 font: window.text_style().font(),
-                color: rgb(DIM).into(),
+                color: rgb(DIM()).into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -1712,7 +1806,7 @@ fn ghost(input: Entity<InputState>, suffix: SharedString, cycle: bool) -> impl I
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.input.focus_handle(cx).is_focused(window);
+        let focused = self.input_focused(window, cx);
         let ready = self.ready(cx);
         let prediction = self.prediction(window, cx);
         let len = self.input.read(cx).text().len();
@@ -1727,8 +1821,8 @@ impl Render for Composer {
         let mut editor = div()
             .w_full()
             .relative()
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(22.))
+            .text_size(text_px(TEXT_SIZE))
+            .line_height(text_px(22.))
             .capture_action(cx.listener(|this, action: &input::Enter, window, cx| {
                 if !this.input.update(cx, |input, cx| {
                     input.marked_text_range(window, cx).is_some()
@@ -1769,16 +1863,16 @@ impl Render for Composer {
                     .absolute()
                     .inset_0()
                     .flex()
-                    .gap(px(12.))
+                    .gap(space_px(12.))
                     .overflow_hidden()
-                    .text_color(rgb(DIM))
+                    .text_color(rgb(DIM()))
                     .child(div().flex_1().min_w_0().child(prompt))
                     .when(hint, |el| {
                         el.child(
                             div()
                                 .flex_none()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_size(text_px(12.))
+                                .line_height(text_px(16.))
                                 .child("Ctrl+L to focus"),
                         )
                     }),
@@ -1804,18 +1898,20 @@ impl Render for Composer {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .rounded(px(16.))
+            .gap(space_px(10.))
+            .rounded(radius_px(16.))
             .border_1()
             .border_color(rgb(if focused || self.menus.is_open() {
-                BUBBLE
+                BUBBLE()
             } else {
-                BORDER
+                BORDER()
             }))
-            .bg(rgb(PANEL))
-            .p(px(10.))
-            .text_color(rgb(FG))
-            .drag_over::<ExternalPaths>(|el, _, _, _| el.bg(rgb(HOVER)).border_color(rgb(ACCENT)))
+            .bg(rgb(PANEL()))
+            .p(space_px(10.))
+            .text_color(rgb(FG()))
+            .drag_over::<ExternalPaths>(|el, _, _, _| {
+                el.bg(rgb(HOVER())).border_color(rgb(ACCENT()))
+            })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.attach(files.paths().iter().cloned(), window, cx);
             }));
@@ -1836,8 +1932,8 @@ impl Render for Composer {
                     visible = true;
                     commands = commands.child(
                         control(name, label)
-                            .bg(rgb(BORDER))
-                            .text_color(rgb(ACCENT))
+                            .bg(rgb(BORDER()))
+                            .text_color(rgb(ACCENT()))
                             .child(name)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.input
@@ -1862,10 +1958,16 @@ impl Render for Composer {
                     .items_center()
                     .gap_2()
                     .rounded_md()
-                    .bg(rgb(SELECTED))
+                    .bg(rgb(SELECTED()))
                     .p_2()
                     .child(icon("message-square", 18.))
-                    .child(div().min_w_0().truncate().text_size(px(14.)).child(title))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text_px(14.))
+                            .child(title),
+                    )
                     .when(self.pending.is_none(), |d| {
                         d.child(remove_button(0).on_click(cx.listener(|s, _, w, c| {
                             s.context = None;
@@ -1881,9 +1983,9 @@ impl Render for Composer {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .text_color(rgb(SOFT))
-                    .text_size(px(13.))
+                    .gap(space_px(6.))
+                    .text_color(rgb(SOFT()))
+                    .text_size(text_px(13.))
                     .child(hint)
                     .child(
                         control("cancel-switch", "Keep current provider")
@@ -1898,7 +2000,7 @@ impl Render for Composer {
         if let Some(message) = &self.notice {
             body = body.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(text_px(12.))
                     .text_color(rgb(0xffad91))
                     .child(message.clone()),
             );
@@ -1906,8 +2008,8 @@ impl Render for Composer {
         let editing = div()
             .w_full()
             .min_h(px(56.))
-            .px(px(6.))
-            .pt(px(4.))
+            .px(space_px(6.))
+            .pt(space_px(4.))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1921,7 +2023,7 @@ impl Render for Composer {
             .flex()
             .w_full()
             .items_center()
-            .gap(px(4.))
+            .gap(space_px(4.))
             .child(
                 control("attach", "Attach files · drop or paste here")
                     .w(px(28.))
@@ -1953,8 +2055,8 @@ impl Render for Composer {
         if prediction.is_some() && focused && self.width >= 480. {
             bar = bar.child(
                 control("complete", "Tab completes or cycles · Right completes")
-                    .text_size(px(12.))
-                    .text_color(rgb(DIM))
+                    .text_size(text_px(12.))
+                    .text_color(rgb(DIM()))
                     .child("Tab")
                     .on_mouse_down(
                         MouseButton::Left,
@@ -2010,7 +2112,7 @@ impl Render for Composer {
                     .tooltip(|window, cx| Tooltip::new("Stop agent").build(window, cx))
                     .bg(rgb(0xe32620))
                     .hover(|el| el.bg(rgb(0xc51d18)))
-                    .child(div().size(px(13.)).rounded(px(2.)).bg(rgb(FG)))
+                    .child(div().size(px(13.)).rounded(radius_px(2.)).bg(rgb(FG())))
                     .on_click(cx.listener(|this, _, _, _| {
                         this.sender.send(json!({"type":"stop", "id":this.id}))
                     })),
@@ -2022,13 +2124,13 @@ impl Render for Composer {
                     .flex_none()
                     .child(icon("list-end", 16.))
                     .when(self.width >= 620., |el| {
-                        el.child("Queue").text_size(px(13.))
+                        el.child("Queue").text_size(text_px(13.))
                     })
                     .when(self.width < 620., |el| el.w(px(28.)).px_0())
-                    .when(!ready, |el| el.cursor_default().text_color(rgb(DIM)))
+                    .when(!ready, |el| el.cursor_default().text_color(rgb(DIM())))
                     .when(ready, |el| {
-                        el.bg(rgb(SELECTED))
-                            .text_color(rgb(ACCENT))
+                        el.bg(rgb(SELECTED()))
+                            .text_color(rgb(ACCENT()))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.focus(window, cx);
                                 this.submit(true, window, cx);
@@ -2048,19 +2150,19 @@ impl Render for Composer {
                         .size(px(28.))
                         .rounded_full()
                         .bg(rgb(if ready {
-                            GREEN
+                            GREEN()
                         } else if self.draft {
                             0x204b38
                         } else {
-                            BUBBLE
+                            BUBBLE()
                         }))
-                        .text_color(rgb(if ready { FG } else { SOFT }))
+                        .text_color(rgb(if ready { FG() } else { SOFT() }))
                         .when(ready, |el| {
                             el.cursor_pointer().hover(|el| el.bg(rgb(0x278655)))
                         })
                         .map(|el| {
                             if self.pending.is_some() {
-                                el.child(spinner("sending", 16., SOFT))
+                                el.child(spinner("sending", 16., SOFT()))
                             } else {
                                 el.child(
                                     icon(
@@ -2071,7 +2173,7 @@ impl Render for Composer {
                                         },
                                         16.,
                                     )
-                                    .text_color(rgb(if ready { FG } else { SOFT })),
+                                    .text_color(rgb(if ready { FG() } else { SOFT() })),
                                 )
                             }
                         })
@@ -2093,8 +2195,8 @@ impl Render for Composer {
             .justify_center()
             .w_full()
             .min_w_0()
-            .px(px(16.))
-            .pb(px(16.))
+            .px(space_px(16.))
+            .pb(space_px(16.))
             .child(body.child(editing).child(bar))
             .on_children_prepainted(move |children, window, _| {
                 let width = children[0].size.width / px(1.);

@@ -193,11 +193,11 @@ impl Patch {
         div().w_full().min_w_0().flex().flex_col().children(
             self.rows.chunk_by(|a, b| a.kind == b.kind).map(|run| {
                 let (sign, tone) = match run[0].kind {
-                    Kind::Added => ("+", GREEN),
-                    Kind::Removed => ("−", RED),
-                    Kind::Context => (" ", MUTED),
-                    Kind::Cut => ("", RED),
-                    _ => ("", MUTED),
+                    Kind::Added => ("+", GREEN()),
+                    Kind::Removed => ("−", RED()),
+                    Kind::Context => (" ", MUTED()),
+                    Kind::Cut => ("", RED()),
+                    _ => ("", MUTED()),
                 };
                 // Paint the whole run once. Rounding adjacent translucent rows
                 // separately leaves gaps or overlaps at fractional scale.
@@ -242,7 +242,7 @@ impl Patch {
             .min_w_0()
             .min_h(px(18.))
             .when(self.digits > 0, |el| {
-                el.child(div().flex_none().text_color(rgb(MUTED)).child(format!(
+                el.child(div().flex_none().text_color(rgb(MUTED())).child(format!(
                     "{:>width$} ",
                     line.number.map(|n| n.to_string()).unwrap_or_default(),
                     width = self.digits
@@ -252,7 +252,7 @@ impl Patch {
                 el.child(
                     div()
                         .flex_none()
-                        .mr(px(7.))
+                        .mr(space_px(7.))
                         .text_color(rgb(tone))
                         .child(sign),
                 )
@@ -261,7 +261,7 @@ impl Patch {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_color(rgb(if sign.is_empty() { tone } else { INK }))
+                    .text_color(rgb(if sign.is_empty() { tone } else { INK() }))
                     .when(line.kind == Kind::Header, |el| {
                         el.font_weight(FontWeight::SEMIBOLD)
                     })

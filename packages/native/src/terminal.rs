@@ -26,8 +26,7 @@ use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use search::Search;
 use serde_json::{Value, json};
 
-use crate::style::{self, ACCENT, BG, FG, px};
-const FONT_SIZE: f32 = 16.;
+use crate::style::{self, ACCENT, BG, FG, px, radius_px, space_px, text_px};
 type Pos = (u16, u16);
 
 // The host already answers PTY queries. Never forward replies from replayed output.
@@ -53,7 +52,8 @@ pub struct Terminal {
     search: Search,
     hovered: Option<Match>,
     links: RegexSearch,
-    font_size: f32,
+    /// Set by Ctrl+plus/minus; otherwise design.json's terminal size.
+    font_size: Option<f32>,
     cell: Pixels,
     line: Pixels,
     bytes: Vec<u8>,
@@ -64,6 +64,7 @@ pub struct Terminal {
     message: Option<String>,
     retry: bool,
     restoring: bool,
+    reload_offset: usize,
 }
 
 impl Terminal {
@@ -89,7 +90,7 @@ impl Terminal {
             search: Search::new(window, cx),
             hovered: None,
             links: RegexSearch::new(r#"https?://[^\s<>"'`]+"#).unwrap(),
-            font_size: FONT_SIZE,
+            font_size: None,
             cell: px(10.),
             line: px(20.),
             bytes: Vec::new(),
@@ -100,7 +101,19 @@ impl Terminal {
             message: Some("Opening terminal…".into()),
             retry: false,
             restoring: false,
+            reload_offset: 0,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reload_scroll(&self) -> Option<usize> {
+        (!self.restoring && !self.search.open)
+            .then(|| self.term.grid().display_offset().max(self.reload_offset))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_scroll(&mut self, offset: usize) {
+        self.reload_offset = offset;
     }
 
     pub fn focus(&self, window: &mut Window, _: &mut Context<Self>) {
@@ -153,6 +166,11 @@ impl Terminal {
                     self.restoring = false;
                     if let Some(viewport) = self.viewport {
                         self.resize(viewport, cx);
+                    }
+                    if self.reload_offset > 0 {
+                        self.term.scroll_display(Scroll::Delta(std::mem::take(
+                            &mut self.reload_offset,
+                        ) as i32));
                     }
                 }
             }
@@ -246,12 +264,11 @@ impl Terminal {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
+    fn font_size(&self) -> f32 {
+        self.font_size.unwrap_or_else(style::terminal_font_size)
+    }
     fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
-        self.font_size = if delta == 0 {
-            FONT_SIZE
-        } else {
-            (self.font_size + delta as f32).clamp(10., 32.)
-        };
+        self.font_size = (delta != 0).then(|| (self.font_size() + delta as f32).clamp(10., 32.));
         cx.notify();
     }
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -486,8 +503,8 @@ impl Render for Terminal {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(BG))
-            .p(px(10.))
+            .bg(rgb(BG()))
+            .p(space_px(10.))
             .key_context("Terminal")
             .track_focus(&self.focus)
             .cursor(if self.hovered.is_some() {
@@ -543,14 +560,14 @@ impl Render for Terminal {
                         .absolute()
                         .bottom(px(10.))
                         .right(px(12.))
-                        .bg(rgb(style::PANEL))
+                        .bg(rgb(style::PANEL()))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(style::LINE))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .text_size(px(13.))
-                        .text_color(rgb(if self.retry { 0xffb27c } else { FG }))
+                        .border_color(rgb(style::LINE()))
+                        .px(space_px(10.))
+                        .py(space_px(5.))
+                        .text_size(text_px(13.))
+                        .text_color(rgb(if self.retry { 0xffb27c } else { FG() }))
                         .child(label),
                 )
             })

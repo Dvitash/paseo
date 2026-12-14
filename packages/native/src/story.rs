@@ -13,7 +13,7 @@ use image::{Frame, ImageFormat};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::style::{PANEL, SOFT, px};
+use crate::style::{PANEL, SOFT, px, space_px, text_px};
 
 fn story_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
@@ -213,17 +213,17 @@ impl Render for Story {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(PANEL))
+            .bg(rgb(PANEL()))
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(14.))
-            .text_color(rgb(SOFT));
+            .text_size(text_px(14.))
+            .text_color(rgb(SOFT()));
         if let Some(error) = &self.error {
             if let Some(old) = self.painted.take() {
                 Self::retire(window, old);
             }
-            return panel.p(px(16.)).child(
+            return panel.p(space_px(16.)).child(
                 div()
                     .w_full()
                     .max_w(px(640.))

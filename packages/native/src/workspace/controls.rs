@@ -6,12 +6,12 @@ fn menu_row(action: &'static str, glyph: &'static str, title: impl IntoElement) 
         .id(action)
         .w_full()
         .h(px(28.))
-        .px(px(8.))
-        .gap(px(8.))
-        .rounded(px(6.))
+        .px(space_px(8.))
+        .gap(space_px(8.))
+        .rounded(radius_px(6.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(SELECTED)))
-        .child(icon(glyph, 14.).text_color(rgb(SOFT)))
+        .hover(|s| s.bg(rgb(SELECTED())))
+        .child(icon(glyph, 14.).text_color(rgb(SOFT())))
         .child(title)
 }
 
@@ -193,8 +193,8 @@ impl Workspace {
             body.extend([div()
                 .px_2()
                 .py_1()
-                .text_color(rgb(SOFT))
-                .text_size(px(13.))
+                .text_color(rgb(SOFT()))
+                .text_size(text_px(13.))
                 .child(text)
                 .into_any_element()]);
         };
@@ -328,7 +328,7 @@ impl Workspace {
             return body.child(
                 div()
                     .px_2()
-                    .text_color(rgb(SOFT))
+                    .text_color(rgb(SOFT()))
                     .child("Loading settings…"),
             );
         }
@@ -344,14 +344,14 @@ impl Workspace {
                         h_flex()
                             .w(px(30.))
                             .h(px(17.))
-                            .p(px(3.))
+                            .p(space_px(3.))
                             .rounded_full()
-                            .bg(rgb(if enabled { ACCENT } else { BUBBLE }))
+                            .bg(rgb(if enabled { ACCENT() } else { BUBBLE() }))
                             .when(enabled, |d| d.justify_end())
                             .child(div().size(px(11.)).rounded_full().bg(rgb(if enabled {
-                                SIDE
+                                SIDE()
                             } else {
-                                FG
+                                FG()
                             }))),
                     )
                     .on_click(cx.listener(move |s, _, _, _| {
@@ -360,12 +360,12 @@ impl Workspace {
                     })),
             );
         }
-        body = body.child(div().h(px(1.)).bg(rgb(BORDER)).my_1()).child(
+        body = body.child(div().h(px(1.)).bg(rgb(BORDER())).my_1()).child(
             h_flex()
                 .px_2()
                 .justify_between()
-                .text_size(px(12.))
-                .text_color(rgb(SOFT))
+                .text_size(text_px(12.))
+                .text_color(rgb(SOFT()))
                 .child("Completion sound")
                 .child("Preview"),
         );
@@ -393,9 +393,9 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .when(selected, |d| {
-                    d.bg(rgb(SELECTED))
-                        .text_color(rgb(ACCENT))
-                        .child(icon("check", 14.).text_color(rgb(ACCENT)))
+                    d.bg(rgb(SELECTED()))
+                        .text_color(rgb(ACCENT()))
+                        .child(icon("check", 14.).text_color(rgb(ACCENT())))
                 })
                 .on_click(cx.listener(move |s, _, _, c| {
                     if custom {
@@ -413,10 +413,10 @@ impl Workspace {
                         .w(px(54.))
                         .h(px(28.))
                         .justify_center()
-                        .rounded(px(6.))
+                        .rounded(radius_px(6.))
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(SELECTED)))
-                        .child(icon("play", 14.).text_color(rgb(FG)))
+                        .hover(|d| d.bg(rgb(SELECTED())))
+                        .child(icon("play", 14.).text_color(rgb(FG())))
                         .on_click(cx.listener(move |s, _, _, _| {
                             s.sender.send(
                                 json!({"type":"plugin.preferences","preview":true,"ding":id}),
@@ -429,16 +429,16 @@ impl Workspace {
         body.child(
             div()
                 .px_2()
-                .text_size(px(12.))
-                .text_color(rgb(SOFT))
+                .text_size(text_px(12.))
+                .text_color(rgb(SOFT()))
                 .child("WAV, MP3, OGG, Opus or FLAC · up to 512 KB"),
         )
         .child(
             div()
                 .px_2()
                 .pb_1()
-                .text_size(px(12.))
-                .text_color(rgb(SOFT))
+                .text_size(text_px(12.))
+                .text_color(rgb(SOFT()))
                 .child("Settings and sound sync across desktops."),
         )
     }
@@ -539,8 +539,8 @@ impl Workspace {
                         .px_2()
                         .py_1()
                         .cursor_pointer()
-                        .bg(rgb(SELECTED))
-                        .hover(|s| s.bg(rgb(BUBBLE)))
+                        .bg(rgb(SELECTED()))
+                        .hover(|s| s.bg(rgb(BUBBLE())))
                         .child(label)
                         .on_click(cx.listener(move |s, _, _, cx| s.change_zoom(target, cx))),
                 );
@@ -562,9 +562,9 @@ impl Workspace {
                         .h(px(32.))
                         .px_2()
                         .gap_2()
-                        .rounded(px(6.))
+                        .rounded(radius_px(6.))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .hover(|s| s.bg(rgb(SELECTED())))
                         .child(sidebar::badge(key, name))
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                         .when(cwd == &self.cwd, |s| s.child(icon("check", 14.)))
@@ -595,11 +595,11 @@ impl Workspace {
             .w(px(if info { 310. } else { 220. }))
             .max_h(px(392.))
             .overflow_y_scroll()
-            .bg(rgb(PANEL))
+            .bg(rgb(PANEL()))
             .border_1()
-            .border_color(rgb(BORDER))
-            .rounded(px(8.))
-            .p(px(4.))
+            .border_color(rgb(BORDER()))
+            .rounded(radius_px(8.))
+            .p(space_px(4.))
             .shadow_md()
             .child(content)
             .with_animation(

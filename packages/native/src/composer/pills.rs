@@ -134,7 +134,7 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let accent = Hsla::from(rgb(ACCENT));
+    let accent = Hsla::from(rgb(ACCENT()));
     window.paint_quad(quad(
         chip,
         px(6.),

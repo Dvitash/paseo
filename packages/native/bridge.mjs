@@ -176,6 +176,7 @@ function publishDirectory() {
   }
   emit({
     type: "directory",
+    ready: agentsReady && workspacesReady,
     cwd,
     agents: list.map((agent) => {
       const workspace = workspaces.get(agent.workspaceId);

@@ -157,7 +157,7 @@ impl Workspace {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Navigation {
     pub tabs: Vec<String>,
     pub visible: Vec<String>,

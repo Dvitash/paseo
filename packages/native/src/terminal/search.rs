@@ -166,13 +166,13 @@ impl Terminal {
             .h(px(38.))
             .flex()
             .items_center()
-            .gap(px(4.))
-            .pl(px(10.))
-            .pr(px(5.))
-            .rounded(px(8.))
-            .bg(rgb(style::PANEL))
+            .gap(space_px(4.))
+            .pl(space_px(10.))
+            .pr(space_px(5.))
+            .rounded(radius_px(8.))
+            .bg(rgb(style::PANEL()))
             .border_1()
-            .border_color(rgb(style::BORDER))
+            .border_color(rgb(style::BORDER()))
             .shadow_md()
             .occlude()
             .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
@@ -195,15 +195,15 @@ impl Terminal {
                     Input::new(&self.search.input)
                         .appearance(false)
                         .px_0()
-                        .text_size(px(14.))
-                        .text_color(rgb(FG)),
+                        .text_size(text_px(14.))
+                        .text_color(rgb(FG())),
                 ),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
-                    .text_color(rgb(style::SOFT))
+                    .text_size(text_px(12.))
+                    .text_color(rgb(style::SOFT()))
                     .child(label),
             )
             .child(
@@ -229,9 +229,9 @@ fn search_button(icon: &'static str, hint: &'static str) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(5.))
+        .rounded(radius_px(5.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(style::BORDER)))
+        .hover(|s| s.bg(rgb(style::BORDER())))
         .child(style::icon(icon, 16.))
         .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
 }

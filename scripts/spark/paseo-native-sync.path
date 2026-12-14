@@ -1,0 +1,8 @@
+[Unit]
+Description=Deliver Paseo desktop style edits without a build
+
+[Path]
+PathChanged=%h/Projects/paseo-own/packages/native/design.json
+
+[Install]
+WantedBy=default.target
