@@ -4,8 +4,9 @@ use crate::style::{
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
-    InteractiveText, ListAlignment, ListOffset, ListState, SharedString, Stateful,
-    StrikethroughStyle, StyledText, Task, Window, div, list, prelude::*, relative, rgb,
+    InteractiveText, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, SharedString, Stateful, StrikethroughStyle, StyledText, Task,
+    Window, combine_highlights, div, list, prelude::*, relative, rgb, rgba,
 };
 use gpui_component::{clipboard::Clipboard, tooltip::Tooltip};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -463,6 +464,35 @@ pub struct Chat {
     files: HashMap<String, FileView>,
     working: gpui::Entity<WorkingDots>,
     look_allowed: bool,
+    selection: Option<Selection>,
+}
+
+type SelId = (SharedString, usize, usize);
+
+struct Selection {
+    id: SelId,
+    anchor: usize,
+    head: usize,
+    dragging: bool,
+}
+
+impl Chat {
+    fn select_end(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(sel) = self.selection.as_mut() else {
+            return;
+        };
+        sel.dragging = false;
+        let range = sel.anchor.min(sel.head)..sel.anchor.max(sel.head);
+        if range.is_empty() {
+            self.selection = None;
+        } else if let Some(picked) = text.get(range) {
+            let item = ClipboardItem::new_string(picked.to_string());
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            cx.write_to_primary(item.clone());
+            cx.write_to_clipboard(item);
+        }
+        cx.notify();
+    }
 }
 
 impl Chat {
@@ -487,6 +517,7 @@ impl Chat {
             files: HashMap::new(),
             working: cx.new(|_| WorkingDots::default()),
             look_allowed: false,
+            selection: None,
         }
     }
 
@@ -1035,16 +1066,19 @@ impl Chat {
             files: &mut self.files,
         };
         if row.msg.is_tool() {
+            let selection = self.selection.as_ref();
             return tools::render(
                 row,
                 key,
                 &mut media,
                 self.look_allowed,
                 !self.requests.is_empty(),
+                selection,
                 cx,
             );
         }
         let open = row.open();
+        let selection = self.selection.as_ref();
         let msg = &row.msg;
         let card = msg.kind == "thought";
         if open && row.document.is_none() {
@@ -1098,7 +1132,7 @@ impl Chat {
                             .blocks
                             .iter()
                             .enumerate()
-                            .map(|(i, b)| b.render(i, &mut media, cx)),
+                            .map(|(i, b)| b.render(key, i, selection, &mut media, cx)),
                     ),
             );
         }
@@ -1462,18 +1496,122 @@ struct RichText {
 }
 
 impl RichText {
-    fn render(&self, index: usize) -> AnyElement {
-        let text = StyledText::new(self.text.clone()).with_highlights(self.spans.iter().cloned());
-        if self.links.is_empty() {
-            return text.into_any_element();
-        }
-        let (ranges, urls): (Vec<_>, Vec<_>) = self.links.iter().cloned().unzip();
-        InteractiveText::new(("link", index), text)
-            .on_click(ranges, move |i, _, cx| {
-                cx.open_url(&urls[i]);
-            })
+    fn render(
+        &self,
+        id: SelId,
+        selection: Option<&Selection>,
+        cx: &mut Context<Chat>,
+    ) -> AnyElement {
+        let selection = selection.filter(|s| s.id == id);
+        let range = selection
+            .map(|s| s.anchor.min(s.head)..s.anchor.max(s.head))
+            .filter(|r| {
+                r.end <= self.text.len()
+                    && self.text.is_char_boundary(r.start)
+                    && self.text.is_char_boundary(r.end)
+            });
+        let styled = StyledText::new(self.text.clone());
+        let layout = styled.layout().clone();
+        let text = match range {
+            Some(range) => {
+                let marked = HighlightStyle {
+                    background_color: Some(rgba(0x4f8cff66).into()),
+                    ..Default::default()
+                };
+                let spans: Vec<_> =
+                    combine_highlights(self.spans.iter().cloned(), [(range, marked)]).collect();
+                styled.with_highlights(spans)
+            }
+            None => styled.with_highlights(self.spans.iter().cloned()),
+        };
+        let body = if self.links.is_empty() {
+            text.into_any_element()
+        } else {
+            let (ranges, urls): (Vec<_>, Vec<_>) = self.links.iter().cloned().unzip();
+            InteractiveText::new(("link", id.1 * 4096 + id.2), text)
+                .on_click(ranges, move |i, _, cx| {
+                    cx.open_url(&urls[i]);
+                })
+                .into_any_element()
+        };
+        let full = self.text.clone();
+        let down_layout = layout.clone();
+        let down_id = id.clone();
+        let down_text = self.text.clone();
+        div()
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let (Ok(at) | Err(at)) = down_layout.index_for_position(e.position);
+                    let (anchor, head) = match e.click_count {
+                        2 => word_at(&down_text, at),
+                        3.. => (0, down_text.len()),
+                        _ => (at, at),
+                    };
+                    this.selection = Some(Selection {
+                        id: down_id.clone(),
+                        anchor,
+                        head,
+                        dragging: true,
+                    });
+                    if e.click_count > 1 {
+                        this.select_end(&down_text, cx);
+                        if let Some(sel) = this.selection.as_mut() {
+                            sel.dragging = true;
+                        }
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let (Ok(at) | Err(at)) = layout.index_for_position(e.position);
+                if let Some(sel) = this.selection.as_mut()
+                    && sel.dragging
+                    && sel.id == id
+                    && sel.head != at
+                {
+                    sel.head = at;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener({
+                    let full = full.clone();
+                    move |this, _: &MouseUpEvent, _, cx| this.select_end(&full, cx)
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| this.select_end(&full, cx)),
+            )
+            .child(body)
             .into_any_element()
     }
+}
+
+fn word_at(text: &str, at: usize) -> (usize, usize) {
+    let at = at.min(text.len());
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut start = at;
+    for (i, c) in text[..at].char_indices().rev() {
+        if !word(c) {
+            break;
+        }
+        start = i;
+    }
+    let mut end = at;
+    for (i, c) in text[at..].char_indices() {
+        if !word(c) {
+            break;
+        }
+        end = at + i + c.len_utf8();
+    }
+    (start, end)
 }
 
 #[derive(Default)]
@@ -1520,7 +1658,14 @@ enum Block {
 }
 
 impl Block {
-    fn render(&self, index: usize, media: &mut Media, cx: &mut Context<Chat>) -> AnyElement {
+    fn render(
+        &self,
+        key: &SharedString,
+        index: usize,
+        selection: Option<&Selection>,
+        media: &mut Media,
+        cx: &mut Context<Chat>,
+    ) -> AnyElement {
         match self {
             Self::Images(images) => media.gallery(index, images, cx).into_any_element(),
             Self::Prose {
@@ -1548,7 +1693,7 @@ impl Block {
                         .line_height(px(size + 6.))
                         .font_weight(FontWeight::SEMIBOLD)
                 })
-                .child(body.render(index))
+                .child(body.render((key.clone(), index, 0), selection, cx))
                 .into_any_element(),
             Self::Code {
                 label,
@@ -1584,7 +1729,7 @@ impl Block {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(rgb(INK))
-                        .child(body.render(index)),
+                        .child(body.render((key.clone(), index, 0), selection, cx)),
                 )
                 .into_any_element(),
             Self::Rule => div().h_px().w_full().bg(rgb(LINE)).into_any_element(),
@@ -1606,7 +1751,11 @@ impl Block {
                         })
                         .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
                         .children(row.iter().enumerate().map(|(j, cell)| {
-                            div().flex_1().min_w_0().px_2().py_1().child(cell.render(j))
+                            div().flex_1().min_w_0().px_2().py_1().child(cell.render(
+                                (key.clone(), index, i * 64 + j + 1),
+                                selection,
+                                cx,
+                            ))
                         }))
                 }))
                 .into_any_element(),
