@@ -1469,16 +1469,17 @@ impl Composer {
                 Some("Wait for the current turn to finish before clearing context".into());
         } else if restart && (self.draft || self.staged.is_some()) {
             self.notice = Some("Start an OMP session before restarting".into());
-        } else if restart && !matches!(self.agent.status.as_str(), "running" | "waiting") {
-            self.notice = Some("Nothing is running to restart".into());
         } else if restart {
             if self.context.is_some() {
                 self.notice = Some("Remove attachments before running a session command".into());
             } else {
-                // Interrupt the stuck turn, then queue a continue message behind it: the
-                // same recovery the daemon runs itself after a real process restart.
+                // Interrupt a stuck turn (if any), then queue a continue message behind it:
+                // the same recovery the daemon runs itself after a real process restart.
+                // An idle agent that stalled mid-task just gets the continue message.
                 self.pending = Some("send");
-                self.sender.send(json!({"type":"stop", "id":self.id}));
+                if matches!(self.agent.status.as_str(), "running" | "waiting") {
+                    self.sender.send(json!({"type":"stop", "id":self.id}));
+                }
                 self.sender.send(
                     json!({"type":"send", "id":self.id, "text":"Resume working.", "queue":true}),
                 );
