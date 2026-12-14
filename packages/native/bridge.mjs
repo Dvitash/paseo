@@ -751,7 +751,7 @@ async function handle(command) {
     case "permission":
       await core.respondToPermissionAndWait(id, command.requestId, {
         behavior: command.allow === true ? "allow" : "deny",
-        selectedActionId: command.selectedActionId,
+        selectedActionId: command.selectedActionId || undefined,
         ...(command.answers && {
           updatedInput: {
             ...chats.get(id)?.permissions.get(command.requestId)?.input,

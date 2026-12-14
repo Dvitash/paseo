@@ -21,7 +21,7 @@ const names = `
   refresh-cw rotate-cw circle-check play pause trash-2 pencil clock clock-3 book-open
   external-link square-arrow-out-up-right circle-plus eye eye-off list-filter info
   circle-question-mark circle-dot git-merge minus code code-xml text-search expand maximize-2
-  layers menu list-filter-plus file-search file-image arrow-down send arrow-left grip repeat
+  layers menu list-filter-plus file-search file-image arrow-down send arrow-left grip repeat circle
 `
   .trim()
   .split(/\s+/);

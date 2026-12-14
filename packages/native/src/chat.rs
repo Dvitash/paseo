@@ -8,7 +8,11 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, StrikethroughStyle, StyledText,
     Task, Window, combine_highlights, div, list, prelude::*, relative, rgb, rgba,
 };
-use gpui_component::{clipboard::Clipboard, tooltip::Tooltip};
+use gpui_component::{
+    clipboard::Clipboard,
+    input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
+};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
@@ -538,6 +542,8 @@ pub struct Chat {
     requests: Vec<Value>,
     answering: Option<SharedString>,
     picks: HashSet<(usize, usize)>,
+    answer_inputs: Vec<Option<gpui::Entity<InputState>>>,
+    answer_for: SharedString,
     epoch: SharedString,
     elapsed: SharedString,
     copied: Option<SharedString>,
@@ -696,6 +702,8 @@ impl Chat {
             requests: Vec::new(),
             answering: None,
             picks: HashSet::new(),
+            answer_inputs: Vec::new(),
+            answer_for: SharedString::default(),
             epoch: SharedString::default(),
             elapsed: SharedString::default(),
             copied: None,
@@ -804,9 +812,14 @@ impl Chat {
                     self.timeline.latest();
                 }
                 self.timeline.invalidate(self.timeline.order.len());
-                self.requests = array(event, "requests").to_vec();
+                let first =
+                    |requests: &[Value]| requests.first().map(|r| field(r, "id").to_owned());
+                let requests = array(event, "requests").to_vec();
+                if first(&requests) != first(&self.requests) {
+                    self.picks.clear();
+                }
+                self.requests = requests;
                 self.answering = None;
-                self.picks.clear();
             }
             "error" => {
                 self.fetching = false;
@@ -855,6 +868,10 @@ impl Chat {
     }
 
     fn question_body(&self, questions: &[Value], busy: bool, cx: &mut Context<Self>) -> Div {
+        let reflow = |this: &mut Self| {
+            let end = this.timeline.order.len();
+            this.timeline.invalidate(end);
+        };
         let mut body = div().flex().flex_col().gap(space_px(12.));
         for (qi, question) in questions.iter().enumerate() {
             let multi = question["multiSelect"] == true;
@@ -875,10 +892,11 @@ impl Chat {
                         .when(picked, |el| el.bg(rgb(SELECTED())))
                         .px(space_px(12.))
                         .py(space_px(8.))
-                        .child(div().mt(px(3.)).child(if picked {
-                            icon("check", 14.)
-                        } else {
-                            icon("square", 14.)
+                        .child(div().mt(px(3.)).child(match (multi, picked) {
+                            (true, true) => icon("check", 14.),
+                            (true, false) => icon("square", 14.),
+                            (false, true) => icon("circle-dot", 14.),
+                            (false, false) => icon("circle", 14.),
                         }))
                         .child(
                             div()
@@ -900,14 +918,13 @@ impl Chat {
                             el.cursor_pointer()
                                 .hover(|s| s.bg(rgb(SELECTED())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.picks.remove(&(qi, oi)) {
-                                        cx.notify();
-                                        return;
+                                    if !this.picks.remove(&(qi, oi)) {
+                                        if !multi {
+                                            this.picks.retain(|(q, _)| *q != qi);
+                                        }
+                                        this.picks.insert((qi, oi));
                                     }
-                                    if !multi {
-                                        this.picks.retain(|(q, _)| *q != qi);
-                                    }
-                                    this.picks.insert((qi, oi));
+                                    reflow(this);
                                     cx.notify();
                                 }))
                         }),
@@ -923,30 +940,100 @@ impl Chat {
                             .text_color(rgb(INK()))
                             .child(SharedString::new(field(question, "question"))),
                     )
-                    .child(list)
-                    .when(options.is_empty() && question["allowEmpty"] != true, |el| {
-                        el.child("This question needs a typed answer. Dismiss it and reply in the composer.")
-                    }),
+                    .when(!options.is_empty(), |el| el.child(list))
+                    .children(self.answer_inputs.get(qi).cloned().flatten().map(|state| {
+                        Styled::h(
+                            Input::new(&state)
+                                .appearance(false)
+                                .text_color(rgb(INK()))
+                                .text_size(text_px(14.))
+                                .bg(rgb(SELECTED()))
+                                .rounded(radius_px(6.))
+                                .border_1()
+                                .border_color(rgb(BORDER()))
+                                .px(space_px(12.))
+                                .py(space_px(6.)),
+                            px(68.),
+                        )
+                    })),
             );
         }
         body
     }
 
-    fn question_answers(&self, questions: &[Value]) -> Option<Value> {
+    /// Text fields for questions that take typed answers, rebuilt when a new request shows.
+    fn sync_answer_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.requests.first() else {
+            return;
+        };
+        let id = SharedString::new(field(request, "id"));
+        if self.answer_for == id {
+            return;
+        }
+        self.answer_for = id;
+        let questions = array(request, "questions").to_vec();
+        self.answer_inputs = questions
+            .iter()
+            .map(|question| {
+                let typed = array(question, "options").is_empty() || question["allowOther"] == true;
+                typed.then(|| {
+                    let placeholder = match field(question, "placeholder") {
+                        "" if question["allowOther"] == true => "Other…",
+                        "" => "Type an answer",
+                        text => text,
+                    };
+                    let state = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(SharedString::new(placeholder))
+                            .multi_line(true)
+                            .rows(2)
+                    });
+                    cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let end = this.timeline.order.len();
+                            this.timeline.invalidate(end);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    state
+                })
+            })
+            .collect();
+    }
+
+    /// Mirrors the web card's `buildQuestionFormAnswers`; `None` while a required question is open.
+    fn question_answers(&self, questions: &[Value], cx: &gpui::App) -> Option<Value> {
         let mut answers = serde_json::Map::new();
         for (qi, question) in questions.iter().enumerate() {
-            let labels: Vec<&str> = array(question, "options")
+            let options = array(question, "options");
+            let mut labels: Vec<String> = options
                 .iter()
                 .enumerate()
                 .filter(|(oi, _)| self.picks.contains(&(qi, *oi)))
-                .map(|(_, option)| field(option, "label"))
+                .map(|(_, option)| field(option, "label").to_owned())
                 .collect();
+            let allow_empty = question["allowEmpty"] == true;
             let header = field(question, "header");
-            if !labels.is_empty() {
-                answers.insert(header.into(), Value::String(labels.join(", ")));
-            } else if question["allowEmpty"] == true && array(question, "options").is_empty() {
+            let typed = self
+                .answer_inputs
+                .get(qi)
+                .cloned()
+                .flatten()
+                .map(|state| state.read(cx).value().trim().to_owned())
+                .filter(|text| !text.is_empty());
+            if let Some(text) = typed {
+                if question["multiSelect"] == true {
+                    labels.push(text);
+                    answers.insert(header.into(), Value::String(labels.join(", ")));
+                } else {
+                    answers.insert(header.into(), Value::String(text));
+                }
+            } else if allow_empty && options.is_empty() {
                 answers.insert(header.into(), Value::String(String::new()));
-            } else if question["allowEmpty"] != true {
+            } else if !labels.is_empty() {
+                answers.insert(header.into(), Value::String(labels.join(", ")));
+            } else if !allow_empty {
                 return None;
             }
         }
@@ -960,7 +1047,23 @@ impl Chat {
         let answers = if questions.is_empty() {
             None
         } else {
-            self.question_answers(questions)
+            self.question_answers(questions, cx)
+        };
+        let actions: Vec<Value> = if questions.is_empty() {
+            array(request, "actions").to_vec()
+        } else {
+            let dismiss_submits = questions
+                .iter()
+                .all(|q| q["allowEmpty"] == true && array(q, "options").is_empty());
+            let dismiss = questions
+                .iter()
+                .map(|q| field(q, "dismissLabel"))
+                .find(|label| !label.is_empty())
+                .unwrap_or("Dismiss");
+            vec![
+                json!({"id":"", "label":"Submit", "behavior":"allow", "variant":"primary"}),
+                json!({"id":"", "label":dismiss, "behavior":if dismiss_submits {"allow"} else {"deny"}, "dismiss":true}),
+            ]
         };
         let title = if questions.is_empty() {
             field(request, "title")
@@ -978,7 +1081,7 @@ impl Chat {
             ""
         };
         let body = (!questions.is_empty()).then(|| self.question_body(questions, busy, cx));
-        let buttons = array(request, "actions").iter().map(|action| {
+        let buttons = actions.iter().map(|action| {
             let key = request_id.clone();
             let action_id = SharedString::new(field(action, "id"));
             let allow = action["behavior"] == "allow";
@@ -1004,7 +1107,7 @@ impl Chat {
                 } else {
                     MUTED()
                 }))
-                .child(if allow {
+                .child(if allow && action["dismiss"] != true {
                     icon("check", 14.)
                 } else {
                     icon("x", 14.)
@@ -1666,7 +1769,8 @@ impl Chat {
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_answer_inputs(window, cx);
         let state = &self.timeline.list;
         let following = self.timeline.at_end();
         let viewport = state.viewport_bounds().size;
