@@ -15,7 +15,8 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 use serde_json::{Value, json};
-pub(crate) use spawn::NewSlice;
+use spawn::PromptKind;
+pub(crate) use spawn::SlicePrompt;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -120,7 +121,7 @@ pub struct Plugins {
     needs_only: bool,
     show_memory: bool,
     form: Option<Form>,
-    pub(crate) slice_prompt: Option<Entity<spawn::NewSlice>>,
+    pub(crate) slice_prompt: Option<Entity<SlicePrompt>>,
     inspect: Option<(&'static str, Value)>,
     media_request: Option<WeakEntity<Viewer>>,
     project_width: u32,
@@ -423,8 +424,8 @@ impl Plugins {
                 self.errors
                     .insert(text(&e["source"]).into(), text(&e["message"]).into());
             }
-            "plugin.result" if e["token"]["spawn"].is_number() => {
-                self.finish_spawn(e, cx);
+            "plugin.result" if e["token"]["prompt"].is_number() => {
+                self.finish_prompt(e, cx);
             }
             "plugin.result" if e["token"]["quick"].is_string() => {
                 // The RPC acknowledges launch, not completion. The board owns the outcome.
@@ -652,7 +653,7 @@ impl Plugins {
             );
             return;
         }
-        if matches!(op, "feedback" | "chat") && message.is_empty() {
+        if op == "chat" && message.is_empty() {
             self.errors
                 .insert("request".into(), "Enter a message first.".into());
             return;
@@ -1035,7 +1036,7 @@ impl Plugins {
             cx,
             style::icon("plus", 16.).text_color(rgb(style::SIDE())),
             "New slice",
-            |s, w, cx| s.open_slice(w, cx),
+            |s, w, cx| s.open_slice_prompt(PromptKind::Spawn, w, cx),
         )
         .flex_none()
         .h(px(32.))
@@ -1359,13 +1360,7 @@ impl Plugins {
             buttons = buttons
                 .child(div().flex_1())
                 .child(button(cx, "Needs changes", move |s, w, cx| {
-                    s.prompt(
-                        format!("Send {feedback_id} back · what should change?"),
-                        json!({"op":"feedback","id":feedback_id}),
-                        Some(String::new()),
-                        w,
-                        cx,
-                    );
+                    s.open_slice_prompt(PromptKind::Feedback(feedback_id.clone()), w, cx);
                 }))
                 .child(
                     button(cx, label, move |s, _, _| {
@@ -1558,7 +1553,7 @@ impl Plugins {
         }
         let submit = match text(&a["op"]) {
             "notes.write" => "Save notes",
-            "feedback" | "chat" | "pick-answer" => "Send",
+            "chat" | "pick-answer" => "Send",
             _ => "Confirm",
         };
         if self.pending.is_none() {

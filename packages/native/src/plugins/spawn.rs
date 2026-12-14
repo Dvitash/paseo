@@ -2,8 +2,15 @@ use super::*;
 use crate::composer::{Choice, Menu, ModelPicker, ModelSelection, PickerHost};
 use gpui_component::{h_flex, input};
 
-pub(crate) struct NewSlice {
+// Floating slice prompts: starting a new slice, or sending a ready one back.
+pub(super) enum PromptKind {
+    Spawn,
+    Feedback(String),
+}
+
+pub(crate) struct SlicePrompt {
     owner: WeakEntity<Plugins>,
+    kind: PromptKind,
     editor: Entity<InputState>,
     menus: ModelPicker,
     selection: ModelSelection,
@@ -13,16 +20,27 @@ pub(crate) struct NewSlice {
 }
 
 impl Plugins {
-    pub(super) fn open_slice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_slice_prompt(
+        &mut self,
+        kind: PromptKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_dialog();
+        let placeholder = match kind {
+            PromptKind::Spawn => "Describe the change. Paste screenshots or files here.",
+            PromptKind::Feedback(_) => "What should change? Paste screenshots or files here.",
+        };
         let editor = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(5, 12)
-                .placeholder("Describe the change. Paste screenshots or files here.")
+                .placeholder(placeholder)
         });
         editor.update(cx, |state, cx| state.focus(window, cx));
         let owner = cx.weak_entity();
-        self.slice_prompt = Some(cx.new(|cx| NewSlice {
+        self.slice_prompt = Some(cx.new(|cx| SlicePrompt {
             owner,
+            kind,
             files: FileInput::for_slice(&editor, cx),
             menus: ModelPicker::new(
                 &editor,
@@ -39,11 +57,11 @@ impl Plugins {
         cx.notify();
     }
 
-    pub(super) fn finish_spawn(&mut self, event: &Value, cx: &mut Context<Self>) {
+    pub(super) fn finish_prompt(&mut self, event: &Value, cx: &mut Context<Self>) {
         let Some(prompt) = &self.slice_prompt else {
             return;
         };
-        if prompt.entity_id().as_u64() != count(&event["token"]["spawn"]) {
+        if prompt.entity_id().as_u64() != count(&event["token"]["prompt"]) {
             return;
         }
         if let Some(message) = event["error"].as_str() {
@@ -54,6 +72,7 @@ impl Plugins {
             });
         } else {
             self.slice_prompt = None;
+            self.message = text(&event["output"]["message"]).to_owned();
             if let Some(id) = event["output"]["agent"].as_str() {
                 cx.emit(PluginAction::OpenAgent(id.into()));
             }
@@ -61,7 +80,7 @@ impl Plugins {
     }
 }
 
-impl PickerHost for NewSlice {
+impl PickerHost for SlicePrompt {
     fn menus(&self) -> &ModelPicker {
         &self.menus
     }
@@ -82,7 +101,7 @@ impl PickerHost for NewSlice {
     }
 }
 
-impl NewSlice {
+impl SlicePrompt {
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if self.menus.is_open() {
@@ -104,38 +123,60 @@ impl NewSlice {
             self.error = Some("Describe the work or attach a file first.".into());
         } else if let Some(owner) = self.owner.upgrade() {
             let board = owner.read(cx);
-            let mut action = json!({"op":"spawn", "model":"", "thinking":"", "files":[]});
-            if !self.selection.is_routed() {
-                self.selection.encode(&mut action);
-            }
+            let (mut action, field) = match &self.kind {
+                PromptKind::Spawn => {
+                    let mut action = json!({"op":"spawn", "model":"", "thinking":"", "files":[]});
+                    if !self.selection.is_routed() {
+                        self.selection.encode(&mut action);
+                    }
+                    (action, "text")
+                }
+                PromptKind::Feedback(id) => (json!({"op":"feedback", "id":id}), "note"),
+            };
             self.files
                 .read(cx)
-                .encode(message.trim(), &mut action, "text");
+                .encode(message.trim(), &mut action, field);
             self.sending = true;
             self.error = None;
             board
                 .sender
                 .send(json!({"type":"plugin.rpc", "method":"board.act",
-                "token":{"spawn":cx.entity_id().as_u64()}, "input":{"repo":board.repo,"action":action}}));
+                "token":{"prompt":cx.entity_id().as_u64()}, "input":{"repo":board.repo,"action":action}}));
         }
         cx.notify();
     }
 }
 
-impl Render for NewSlice {
+impl Render for SlicePrompt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(owner) = self.owner.upgrade() else {
             return div();
         };
         let field = self.files.update(cx, |f, c| f.field(self.sending, c));
         let board = &owner.read(cx).board;
+        let (icon, heading, subject, action, sending_label) = match &self.kind {
+            PromptKind::Spawn => (
+                "git-branch",
+                "New slice",
+                text(&board["name"]).to_owned(),
+                "Start slice",
+                "Starting…",
+            ),
+            PromptKind::Feedback(id) => (
+                "message-square",
+                "Needs changes",
+                id.clone(),
+                "Send back",
+                "Sending…",
+            ),
+        };
         let header = h_flex()
             .flex_1()
             .min_w_0()
             .gap_2()
-            .child(style::icon("git-branch", 16.).text_color(rgb(GREEN())))
-            .child(title("New slice").text_size(text_px(17.)))
-            .child(hint(text(&board["name"]).to_owned()).truncate().flex_1());
+            .child(style::icon(icon, 16.).text_color(rgb(GREEN())))
+            .child(title(heading).text_size(text_px(17.)))
+            .child(hint(subject).truncate().flex_1());
         let mut panel = col()
             .flex_none()
             .gap_3()
@@ -164,8 +205,10 @@ impl Render for NewSlice {
                     }))
                     .child(field),
             );
-        let width = (window.viewport_size().width / px(1.) - 64.).min(618.);
-        panel = panel.child(self.model_buttons(h_flex().gap_1(), width, window, cx));
+        if matches!(self.kind, PromptKind::Spawn) {
+            let width = (window.viewport_size().width / px(1.) - 64.).min(618.);
+            panel = panel.child(self.model_buttons(h_flex().gap_1(), width, window, cx));
+        }
         if let Some(error) = &self.error {
             panel = panel.child(hint(error.clone()).text_color(rgb(RED())));
         }
@@ -175,7 +218,13 @@ impl Render for NewSlice {
                 .border_t_1()
                 .border_color(rgb(style::BORDER()))
                 .pt_3()
-                .child(hint("Enter to start   ·   Shift+Enter for a new line").flex_1())
+                .child(
+                    hint(match self.kind {
+                        PromptKind::Spawn => "Enter to start   ·   Shift+Enter for a new line",
+                        PromptKind::Feedback(_) => "Enter to send   ·   Shift+Enter for a new line",
+                    })
+                    .flex_1(),
+                )
                 .child(
                     div()
                         .id("start-slice")
@@ -185,11 +234,11 @@ impl Render for NewSlice {
                         .py_1()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if self.sending {
-                            "Starting…"
+                            sending_label
                         } else if busy {
                             "Pasting…"
                         } else {
-                            "Start slice"
+                            action
                         })
                         .when(!busy, |d| {
                             d.cursor_pointer()

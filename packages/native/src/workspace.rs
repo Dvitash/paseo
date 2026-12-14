@@ -163,7 +163,7 @@ pub struct Workspace {
     error: Option<String>,
     confirm_archive: Option<String>,
     plugins: Entity<Plugins>,
-    slice_prompt: Option<Entity<crate::plugins::NewSlice>>,
+    slice_prompt: Option<Entity<crate::plugins::SlicePrompt>>,
     pub(crate) viewer: Option<Entity<crate::preview::Viewer>>,
     board_visible: bool,
     orchestrator_ratio: f32,
