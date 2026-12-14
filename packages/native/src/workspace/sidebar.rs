@@ -87,7 +87,8 @@ impl Status {
     }
 
     pub(super) fn corner(self, bg: u32) -> Div {
-        let size = if self == Self::Running { 16. } else { 12. };
+        // The Running disc matches the ring's outer edge so no halo shows past it.
+        let size = 12.;
         let offset = px(2. - size / 2.);
         h_flex()
             .absolute()
@@ -96,6 +97,7 @@ impl Status {
             .size(px(size))
             .rounded_full()
             .justify_center()
+            .items_center()
             .bg(rgb(bg))
             .child(self.mark())
     }
