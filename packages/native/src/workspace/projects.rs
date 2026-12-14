@@ -235,8 +235,8 @@ impl Workspace {
             .is_some_and(|a| a["attention"] == true && a["attentionReason"] == "finished");
         let color = match status {
             "stalled" => DANGER,
-            "needs" => WARNING,
-            "working" => 0x5caaf6,
+            "needs" => DANGER,
+            "working" => 0xf2c94c,
             _ if unread => 0x6cb17b,
             _ => SOFT,
         };

@@ -62,12 +62,12 @@ impl Status {
                 .size(px(9.))
                 .rounded_full()
                 .justify_center()
-                .bg(rgb(0xdb932e))
+                .bg(rgb(0xf7796d))
                 .text_color(rgb(SIDE))
                 .text_size(px(8.))
                 .line_height(px(9.))
                 .child("!"),
-            Self::Running => div().flex_none().child(spinner("running", 12., 0x5caaf6)),
+            Self::Running => div().flex_none().child(spinner("running", 12., 0xf2c94c)),
             Self::Failed => dot.bg(rgb(0xf7796d)),
             Self::Unread => dot.bg(rgb(0x35c264)),
             Self::Idle => dot.bg(rgba(0x7175744d)),
