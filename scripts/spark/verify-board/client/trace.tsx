@@ -1,6 +1,6 @@
 /* oxlint-disable complexity, react-perf/jsx-no-new-array-as-prop, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop */
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { BoardsEvent, Call, Live, Slice, Trace } from "../shared/board";
 import { oneLine, plural, short } from "./model";
@@ -304,7 +304,9 @@ export function Lanes({ trace }: { trace: Trace | null }) {
   const origin = r.origin;
   const running = steps.some((s) => s.running && s.lane !== "wait");
 
-  useEffect(() => {
+  // Layout effect: the shift must match the new scale before the first paint, or the bars show
+  // for one frame at the wrong place (a flicker on mount and on every rescale).
+  useLayoutEffect(() => {
     let anim: Animated.CompositeAnimation | null = null;
     const slide = () => {
       const from = W - (nowS() + LEAD - origin) * pps;
