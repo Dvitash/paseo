@@ -28,7 +28,7 @@ case "$profile" in
 esac
 cargo build --locked "${args[@]}"
 install -m 755 "$root/$profile/paseo-native" "$output/paseo-native"
-if [[ -n ${BUNDLE_NODE:-} ]]; then
+if [[ -n ${BUNDLE_NODE:-} && ! $BUNDLE_NODE -ef $output/node ]]; then
   install -m 755 "$BUNDLE_NODE" "$output/node"
   install -m 644 "${NODE_LICENSE:?Set NODE_LICENSE when bundling Node}" "$output/NODE-LICENSE"
 fi
