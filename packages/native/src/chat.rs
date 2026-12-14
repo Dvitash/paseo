@@ -537,6 +537,7 @@ pub struct Chat {
     fetching: bool,
     requests: Vec<Value>,
     answering: Option<SharedString>,
+    picks: HashSet<(usize, usize)>,
     epoch: SharedString,
     elapsed: SharedString,
     copied: Option<SharedString>,
@@ -694,6 +695,7 @@ impl Chat {
             fetching: false,
             requests: Vec::new(),
             answering: None,
+            picks: HashSet::new(),
             epoch: SharedString::default(),
             elapsed: SharedString::default(),
             copied: None,
@@ -804,6 +806,7 @@ impl Chat {
                 self.timeline.invalidate(self.timeline.order.len());
                 self.requests = array(event, "requests").to_vec();
                 self.answering = None;
+                self.picks.clear();
             }
             "error" => {
                 self.fetching = false;
@@ -851,16 +854,141 @@ impl Chat {
         .into_any_element()
     }
 
+    fn question_body(&self, questions: &[Value], busy: bool, cx: &mut Context<Self>) -> Div {
+        let mut body = div().flex().flex_col().gap(space_px(12.));
+        for (qi, question) in questions.iter().enumerate() {
+            let multi = question["multiSelect"] == true;
+            let options = array(question, "options");
+            let mut list = div().flex().flex_col().gap(space_px(6.));
+            for (oi, option) in options.iter().enumerate() {
+                let picked = self.picks.contains(&(qi, oi));
+                let description = field(option, "description");
+                list = list.child(
+                    div()
+                        .id(SharedString::new(format!("question-{qi}-{oi}")))
+                        .flex()
+                        .items_start()
+                        .gap(space_px(8.))
+                        .rounded(radius_px(6.))
+                        .border_1()
+                        .border_color(rgb(if picked { ACCENT() } else { BORDER() }))
+                        .when(picked, |el| el.bg(rgb(SELECTED())))
+                        .px(space_px(12.))
+                        .py(space_px(8.))
+                        .child(div().mt(px(3.)).child(if picked {
+                            icon("check", 14.)
+                        } else {
+                            icon("square", 14.)
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_color(rgb(INK()))
+                                        .child(SharedString::new(field(option, "label"))),
+                                )
+                                .when(!description.is_empty(), |el| {
+                                    el.child(SharedString::new(description))
+                                }),
+                        )
+                        .when(busy, |el| el.opacity(0.55))
+                        .when(!busy, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(rgb(SELECTED())))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.picks.remove(&(qi, oi)) {
+                                        cx.notify();
+                                        return;
+                                    }
+                                    if !multi {
+                                        this.picks.retain(|(q, _)| *q != qi);
+                                    }
+                                    this.picks.insert((qi, oi));
+                                    cx.notify();
+                                }))
+                        }),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space_px(8.))
+                    .child(
+                        div()
+                            .text_color(rgb(INK()))
+                            .child(SharedString::new(field(question, "question"))),
+                    )
+                    .child(list)
+                    .when(options.is_empty() && question["allowEmpty"] != true, |el| {
+                        el.child("This question needs a typed answer. Dismiss it and reply in the composer.")
+                    }),
+            );
+        }
+        body
+    }
+
+    fn question_answers(&self, questions: &[Value]) -> Option<Value> {
+        let mut answers = serde_json::Map::new();
+        for (qi, question) in questions.iter().enumerate() {
+            let labels: Vec<&str> = array(question, "options")
+                .iter()
+                .enumerate()
+                .filter(|(oi, _)| self.picks.contains(&(qi, *oi)))
+                .map(|(_, option)| field(option, "label"))
+                .collect();
+            let header = field(question, "header");
+            if !labels.is_empty() {
+                answers.insert(header.into(), Value::String(labels.join(", ")));
+            } else if question["allowEmpty"] == true && array(question, "options").is_empty() {
+                answers.insert(header.into(), Value::String(String::new()));
+            } else if question["allowEmpty"] != true {
+                return None;
+            }
+        }
+        Some(Value::Object(answers))
+    }
+
     fn permission(&self, request: &Value, cx: &mut Context<Self>) -> Div {
         let request_id = SharedString::new(field(request, "id"));
         let busy = self.answering.is_some();
-        let title = field(request, "title");
-        let detail = field(request, "detail");
-        let description = field(request, "description");
+        let questions = array(request, "questions");
+        let answers = if questions.is_empty() {
+            None
+        } else {
+            self.question_answers(questions)
+        };
+        let title = if questions.is_empty() {
+            field(request, "title")
+        } else {
+            ""
+        };
+        let detail = if questions.is_empty() {
+            field(request, "detail")
+        } else {
+            ""
+        };
+        let description = if questions.is_empty() {
+            field(request, "description")
+        } else {
+            ""
+        };
+        let body = (!questions.is_empty()).then(|| self.question_body(questions, busy, cx));
         let buttons = array(request, "actions").iter().map(|action| {
             let key = request_id.clone();
             let action_id = SharedString::new(field(action, "id"));
             let allow = action["behavior"] == "allow";
+            let submit = if allow && !questions.is_empty() {
+                answers.clone()
+            } else {
+                None
+            };
+            let unanswered = allow && !questions.is_empty() && submit.is_none();
+            let busy = busy || unanswered;
             div()
                 .id(action_id.clone())
                 .flex()
@@ -893,10 +1021,14 @@ impl Chat {
                                 return;
                             }
                             this.answering = Some(key.clone());
-                            this.sender.send(json!({
+                            let mut command = json!({
                                 "type":"permission", "id":this.id, "requestId":key,
                                 "allow":allow, "selectedActionId":action_id,
-                            }));
+                            });
+                            if let Some(answers) = &submit {
+                                command["answers"] = answers.clone();
+                            }
+                            this.sender.send(command);
                             cx.notify();
                         }))
                 })
@@ -916,15 +1048,16 @@ impl Chat {
             .text_size(text_px(14.))
             .line_height(text_px(21.))
             .text_color(rgb(MUTED()))
-            .child(
-                div()
-                    .text_color(rgb(INK()))
-                    .child(SharedString::new(if title.is_empty() {
+            .children(body)
+            .when(questions.is_empty(), |el| {
+                el.child(div().text_color(rgb(INK())).child(SharedString::new(
+                    if title.is_empty() {
                         "Permission required"
                     } else {
                         title
-                    })),
-            )
+                    },
+                )))
+            })
             .when(!description.is_empty(), |el| {
                 el.child(SharedString::new(description))
             })
@@ -955,7 +1088,9 @@ impl Chat {
                         .child(SharedString::new(detail)),
                 )
             })
-            .child("How would you like to proceed?")
+            .when(questions.is_empty(), |el| {
+                el.child("How would you like to proceed?")
+            })
             .child(
                 div()
                     .flex()

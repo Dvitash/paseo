@@ -752,6 +752,12 @@ async function handle(command) {
       await core.respondToPermissionAndWait(id, command.requestId, {
         behavior: command.allow === true ? "allow" : "deny",
         selectedActionId: command.selectedActionId,
+        ...(command.answers && {
+          updatedInput: {
+            ...chats.get(id)?.permissions.get(command.requestId)?.input,
+            answers: command.answers,
+          },
+        }),
       });
       chats.get(id)?.resolved(command.requestId);
       return;

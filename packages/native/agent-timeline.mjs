@@ -555,6 +555,10 @@ export class AgentTimeline {
         title: request.title ?? request.name,
         description: request.description,
         detail: display(request.input ?? request.detail),
+        questions:
+          request.kind === "question" && Array.isArray(request.input?.questions)
+            ? request.input.questions
+            : undefined,
         actions: request.actions?.length
           ? request.actions
           : [
