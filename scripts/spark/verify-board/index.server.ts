@@ -62,8 +62,8 @@ export default function contribute(server: PluginServerContext) {
       appendSystemPrompt: [...(request.appendSystemPrompt ?? []), instructions],
     };
   });
-  server.handle(boardWatch, ({ focus }, { push, signal }) => {
-    const stop = boardWatcher.subscribe((event) => void push(event), focus);
+  server.handle(boardWatch, ({ focus, delta }, { push, signal }) => {
+    const stop = boardWatcher.subscribe(push, focus, delta ?? false);
     signal.addEventListener("abort", stop, { once: true });
   });
   server.handle(desktopWatch, (_, { push, signal }) => {

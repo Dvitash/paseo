@@ -13,7 +13,7 @@ const UPLOADS = join(process.env.PASEO_HOME ?? join(HOME, ".paseo"), "uploads");
 const ROOTS = [join(HOME, "worktrees") + "/", join(HOME, ".cache", "verify") + "/", UPLOADS + "/"];
 const CACHE = join(HOME, ".cache", "verify", "paseo-board");
 // Larger files are re-encoded smaller before they travel (a phone on mobile data).
-const LIMITS = { thumb: { bytes: 160_000, width: 480 }, full: { bytes: 1_500_000, width: 1920 } };
+const LIMITS = { thumb: { bytes: 48_000, width: 480 }, full: { bytes: 600_000, width: 1920 } };
 const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",

@@ -1,12 +1,18 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
-import { BoardsEventSchema } from "./board";
+import { BoardsDeltaSchema, BoardsEventSchema } from "./board";
 
 export const boardWatch = defineSubscription({
   name: "board.watch",
-  // `attempt` only changes to reopen a closed feed; the server ignores it.
-  input: z.object({ focus: z.string().nullable(), attempt: z.number().int().optional() }),
-  event: BoardsEventSchema,
+  // `attempt` only changes to reopen a closed feed; the server ignores it. `delta` asks for
+  // patches (BoardsDeltaSchema) and leaves out what only the open game draws on other boards;
+  // clients that do not ask (older bundles, the native desktop) get every board whole.
+  input: z.object({
+    focus: z.string().nullable(),
+    attempt: z.number().int().optional(),
+    delta: z.boolean().optional(),
+  }),
+  event: z.union([BoardsDeltaSchema, BoardsEventSchema]),
 });
 
 export const DESKTOP_AUDIO_LIMIT = 512 * 1024;

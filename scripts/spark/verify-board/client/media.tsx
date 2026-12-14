@@ -181,9 +181,11 @@ export function ZoomModal({
 
 const VIDEO_ORIGIN = /^(https:\/\/[^/]+\/)/;
 
-// A clip from the story-preview media server, played in a sandboxed frame on every client.
+// A clip from the story-preview media server, played in a sandboxed frame on every client. Phones
+// get its phone copy (720p at about 2 Mbit/s, story-preview's `?v=phone`): agents record 1080p at
+// up to 15 Mbit/s, which mobile data and a relayed tailnet link cannot stream.
 export function VideoModal({
-  url,
+  url: source,
   label,
   onClose,
 }: {
@@ -191,6 +193,11 @@ export function VideoModal({
   label: string;
   onClose(): void;
 }) {
+  const { compact } = useBoard();
+  const url =
+    Platform.OS !== "web" || compact
+      ? `${source}${source.includes("?") ? "&" : "?"}v=phone`
+      : source;
   const origin = VIDEO_ORIGIN.exec(url)?.[1];
   const html =
     `<style>html,body{margin:0;background:#000}video{width:100%;max-height:85vh;display:block}</style>` +

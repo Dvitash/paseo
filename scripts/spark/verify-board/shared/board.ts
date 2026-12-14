@@ -229,6 +229,20 @@ export const BoardsEventSchema = z.object({
   boards: z.array(BoardSchema),
 });
 
+// A feed asked for with `delta: true` (shared/wire.ts): `b` holds a patch per changed board in
+// the wire form, `repos` every board in order, `seq` counts this subscription's pushes and
+// `full` marks one that replaces everything.
+export const BoardsDeltaSchema = z.object({
+  delta: z.literal(true),
+  seq: z.number(),
+  full: z.boolean(),
+  version: z.number(),
+  at: z.number(),
+  now: z.number(),
+  repos: z.array(z.string()),
+  b: z.record(z.string(), z.unknown()),
+});
+
 export type Ask = z.infer<typeof AskSchema>;
 export type Live = z.infer<typeof LiveSchema>;
 export type Trace = z.infer<typeof TraceSchema>;
@@ -239,3 +253,4 @@ export type Action = z.infer<typeof ActionSchema>;
 export type Copy = z.infer<typeof CopySchema>;
 export type Board = z.infer<typeof BoardSchema>;
 export type BoardsEvent = z.infer<typeof BoardsEventSchema>;
+export type BoardsDelta = z.infer<typeof BoardsDeltaSchema>;

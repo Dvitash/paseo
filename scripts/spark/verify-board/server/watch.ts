@@ -3,7 +3,14 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { BoardsEventSchema, type Board, type BoardsEvent, type Live } from "../shared/board";
+import {
+  BoardsEventSchema,
+  type Board,
+  type BoardsDelta,
+  type BoardsEvent,
+  type Live,
+} from "../shared/board";
+import { DeltaEncoder } from "../shared/wire";
 import { BOARD_WAIT, HOME, isRecord, run } from "./exec";
 import { clientSlice } from "./recovery";
 
@@ -126,6 +133,20 @@ function untracedBoard(b: Board): Board {
   };
 }
 
+// What a delta subscriber (a phone, a browser) gets of every game but the open one: the cards and
+// counts its sidebar, needs list and project tiles draw. Merged cards, board buttons, copy buttons
+// and unreleased commits only show inside the game.
+function leanBoard(b: Board): Board {
+  const board = untracedBoard(b);
+  return {
+    ...board,
+    slices: board.slices.filter((s) => !(s.merged && s.status === "approved" && !s.stuck)),
+    actions: [],
+    copies: [],
+    unreleased: board.unreleased && { ...board.unreleased, commits: [] },
+  };
+}
+
 // Every file the boards point at. Agents save shots anywhere (/tmp, caches), so these, not a
 // directory list, are what a client may read.
 function mediaPaths(event: BoardsEvent): Set<string> {
@@ -153,17 +174,34 @@ function mediaPaths(event: BoardsEvent): Set<string> {
   return paths;
 }
 
-type Listener = (event: BoardsEvent) => void;
+type Listener = (event: BoardsEvent | BoardsDelta) => Promise<void>;
+
+// One subscriber: its game, its delta state (null: whole boards) and whether a push to it is
+// still on its way. A push that comes up meanwhile waits and goes out as the latest boards, so a
+// slow client gets the boards as they are now, not a backlog.
+interface Sub {
+  focus: string | null;
+  deltas: DeltaEncoder | null;
+  sending: boolean;
+  again: boolean;
+}
 
 class BoardWatch {
-  private listeners = new Map<Listener, string | null>();
+  private listeners = new Map<Listener, Sub>();
   private latest: BoardsEvent | null = null;
   private media = new Set<string>();
+  private warmed = new Set<string>();
   private abort: AbortController | null = null;
 
-  subscribe(listener: Listener, focus: string | null): () => void {
-    this.listeners.set(listener, focus);
-    if (this.latest) listener(this.view(this.latest, focus));
+  subscribe(listener: Listener, focus: string | null, delta: boolean): () => void {
+    const sub: Sub = {
+      focus,
+      deltas: delta ? new DeltaEncoder() : null,
+      sending: false,
+      again: false,
+    };
+    this.listeners.set(listener, sub);
+    this.send(listener, sub);
     if (focus) void this.refocus(focus);
     if (!this.abort) void this.loop();
     return () => {
@@ -177,12 +215,33 @@ class BoardWatch {
 
   // The boards as one subscriber gets them: traces for its game only, stamped with the
   // daemon's clock at the push so the client can set its own by it.
-  private view(event: BoardsEvent, focus: string | null): BoardsEvent {
+  private view(event: BoardsEvent, sub: Sub): BoardsEvent {
+    const other = sub.deltas ? leanBoard : untracedBoard;
     return {
       ...event,
       now: Date.now() / 1000,
-      boards: event.boards.map((b) => (b.repo === focus ? b : untracedBoard(b))),
+      boards: event.boards.map((b) => (b.repo === sub.focus ? b : other(b))),
     };
+  }
+
+  private send(listener: Listener, sub: Sub): void {
+    if (!this.latest) return;
+    if (sub.sending) {
+      sub.again = true;
+      return;
+    }
+    const view = this.view(this.latest, sub);
+    const event = sub.deltas ? sub.deltas.next(view) : view;
+    if (!event) return;
+    sub.sending = true;
+    listener(event)
+      .catch((error: unknown) => console.error("verify-board: board push failed", error))
+      .finally(() => {
+        sub.sending = false;
+        if (!sub.again || this.listeners.get(listener) !== sub) return;
+        sub.again = false;
+        this.send(listener, sub);
+      });
   }
 
   // The focused game's board is re-read often by the watcher; a zero-timeout wait tells it.
@@ -198,7 +257,7 @@ class BoardWatch {
 
   private focus(): string | null {
     let focus: string | null = null;
-    for (const f of this.listeners.values()) focus = f ?? focus;
+    for (const sub of this.listeners.values()) focus = sub.focus ?? focus;
     return focus;
   }
 
@@ -210,7 +269,25 @@ class BoardWatch {
     if (this.latest && event.version < this.latest.version) return;
     this.latest = event;
     this.media = mediaPaths(event);
-    for (const [listener, focus] of this.listeners) listener(this.view(event, focus));
+    for (const [listener, sub] of this.listeners) this.send(listener, sub);
+    this.warmPhoneCopies(event);
+  }
+
+  // story-preview makes a clip's phone copy (`?v=phone`, client/media.tsx VideoModal) on the
+  // first ask, which takes seconds; asking for each open card's clips when they appear has it
+  // ready by the time a phone plays one. story-preview encodes one at a time and caches on disk.
+  private warmPhoneCopies(event: BoardsEvent): void {
+    for (const b of event.boards)
+      for (const s of b.slices) {
+        if (s.merged) continue;
+        for (const { url } of s.videos) {
+          if (!url || this.warmed.has(url)) continue;
+          this.warmed.add(url);
+          fetch(`${url}${url.includes("?") ? "&" : "?"}v=phone`, { method: "HEAD" }).catch(
+            (error: unknown) => console.error("verify-board: phone copy failed", url, error),
+          );
+        }
+      }
   }
 
   private async loop(): Promise<void> {
