@@ -204,6 +204,7 @@ function agentSummary(agent) {
     backgroundWork: agent.backgroundWork,
     workspaceId: agent.workspaceId,
     features: agent.controls ? featuresFromControls(agent) : (agent.features ?? []),
+    rewind: agent.capabilities?.supportsRewindConversation === true,
     contextUsed: agent.lastUsage?.contextWindowUsedTokens,
     contextMax: agent.lastUsage?.contextWindowMaxTokens,
     cwd: agent.cwd,
@@ -742,6 +743,12 @@ async function handle(command) {
       return core.clearAgentAttention(id);
     case "stop":
       return core.cancelAgent(id);
+    case "rewind":
+      // The daemon cancels a running turn first, then replays the shortened
+      // conversation on the live timeline as a rewind event.
+      await core.rewindAgent(id, command.messageId, "conversation");
+      emit({ type: "rewound", id, text: command.text });
+      return;
     case "archive":
       await core.archiveAgent(id);
       agents.delete(id);

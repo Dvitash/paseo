@@ -65,6 +65,7 @@ struct Message {
     end: u64,
     turn: u64,
     turn_id: SharedString,
+    message_id: SharedString,
     trigger: bool,
     time: SharedString,
     duration: SharedString,
@@ -105,6 +106,7 @@ impl Message {
             end: raw["end"].as_u64().unwrap_or_default(),
             turn: raw["turn"].as_u64().unwrap_or_default(),
             turn_id: get("turnId"),
+            message_id: get("messageId"),
             trigger: raw["trigger"] == true || raw["kind"] == "user",
             time: get("time"),
             duration: get("duration"),
@@ -714,6 +716,20 @@ impl Chat {
             selection: None,
             texts: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Loaded prompts the daemon can rewind to, newest first: (message id, text, time).
+    pub fn rewind_targets(&self) -> Vec<(SharedString, SharedString, SharedString)> {
+        self.timeline
+            .order
+            .iter()
+            .rev()
+            .map(|key| &self.timeline.rows[key].msg)
+            .filter(|msg| {
+                msg.kind == "user" && !msg.message_id.is_empty() && !msg.text.trim().is_empty()
+            })
+            .map(|msg| (msg.message_id.clone(), msg.text.clone(), msg.time.clone()))
+            .collect()
     }
 
     pub fn reload_scroll(&self) -> Value {

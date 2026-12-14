@@ -551,7 +551,7 @@ impl Workspace {
                 }
             }
             "error" | "history" | "rows" | "permissions" | "plugin.look" | "attachment.file"
-            | "sessions" | "sent" => {
+            | "sessions" | "sent" | "rewound" => {
                 if kind == "error"
                     && event["command"] == "open"
                     && !self.watching.iter().any(|key| key == id)
@@ -566,12 +566,12 @@ impl Workspace {
                     if let Some(resume) = event.get("resume") {
                         view.resume = resume.clone();
                     }
-                    if matches!(kind, "error" | "sent" | "sessions") {
+                    if matches!(kind, "error" | "sent" | "sessions" | "rewound") {
                         view.composer
                             .update(cx, |v, cx| v.event(&event, window, cx));
                     }
                     if let Some(chat) = &view.chat
-                        && !matches!(kind, "sent" | "sessions")
+                        && !matches!(kind, "sent" | "sessions" | "rewound")
                     {
                         chat.update(cx, |v, cx| v.event(&event, cx));
                     }
@@ -735,6 +735,9 @@ impl Workspace {
                 chat
             })
         });
+        if let Some(chat) = &chat {
+            composer.update(cx, |v, _| v.set_chat(chat.downgrade()));
+        }
         Tab {
             cwd: cwd.into(),
             page: Page::Conversation(Conversation {

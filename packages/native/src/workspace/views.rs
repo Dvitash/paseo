@@ -822,6 +822,12 @@ impl Render for Workspace {
                 {
                     s.dismiss(w, c);
                     c.stop_propagation();
+                } else if event.keystroke.key == "escape"
+                    && s.focus.is_focused(w)
+                    && let Some(view) = s.active_conversation()
+                {
+                    // The composer counts its own Escapes while it has focus.
+                    view.composer.update(c, |v, c| v.escape(w, c));
                 }
             }))
             .on_action(

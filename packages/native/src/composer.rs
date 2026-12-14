@@ -2,20 +2,22 @@ mod files;
 mod pills;
 pub(crate) use files::FileInput;
 pub(crate) use pills::sent_pills;
+use std::collections::HashMap;
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, App, ClipboardEntry, ContentMask, Context, Corner, Div, Entity,
     EntityInputHandler, ExternalPaths, Focusable, ImageFormat, KeyDownEvent, MouseButton,
     PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, Stateful, TextRun,
-    UniformListScrollHandle, Window, anchored, canvas, deferred, div, ease_out_quint, point,
-    prelude::*, rgb, uniform_list,
+    UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div, ease_out_quint,
+    point, prelude::*, rgb, uniform_list,
 };
 use gpui_component::{
+    RopeExt,
     input::{self, Input, InputEvent, InputState},
     scroll::ScrollableElement,
     tooltip::Tooltip,
@@ -26,6 +28,7 @@ use tempfile::TempPath;
 use url::Url;
 
 use crate::bridge::Sender;
+use crate::chat::Chat;
 use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
     ACCENT, AMBER, BG, BORDER, BUBBLE, DANGER, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SIDE,
@@ -36,6 +39,9 @@ const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /
 const MAX_WIDTH: f32 = 820.;
 const TEXT_SIZE: f32 = 16.;
 const ROW_HEIGHT: f32 = 36.;
+// omp's TUI window: a second Escape within it opens rewind, and Escapes
+// within it after opening don't close the picker straight away.
+const DOUBLE_ESCAPE: Duration = Duration::from_millis(500);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,7 +148,7 @@ impl ModelSelection {
             }
             Menu::Effort => self.thinking = Some(choice.id),
             Menu::Mode => self.mode = Some(choice.id),
-            Menu::Resume => unreachable!(),
+            Menu::Resume | Menu::Rewind => unreachable!(),
         }
     }
 }
@@ -156,6 +162,8 @@ struct Agent {
     predictions: Vec<String>,
     #[serde(default)]
     features: Vec<Value>,
+    #[serde(default)]
+    rewind: bool,
     context_used: Option<u64>,
     context_max: Option<u64>,
     status: String,
@@ -167,6 +175,7 @@ pub(crate) enum Menu {
     Effort,
     Mode,
     Resume,
+    Rewind,
 }
 
 pub(crate) struct Choice {
@@ -503,6 +512,10 @@ pub struct Composer {
     staged: Option<ModelSelection>,
     browsing: bool,
     composing: bool,
+    chat: Option<WeakEntity<Chat>>,
+    last_escape: Option<Instant>,
+    rewind_opened: Option<Instant>,
+    rewind_texts: HashMap<String, SharedString>,
 }
 
 #[derive(Deserialize)]
@@ -565,7 +578,66 @@ impl Composer {
             staged: None,
             browsing: false,
             composing: false,
+            chat: None,
+            last_escape: None,
+            rewind_opened: None,
+            rewind_texts: HashMap::new(),
         }
+    }
+
+    pub(crate) fn set_chat(&mut self, chat: WeakEntity<Chat>) {
+        self.chat = Some(chat);
+    }
+
+    // Like omp's TUI: Escape twice on an empty composer opens the rewind picker.
+    pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let armed = self
+            .last_escape
+            .take()
+            .is_some_and(|first| now.duration_since(first) < DOUBLE_ESCAPE);
+        let eligible = !self.draft
+            && self.agent.rewind
+            && self.chat.is_some()
+            && self.pending.is_none()
+            && !self.menus.is_open()
+            && self.audio == "idle"
+            && self.context.is_none()
+            && !self.composing
+            && self.input.read(cx).text().len() == 0;
+        if !eligible {
+            return;
+        }
+        if !armed {
+            self.last_escape = Some(now);
+            return;
+        }
+        cx.stop_propagation();
+        self.open_rewind(now, window, cx);
+    }
+
+    fn open_rewind(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let targets = chat.read(cx).rewind_targets();
+        self.open_picker(Menu::Rewind, window, cx);
+        let Some(picker) = self
+            .menus
+            .picker
+            .as_mut()
+            .filter(|p| p.menu == Menu::Rewind)
+        else {
+            return;
+        };
+        self.rewind_opened = Some(now);
+        self.rewind_texts.clear();
+        for (id, text, time) in targets {
+            let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            picker.choices.push(Choice::new(&id, &title, &time));
+            self.rewind_texts.insert(id.into(), text);
+        }
+        picker.filter("");
     }
 
     pub(crate) fn input_focused(&self, window: &Window, cx: &App) -> bool {
@@ -692,6 +764,22 @@ impl Composer {
                 }
                 self.agent = agent;
             }
+            Some("rewound") => {
+                if self.pending == Some("rewind") {
+                    self.pending = None;
+                }
+                let text = event["text"].as_str().unwrap_or_default();
+                // Never overwrite a draft typed while the rewind was in flight.
+                // set_value: the field stays disabled until the next render.
+                if !text.is_empty() && self.input.read(cx).text().len() == 0 {
+                    self.input.update(cx, |input, cx| {
+                        input.set_value(text.to_owned(), window, cx);
+                        let end = input.text().offset_to_position(input.text().len());
+                        // Cursor after the text, as in omp; this also focuses the editor.
+                        input.set_cursor_position(end, window, cx);
+                    });
+                }
+            }
             Some("sent" | "created") if self.pending.is_some() => {
                 self.staged = None;
                 self.pending = None;
@@ -813,6 +901,15 @@ impl PickerHost for Composer {
     fn current_mode(&self) -> Option<&str> {
         self.mode().map(|m| m.id.as_str())
     }
+    fn escape_guarded(&self) -> bool {
+        self.menus
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.menu == Menu::Rewind)
+            && self
+                .rewind_opened
+                .is_some_and(|opened| opened.elapsed() < DOUBLE_ESCAPE)
+    }
     fn pick(&mut self, menu: Menu, choice: Choice) {
         match menu {
             Menu::Model | Menu::Effort if self.draft => self.agent.selection.pick(menu, choice),
@@ -836,6 +933,13 @@ impl PickerHost for Composer {
                 }
             }
             Menu::Mode => self.set_mode(choice.id),
+            Menu::Rewind => {
+                let text = self.rewind_texts.remove(&choice.id).unwrap_or_default();
+                self.pending = Some("rewind");
+                self.sender.send(
+                    json!({"type":"rewind", "id":self.id, "messageId":choice.id, "text":text}),
+                );
+            }
             Menu::Resume => {
                 self.pending = Some("resume");
                 self.sender.send(json!({"type":"resume", "id":self.id, "cwd":self.cwd, "provider":self.agent.selection.session_provider(), "sessionId":choice.id}));
@@ -856,10 +960,14 @@ pub(crate) trait PickerHost: Sized + 'static {
     fn current_mode(&self) -> Option<&str> {
         None
     }
+    // Swallow an Escape that would close the picker right after it opened.
+    fn escape_guarded(&self) -> bool {
+        false
+    }
     fn set_catalog(&mut self, catalog: Rc<ModelCatalog>, cx: &mut Context<Self>) {
         self.menus_mut().catalog = catalog;
         if let Some(picker) = &self.menus().picker
-            && picker.menu != Menu::Resume
+            && !matches!(picker.menu, Menu::Resume | Menu::Rewind)
         {
             let mut refreshed = self.new_picker(picker.menu);
             if let Some(provider) = &picker.provider
@@ -943,7 +1051,7 @@ pub(crate) trait PickerHost: Sized + 'static {
                     }
                 }
             }
-            Menu::Resume => {}
+            Menu::Resume | Menu::Rewind => {}
         }
         Picker {
             menu,
@@ -971,6 +1079,7 @@ pub(crate) trait PickerHost: Sized + 'static {
             Menu::Effort => "Search thinking levels...",
             Menu::Mode => "Search modes...",
             Menu::Resume => "Resume session · search by title or ID",
+            Menu::Rewind => "Rewind to before a message · search",
         };
         let mut picker = self.new_picker(menu);
         picker.filter("");
@@ -1029,7 +1138,7 @@ pub(crate) trait PickerHost: Sized + 'static {
             }
             Menu::Effort => self.effort() == Some(&choice.id),
             Menu::Mode => self.current_mode() == Some(&choice.id),
-            Menu::Resume => false,
+            Menu::Resume | Menu::Rewind => false,
         };
         div()
             .id(("composer-choice", row))
@@ -1047,6 +1156,9 @@ pub(crate) trait PickerHost: Sized + 'static {
             })
             .when(picker.menu == Menu::Mode, |el| {
                 el.child(icon("shield-check", 14.).text_color(rgb(SOFT())))
+            })
+            .when(picker.menu == Menu::Rewind, |el| {
+                el.child(icon("rotate-ccw", 14.).text_color(rgb(SOFT())))
             })
             .child(div().min_w_0().truncate().child(choice.title.clone()))
             .when(
@@ -1093,7 +1205,7 @@ pub(crate) trait PickerHost: Sized + 'static {
         let n = picker.matches.len();
         let models = picker.menu == Menu::Model;
         let width = match picker.menu {
-            Menu::Model | Menu::Resume => 560_f32,
+            Menu::Model | Menu::Resume | Menu::Rewind => 560_f32,
             Menu::Effort | Menu::Mode => 260.,
         }
         .min(window.viewport_size().width / px(1.) - 16.);
@@ -1107,6 +1219,8 @@ pub(crate) trait PickerHost: Sized + 'static {
             "Loading sessions…"
         } else if picker.menu == Menu::Resume && picker.choices.is_empty() {
             "No sessions in this workspace"
+        } else if picker.menu == Menu::Rewind && picker.choices.is_empty() {
+            "No messages to rewind to"
         } else {
             "No matches"
         };
@@ -1223,7 +1337,9 @@ pub(crate) trait PickerHost: Sized + 'static {
             .capture_action(cx.listener(|this, _: &input::MoveDown, _, cx| this.step(1, cx)))
             .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
                 cx.stop_propagation();
-                this.close_picker(window, cx);
+                if !this.escape_guarded() {
+                    this.close_picker(window, cx);
+                }
             }))
             .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
                 cx.stop_propagation();
@@ -1341,7 +1457,7 @@ pub(crate) trait PickerHost: Sized + 'static {
                 "Permission mode · Shift+Tab to cycle",
                 "shield-check",
             ),
-            Menu::Resume => unreachable!(),
+            Menu::Resume | Menu::Rewind => unreachable!(),
         };
         let open = self.menus().picker.as_ref().filter(|p| p.menu == menu);
         let show_label = match menu {
@@ -1828,6 +1944,9 @@ impl Render for Composer {
                 this.complete(false, window, cx)
             }))
             .capture_action(cx.listener(Self::cycle_mode))
+            .capture_action(
+                cx.listener(|this, _: &input::Escape, window, cx| this.escape(window, cx)),
+            )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "enter" && key.modifiers.shift && this.pending.is_none() {
@@ -2031,7 +2150,7 @@ impl Render for Composer {
             .menus
             .picker
             .as_ref()
-            .filter(|p| p.menu == Menu::Resume)
+            .filter(|p| matches!(p.menu, Menu::Resume | Menu::Rewind))
         {
             bar = bar.child(
                 div()

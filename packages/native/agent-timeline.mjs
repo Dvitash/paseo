@@ -235,7 +235,7 @@ function toolRow(item) {
 function content(item) {
   switch (item.type) {
     case "user_message":
-      return userMessage(item);
+      return { ...userMessage(item), messageId: item.messageId };
     case "assistant_message":
       return { kind: "assistant", text: item.text };
     case "reasoning":
