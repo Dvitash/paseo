@@ -94,6 +94,43 @@ impl Workspace {
         let next = current.map_or(if step > 0 { 0 } else { total - 1 }, |ix| {
             (ix as isize + step).rem_euclid(total as isize) as usize
         });
+        self.go_entry(next, w, c);
+    }
+
+    pub(super) fn jump_entry(&mut self, index: usize, w: &mut Window, c: &mut Context<Self>) {
+        let total = self.project_strip["projects"]
+            .as_array()
+            .map_or(0, Vec::len)
+            + self.adhoc.as_array().map_or(0, Vec::len);
+        if !self.projects_enabled() || index >= total {
+            c.propagate();
+            return;
+        }
+        self.go_entry(index, w, c);
+    }
+
+    /// Small keycap shown on sidebar rows while Alt is held.
+    pub(super) fn entry_hint(&self, ix: usize) -> Option<Div> {
+        (self.alt_held && self.projects_enabled() && ix < 9).then(|| {
+            div()
+                .flex_none()
+                .px(px(5.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(PANEL))
+                .text_size(px(11.))
+                .text_color(rgb(FG))
+                .child((ix + 1).to_string())
+        })
+    }
+
+    fn go_entry(&mut self, next: usize, w: &mut Window, c: &mut Context<Self>) {
+        let projects = self.project_strip["projects"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let rows = self.adhoc.as_array().map(Vec::as_slice).unwrap_or_default();
         if next < projects.len() {
             self.project_scroll.scroll_to_item(next);
             self.show_board(
@@ -239,6 +276,7 @@ impl Workspace {
                 .truncate()
                 .child(string(p, "name").to_owned()),
         )
+        .children(self.entry_hint(ix))
         .when(self.show_badges && attention > 0, |s| {
             s.child(
                 h_flex()

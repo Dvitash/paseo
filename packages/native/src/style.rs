@@ -1,6 +1,6 @@
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AssetSource, IntoElement, Pixels, Result,
-    SharedString, pulsating_between, Styled, Svg, Window, div, rgb, rgba, svg,
+    SharedString, Styled, Svg, Window, div, pulsating_between, rgb, rgba, svg,
 };
 use gpui_component::Theme;
 use std::{

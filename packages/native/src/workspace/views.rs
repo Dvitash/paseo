@@ -853,6 +853,21 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|s, _: &OpenProjects, w, c| s.show_board("board", None, false, w, c)),
             )
+            .on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, _, c| {
+                if s.alt_held != e.modifiers.alt {
+                    s.alt_held = e.modifiers.alt;
+                    c.notify();
+                }
+            }))
+            .on_action(cx.listener(|s, _: &Jump1, w, c| s.jump_entry(0, w, c)))
+            .on_action(cx.listener(|s, _: &Jump2, w, c| s.jump_entry(1, w, c)))
+            .on_action(cx.listener(|s, _: &Jump3, w, c| s.jump_entry(2, w, c)))
+            .on_action(cx.listener(|s, _: &Jump4, w, c| s.jump_entry(3, w, c)))
+            .on_action(cx.listener(|s, _: &Jump5, w, c| s.jump_entry(4, w, c)))
+            .on_action(cx.listener(|s, _: &Jump6, w, c| s.jump_entry(5, w, c)))
+            .on_action(cx.listener(|s, _: &Jump7, w, c| s.jump_entry(6, w, c)))
+            .on_action(cx.listener(|s, _: &Jump8, w, c| s.jump_entry(7, w, c)))
+            .on_action(cx.listener(|s, _: &Jump9, w, c| s.jump_entry(8, w, c)))
             .on_action(cx.listener(|s, _: &NextEntry, w, c| s.step_entry(1, w, c)))
             .on_action(cx.listener(|s, _: &PreviousEntry, w, c| s.step_entry(-1, w, c)))
             .on_action(|_: &Quit, _, cx| cx.quit())

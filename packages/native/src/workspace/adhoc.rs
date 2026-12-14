@@ -146,6 +146,14 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .child(string(entry, "title").to_owned()),
+            )
+            .children(
+                self.entry_hint(
+                    self.project_strip["projects"]
+                        .as_array()
+                        .map_or(0, Vec::len)
+                        + ix,
+                ),
             );
         let row = if terminal {
             let cwd = string(entry, "cwd").to_owned();
