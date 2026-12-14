@@ -75,19 +75,22 @@ impl Status {
     }
 
     pub(super) fn corner(self, bg: u32) -> Div {
-        // The Running disc matches the ring's outer edge so no halo shows past it.
         let size = 12.;
         let offset = px(2. - size / 2.);
-        h_flex()
+        let corner = h_flex()
             .absolute()
             .right(offset)
             .bottom(offset)
             .size(px(size))
             .rounded_full()
             .justify_center()
-            .items_center()
-            .bg(rgb(bg))
-            .child(self.mark())
+            .items_center();
+        // The spinner has no disc: it must not hide the logo behind it.
+        if self == Self::Running {
+            corner.child(self.mark())
+        } else {
+            corner.bg(rgb(bg)).child(self.mark())
+        }
     }
 }
 
