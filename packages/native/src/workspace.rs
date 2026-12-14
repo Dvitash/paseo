@@ -178,7 +178,7 @@ pub struct Workspace {
     project_scroll: ScrollHandle,
     adhoc: Value,
     adhoc_scroll: UniformListScrollHandle,
-    terminal_order: Vec<String>,
+    row_order: Vec<String>,
     pty_tabs: HashMap<String, String>,
     agents: HashMap<String, Value>,
     children: HashMap<String, Vec<usize>>,
@@ -319,7 +319,7 @@ impl Workspace {
             project_scroll: ScrollHandle::new(),
             adhoc: Value::Null,
             adhoc_scroll: UniformListScrollHandle::default(),
-            terminal_order: Vec::new(),
+            row_order: Vec::new(),
             pty_tabs: HashMap::new(),
             agents: HashMap::new(),
             children: HashMap::new(),
@@ -566,7 +566,7 @@ impl Workspace {
             }
             "adhoc" => {
                 self.adhoc = event["rows"].take();
-                adhoc::order_terminals(&mut self.adhoc, &self.terminal_order);
+                adhoc::order_rows(&mut self.adhoc, &self.row_order);
             }
             "terminal.bound" => {
                 if self.tabs.contains_key(id) {
@@ -744,13 +744,13 @@ impl Workspace {
         self.show_status = prefs["status"] != false;
         self.sidebar_hidden = prefs["hidden"] == true;
         self.explorer_open = prefs["explorer"] == true;
-        self.terminal_order = prefs["terminalOrder"]
+        self.row_order = prefs["rowOrder"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|id| id.as_str().map(str::to_owned))
             .collect();
-        adhoc::order_terminals(&mut self.adhoc, &self.terminal_order);
+        adhoc::order_rows(&mut self.adhoc, &self.row_order);
         if let Some(ratio) = prefs["orchestratorRatio"].as_f64()
             && ratio > 0.
             && ratio < 1.
@@ -837,7 +837,7 @@ impl Workspace {
             "display":{
                 "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
                 "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom(),
-                "orchestratorRatio":self.orchestrator_ratio,"terminalOrder":self.terminal_order
+                "orchestratorRatio":self.orchestrator_ratio,"rowOrder":self.row_order
             }
         }));
     }
