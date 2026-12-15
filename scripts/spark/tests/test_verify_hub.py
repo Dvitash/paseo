@@ -957,8 +957,43 @@ class Tabs(Hub):
             'prompt = Path(args[args.index("--prompt-file") + 1]).read_text()\n'
             'with (home / "sent").open("a") as log: print(json.dumps([args[:-2], prompt]), file=log)\n')
         cli.chmod(0o755)
+        if session:
+            self.verify("start", "a", "--title", "Door", "--worktree", str(self.main))
+            self.verify("checked", "a", "--", "git", "diff", "--check", "HEAD")
         self.verify("ready", "a", "--title", "Door", "--change", "A brighter handle", "--test", "Open the door",
                     "--worktree", str(self.main), session=session)
+
+    def test_approval_without_lander_reaches_idle_owner_once(self):
+        owner = self.paseo_record(1, "spawn", persistence={"nativeHandle": str(self.session)})
+        self.paseo_record(2, "slice")
+        self.ready_for_feedback()
+        before = self.board_file()
+        (self.home / "reject").touch()
+        self.assertIn("send rejected", self.verify("approve", "--notify", "a", check=False).stderr)
+        self.assertEqual(self.board_file(), before)
+        (self.home / "reject").unlink()
+        self.verify("approve", "--notify", "--land", "pr", "a", "Keep the title", session=False)
+        self.assertEqual(self.board_file()["slices"][0]["landing"]["state"], "handed")
+        self.assertNotEqual(self.verify("approve", "--notify", "a", check=False).returncode, 0)
+        self.verify("land-pending")
+        self.assertEqual(json.loads(self.verify("notify-claim", "--session-file", str(self.session)).stdout), [])
+        args, prompt = json.loads((self.home / "sent").read_text())
+        self.assertEqual(args[1], owner)
+        self.assertIn("pull request", prompt)
+        self.assertIn("Keep the title", prompt)
+        self.assertIn("verify merged a", prompt)
+
+    def test_land_pending_recovers_unclaimed_approval_for_stored_chat(self):
+        owner = self.paseo_record(1, "slice", lastStatus="closed", persistence={"nativeHandle": str(self.session)})
+        self.ready_for_feedback()
+        self.env["VERIFY_BACKEND"] = "tern"
+        self.verify("approve", "--notify", "a")
+        self.env["VERIFY_BACKEND"] = "paseo"
+        self.verify("land-pending")
+        self.verify("land-pending")
+        args, _ = json.loads((self.home / "sent").read_text())
+        self.assertEqual(args[1], owner)
+        self.assertEqual(self.board_file()["slices"][0]["notify"], "sent")
 
     def test_feedback_steers_the_idle_spawn_once_by_session_not_slice_label(self):
         owner = self.paseo_record(1, "spawn", persistence={"nativeHandle": str(self.session)})
