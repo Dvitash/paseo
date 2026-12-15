@@ -144,6 +144,7 @@ fn yes(v: &Value) -> bool {
 fn tone(status: &str) -> u32 {
     match status {
         "working" | "running" | "landing" => BLUE(),
+        "checking" => 0xc4abed,
         "approved" | "landed" | "ready" | "success" => GREEN(),
         "needs" | "asking" | "blocked" => AMBER(),
         "stalled" | "failed" | "error" => RED(),
@@ -1246,7 +1247,11 @@ impl Plugins {
                     .flex_none()
                     .text_size(text_px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(div().text_color(rgb(style::GREEN())).child(format!("+{add}")))
+                    .child(
+                        div()
+                            .text_color(rgb(style::GREEN()))
+                            .child(format!("+{add}")),
+                    )
                     .child(div().text_color(rgb(RED())).child(format!("−{del}"))),
             );
         }
@@ -1341,6 +1346,7 @@ impl Plugins {
         }
         if !sl["agent"].is_string()
             && !yes(&sl["ready"])
+            && !yes(&sl["checking"])
             && !yes(&sl["merged"])
             && let Some(pane) = sl["pane"].as_str()
         {
@@ -1560,7 +1566,7 @@ impl Plugins {
                     .bg(rgb(style::BG()))
                     .rounded_md()
                     .p_3()
-                    .child(files.update(cx, |f, c| f.field(self.pending.is_some(), c))),
+                    .child(files.update(cx, |f, c| f.field(self.pending.is_some(), None, c))),
             );
         } else if let Some(editor) = &form.editor {
             view = view.child(Input::new(editor));

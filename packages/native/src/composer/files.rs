@@ -353,7 +353,14 @@ impl FileInput {
         });
     }
 
-    pub(crate) fn field(&self, disabled: bool, cx: &mut Context<Self>) -> Div {
+    // `overlay` is painted inside the input's own box, so range bounds match
+    // the text even when an attachment strip sits above it.
+    pub(crate) fn field(
+        &self,
+        disabled: bool,
+        overlay: Option<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let positions = if self.slots.is_empty() {
             Positions::default()
         } else {
@@ -462,7 +469,8 @@ impl FileInput {
             )
             .when(!entries.is_empty(), |d| {
                 d.child(pills::layer(self.input.clone(), entries))
-            });
+            })
+            .children(overlay);
         body.when(!disabled, |d| {
             d.on_drop(cx.listener(|s, files: &ExternalPaths, w, c| {
                 c.stop_propagation();

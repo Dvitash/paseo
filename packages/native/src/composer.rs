@@ -2101,11 +2101,8 @@ impl Render for Composer {
                     this.input
                         .update(cx, |input, cx| input.replace("\n", window, cx));
                 }
-            }))
-            .child(
-                self.files
-                    .update(cx, |files, c| files.field(self.pending.is_some(), c)),
-            );
+            }));
+        let mut overlay: Option<gpui::AnyElement> = None;
         if len == 0 {
             // The stock placeholder is shaped as one unwrapped line. A separate
             // layer lets long predictions and the prompt wrap in narrow splits.
@@ -2143,11 +2140,16 @@ impl Render for Composer {
                     .to_owned()
             };
             if !suffix.is_empty() {
-                editor = editor.child(ghost(self.input.clone(), suffix.into(), cycle));
+                overlay = Some(ghost(self.input.clone(), suffix.into(), cycle).into_any_element());
             }
         } else if let Some(suffix) = word {
-            editor = editor.child(ghost(self.input.clone(), suffix.into(), false));
+            overlay = Some(ghost(self.input.clone(), suffix.into(), false).into_any_element());
         }
+        let pending = self.pending.is_some();
+        editor = editor.child(
+            self.files
+                .update(cx, |files, c| files.field(pending, overlay, c)),
+        );
         let mut body = div()
             .id("composer")
             .w_full()

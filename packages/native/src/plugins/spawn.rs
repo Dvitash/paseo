@@ -152,7 +152,7 @@ impl Render for SlicePrompt {
         let Some(owner) = self.owner.upgrade() else {
             return div();
         };
-        let field = self.files.update(cx, |f, c| f.field(self.sending, c));
+        let field = self.files.update(cx, |f, c| f.field(self.sending, None, c));
         let board = &owner.read(cx).board;
         let (icon, heading, subject, action, sending_label) = match &self.kind {
             PromptKind::Spawn => (
@@ -189,10 +189,12 @@ impl Render for SlicePrompt {
                     .border_1()
                     .border_color(rgb(style::BUBBLE()))
                     .p_3()
-                    .on_action(cx.listener(|s, _: &crate::composer::OpenModelPicker, w, c| {
-                        c.stop_propagation();
-                        s.toggle_model_picker(w, c);
-                    }))
+                    .on_action(
+                        cx.listener(|s, _: &crate::composer::OpenModelPicker, w, c| {
+                            c.stop_propagation();
+                            s.toggle_model_picker(w, c);
+                        }),
+                    )
                     .capture_action(cx.listener(|s, _: &input::Enter, w, c| {
                         if s.editor
                             .update(c, |i, c| i.marked_text_range(w, c).is_none())
