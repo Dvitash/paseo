@@ -739,6 +739,14 @@ async function handle(command) {
       emit({ type: "forkDraft", id, attachment: result.attachment });
       return;
     }
+    case "word": {
+      // Ghost-text completion is best effort: an older daemon or a timeout just shows nothing.
+      const suffix = await core
+        .completeWord(command.before, command.prefix, command.accepted)
+        .catch(() => null);
+      if (command.accepted === undefined) emit({ type: "word", id, draft: command.draft, suffix });
+      return;
+    }
     case "read":
       return core.clearAgentAttention(id);
     case "stop":

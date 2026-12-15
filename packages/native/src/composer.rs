@@ -518,6 +518,41 @@ pub struct Composer {
     last_escape: Option<Instant>,
     rewind_opened: Option<Instant>,
     rewind_texts: HashMap<String, SharedString>,
+    // OMP's n-gram word completion, served by the daemon.
+    word: Option<Word>,
+    word_task: Option<gpui::Task<()>>,
+}
+
+struct Word {
+    draft: String,
+    suffix: String,
+}
+
+// Mirrors the web composer's wordQuery: a partial prose word at the end of the draft,
+// outside code spans and slash commands.
+fn word_query(text: &str) -> Option<(String, String)> {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| {
+            c.is_alphabetic() || c == '\'' || ('\u{300}'..='\u{36f}').contains(&c)
+        })
+        .last()?
+        .0;
+    let (before, prefix) = text.split_at(start);
+    if prefix.chars().count() > 128
+        || before
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '"' | '“'))
+        || before.matches('`').count() % 2 == 1
+        || text.trim_start().starts_with('/')
+    {
+        return None;
+    }
+    let skip = before.chars().count().saturating_sub(2000);
+    let before = before.chars().skip(skip).collect();
+    Some((before, prefix.to_owned()))
 }
 
 #[derive(Deserialize)]
@@ -549,11 +584,14 @@ impl Composer {
         cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.notice = None;
+                this.request_word(cx);
             }
             cx.notify();
         })
         .detach();
         Self {
+            word: None,
+            word_task: None,
             id,
             cwd,
             draft,
@@ -765,6 +803,16 @@ impl Composer {
                     self.staged = None;
                 }
                 self.agent = agent;
+            }
+            Some("word") => {
+                self.word = event["suffix"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|suffix| Word {
+                        draft: event["draft"].as_str().unwrap_or_default().to_owned(),
+                        suffix: suffix.to_owned(),
+                    });
+                cx.notify();
             }
             Some("rewound") => {
                 if self.pending == Some("rewind") {
@@ -1672,17 +1720,80 @@ impl Composer {
         None
     }
 
-    fn complete(&mut self, tab: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((ix, cycle)) = self.prediction(window, cx)
-            && (tab || !cycle)
-        {
-            let choice = &self.agent.predictions[ix];
-            self.input.update(cx, |input, cx| {
-                let end = input.text().chars().map(char::len_utf16).sum();
-                input.replace_text_in_range(Some(0..end), choice, window, cx);
+    // Debounce 35 ms like the web composer, then ask the daemon for the word's rest.
+    fn request_word(&mut self, cx: &mut Context<Self>) {
+        self.word_task = None;
+        let input = self.input.read(cx);
+        let text = input.value().to_string();
+        let query = (input.cursor() == input.text().len())
+            .then(|| word_query(&text))
+            .flatten();
+        let Some((before, prefix)) = query else {
+            self.word = None;
+            return;
+        };
+        self.word_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(35))
+                .await;
+            let _ = this.update(cx, |this, _| {
+                this.sender.send(json!({
+                    "type": "word", "id": this.id,
+                    "before": before, "prefix": prefix, "draft": text,
+                }));
             });
-            cx.stop_propagation();
+        }));
+    }
+
+    // The daemon's suffix, while the draft is still exactly what it was asked about.
+    fn word_suffix(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let word = self.word.as_ref()?;
+        let input = self.input.read(cx);
+        if self.pending.is_some()
+            || self.composing
+            || input.cursor() != input.text().len()
+            || input.value().as_str() != word.draft
+            || word_query(&word.draft).is_none()
+            || !self.input.update(cx, |state, cx| {
+                state.marked_text_range(window, cx).is_none()
+                    && state
+                        .selected_text_range(true, window, cx)
+                        .is_some_and(|s| s.range.is_empty())
+            })
+        {
+            return None;
         }
+        Some(word.suffix.clone())
+    }
+
+    fn complete(&mut self, tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((ix, cycle)) = self.prediction(window, cx) {
+            if tab || !cycle {
+                let choice = &self.agent.predictions[ix];
+                self.input.update(cx, |input, cx| {
+                    let end = input.text().chars().map(char::len_utf16).sum();
+                    input.replace_text_in_range(Some(0..end), choice, window, cx);
+                });
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let Some(suffix) = self.word_suffix(window, cx) else {
+            return;
+        };
+        let Some(word) = self.word.take() else { return };
+        if let Some((before, prefix)) = word_query(&word.draft) {
+            self.sender.send(json!({
+                "type": "word", "id": self.id,
+                "before": before, "prefix": prefix, "accepted": suffix,
+            }));
+        }
+        let inserted = if tab { format!("{suffix} ") } else { suffix };
+        self.input.update(cx, |input, cx| {
+            let end: usize = input.text().chars().map(char::len_utf16).sum();
+            input.replace_text_in_range(Some(end..end), &inserted, window, cx);
+        });
+        cx.stop_propagation();
     }
 }
 
@@ -1845,6 +1956,18 @@ mod picker_tests {
         assert_eq!(request, json!({"provider":"router", "model":"auto"}));
         assert_eq!(draft.session_provider(), "omp");
     }
+
+    #[test]
+    fn word_query_matches_the_web_composer() {
+        let q = |t: &str| word_query(t).map(|(b, p)| (b, p));
+        assert_eq!(q("run the té"), Some(("run the ".into(), "té".into())));
+        assert_eq!(q("te"), Some((String::new(), "te".into())));
+        assert_eq!(q("(te"), Some(("(".into(), "te".into())));
+        assert_eq!(q("run the "), None);
+        assert_eq!(q("/mod"), None);
+        assert_eq!(q("`foo te"), None);
+        assert_eq!(q("a.b"), None);
+    }
 }
 
 fn remove_button(ix: usize) -> Stateful<Div> {
@@ -1929,6 +2052,11 @@ impl Render for Composer {
         let focused = self.input_focused(window, cx);
         let ready = self.ready(cx);
         let prediction = self.prediction(window, cx);
+        let word = if prediction.is_none() {
+            self.word_suffix(window, cx)
+        } else {
+            None
+        };
         let len = self.input.read(cx).text().len();
         let has_mode =
             (!self.draft || self.model().is_some() || self.agent.selection.mode.is_some())
@@ -2017,6 +2145,8 @@ impl Render for Composer {
             if !suffix.is_empty() {
                 editor = editor.child(ghost(self.input.clone(), suffix.into(), cycle));
             }
+        } else if let Some(suffix) = word {
+            editor = editor.child(ghost(self.input.clone(), suffix.into(), false));
         }
         let mut body = div()
             .id("composer")

@@ -552,7 +552,7 @@ impl Workspace {
                 }
             }
             "error" | "history" | "rows" | "permissions" | "plugin.look" | "attachment.file"
-            | "sessions" | "sent" | "rewound" => {
+            | "sessions" | "sent" | "rewound" | "word" => {
                 if kind == "error"
                     && event["command"] == "open"
                     && !self.watching.iter().any(|key| key == id)
@@ -567,12 +567,12 @@ impl Workspace {
                     if let Some(resume) = event.get("resume") {
                         view.resume = resume.clone();
                     }
-                    if matches!(kind, "error" | "sent" | "sessions" | "rewound") {
+                    if matches!(kind, "error" | "sent" | "sessions" | "rewound" | "word") {
                         view.composer
                             .update(cx, |v, cx| v.event(&event, window, cx));
                     }
                     if let Some(chat) = &view.chat
-                        && !matches!(kind, "sent" | "sessions" | "rewound")
+                        && !matches!(kind, "sent" | "sessions" | "rewound" | "word")
                     {
                         chat.update(cx, |v, cx| v.event(&event, cx));
                     }
