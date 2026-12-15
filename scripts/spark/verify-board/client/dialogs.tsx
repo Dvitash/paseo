@@ -1,11 +1,11 @@
 /* oxlint-disable no-nested-ternary, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop, react/no-array-index-key */
 import { useRpc } from "@getpaseo/plugin/client";
-import { copyText, Markdown, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { copyText, Markdown, TextInput } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { View } from "react-native";
 import type { Board } from "../shared/board";
-import { diffMeta, diffPatch, notesRead, notesWrite } from "../shared/rpc";
+import { notesRead, notesWrite } from "../shared/rpc";
 import { boardName, MODELS, oneLine, THINKING } from "./model";
 import { reloadRetry } from "./reload";
 import { BoardModal, Btn, Row, T, useBoard, type ChatTarget, type PromptSpec } from "./ui";
@@ -158,85 +158,6 @@ export function CommandModal({
         />
         <Btn label="Close" onPress={onClose} />
       </Row>
-    </BoardModal>
-  );
-}
-
-export function DiffModal({
-  repo,
-  id,
-  title,
-  onClose,
-}: {
-  repo: string;
-  id: string;
-  title: string;
-  onClose(): void;
-}) {
-  const { theme } = useBoard();
-  const readMeta = useRpc(diffMeta);
-  const readPatch = useRpc(diffPatch);
-  const meta = useQuery({
-    queryKey: ["verify-board", "diff", repo, id],
-    queryFn: () => readMeta({ repo, id }),
-    ...reloadRetry(3),
-  });
-  const [file, setFile] = useState<string | null>(null);
-  const shown = file ?? meta.data?.files[0]?.path ?? null;
-  const patch = useQuery({
-    queryKey: ["verify-board", "patch", repo, id, shown],
-    queryFn: () => readPatch({ repo, id, path: shown ?? "" }),
-    enabled: shown !== null,
-    ...reloadRetry(3),
-  });
-  const lineColor = (line: string) =>
-    line.startsWith("+") && !line.startsWith("+++")
-      ? theme.colors.statusSuccess
-      : line.startsWith("-") && !line.startsWith("---")
-        ? theme.colors.statusDanger
-        : line.startsWith("@@")
-          ? theme.colors.accent
-          : theme.colors.foregroundMuted;
-  return (
-    <BoardModal title={`Diff · ${title}`} onClose={onClose}>
-      {meta.isError ? <T>{String(meta.error)}</T> : null}
-      {meta.data ? (
-        <T muted size={12}>
-          {meta.data.range}
-        </T>
-      ) : null}
-      <View style={{ gap: 2 }}>
-        {(meta.data?.files ?? []).map((f) => (
-          <Row key={f.path}>
-            <Btn
-              small
-              on={f.path === shown}
-              label={f.path.split("/").pop() ?? f.path}
-              onPress={() => setFile(f.path)}
-            />
-            <T
-              muted
-              size={11}
-              lines={1}
-              style={{ flex: 1 }}
-            >{`${f.new ? "new · " : ""}+${f.add ?? 0} −${f.del ?? 0} · ${f.path}`}</T>
-          </Row>
-        ))}
-      </View>
-      {patch.data ? (
-        <ScrollView horizontal>
-          <View>
-            {patch.data.patch.split("\n").map((line, i) => (
-              <T key={i} size={11.5} color={lineColor(line)} style={{ fontFamily: "monospace" }}>
-                {line || " "}
-              </T>
-            ))}
-            {patch.data.cut ? <T muted>… cut</T> : null}
-          </View>
-        </ScrollView>
-      ) : shown ? (
-        <T muted>Loading…</T>
-      ) : null}
     </BoardModal>
   );
 }

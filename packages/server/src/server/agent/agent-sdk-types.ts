@@ -254,6 +254,21 @@ export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
 }
 
+/** A steer the provider accepted but has not delivered into the conversation yet. */
+export interface PendingSteer {
+  /** The client message id it was sent with. */
+  messageId: string;
+  text: string;
+  /** "steering" waits for the next boundary; "forcing" is being delivered now. */
+  state: "steering" | "forcing";
+}
+
+/** forced: message ids delivered now. Empty with a reason when nothing was delivered. */
+export interface ForceSteerResult {
+  forced: string[];
+  reason?: "none_pending" | "unsupported" | "inactive";
+}
+
 export interface AgentUsage {
   inputTokens?: number;
   cachedInputTokens?: number;
@@ -536,6 +551,12 @@ export type AgentStreamEvent =
       type: "composer_predictions";
       provider: AgentProvider;
       choices: string[] | null;
+    }
+  | {
+      /** Full replacement of the steers awaiting delivery, oldest first. Never in the timeline. */
+      type: "pending_steers";
+      provider: AgentProvider;
+      steers: PendingSteer[];
     }
   | {
       /**
@@ -874,6 +895,14 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
+  /**
+   * Interrupt the running turn now and deliver every pending steer (OMP's empty Enter). Delivers
+   * each steer at most once: with none pending it answers `none_pending` and interrupts nothing.
+   * Providers that set `capabilities.supportsForcedSteer` implement it and emit `pending_steers`.
+   * With `messageId`, it forces only while that steer is still pending, never other queued work
+   * alone.
+   */
+  forceSteer?(options?: { messageId?: string }): Promise<ForceSteerResult>;
   subscribe(callback: (event: AgentStreamEvent) => void): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;

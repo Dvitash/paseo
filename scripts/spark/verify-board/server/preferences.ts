@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   DESKTOP_AUDIO_LIMIT,
+  DesktopAlertsSchema,
   DesktopAudioSchema,
   DesktopSettingsSchema,
   type DesktopSettings,
@@ -23,11 +24,13 @@ const StoredSettings = DesktopSettingsSchema.extend({
     .extend({ file: z.enum(SOUNDS) })
     .nullable(),
 });
-const SettingsFile = StoredSettings.partial();
+// Files written before an alert kind existed lack it; it stays on.
+const SettingsFile = StoredSettings.extend({ alerts: DesktopAlertsSchema.partial() }).partial();
 type Stored = z.infer<typeof StoredSettings>;
 const DEFAULTS = {
   sound: true,
   notifications: true,
+  alerts: { completion: true, blocked: true, decisions: true, permissions: true },
   pinned: [],
   compact: false,
   alphabetical: false,
@@ -93,7 +96,8 @@ function matches(name: string, bytes: Buffer): boolean {
 async function load(): Promise<Stored> {
   const bytes = await read(SETTINGS);
   if (!bytes) return DEFAULTS;
-  return { ...DEFAULTS, ...SettingsFile.parse(JSON.parse(bytes.toString("utf8"))) };
+  const file = SettingsFile.parse(JSON.parse(bytes.toString("utf8")));
+  return { ...DEFAULTS, ...file, alerts: { ...DEFAULTS.alerts, ...file.alerts } };
 }
 
 async function snapshot(settings: Stored): Promise<DesktopSettings> {
@@ -109,9 +113,9 @@ async function snapshot(settings: Stored): Promise<DesktopSettings> {
   return { ...settings, audio: null };
 }
 
-async function save({ pin, audio, ...flags }: DesktopUpdate): Promise<Stored> {
+async function save({ pin, audio, alerts, ...flags }: DesktopUpdate): Promise<Stored> {
   const previous = await load();
-  const next = { ...previous, ...flags };
+  const next = { ...previous, ...flags, alerts: { ...previous.alerts, ...alerts } };
   if (pin) {
     const pinned = new Set(previous.pinned);
     if (pin.pinned) pinned.add(pin.repo);

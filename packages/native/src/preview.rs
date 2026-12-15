@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -22,6 +23,19 @@ use crate::{pip, story::Story, video::Video, workspace::Workspace};
 
 const TEXT_LIMIT: usize = 128 * 1024;
 pub const IMAGE_LIMIT: u64 = 50 * 1024 * 1024;
+/// Height an annotation adds around the picture: its toolbar and note row.
+pub(crate) const ANNOTATION_CHROME: f32 = 112.;
+
+/// What an annotation draws on: a still image, or the paused video frame.
+pub(crate) enum Picture {
+    Image(Arc<RenderImage>),
+    Video(crate::video::Still),
+}
+
+/// Builds the annotation view that replaces the viewer's body. The board
+/// supplies it for media it can route feedback for; the viewer stays generic.
+pub(crate) type Annotate =
+    Rc<dyn Fn(Picture, WeakEntity<Viewer>, &mut Window, &mut App) -> AnyView>;
 
 pub struct Preview {
     name: SharedString,
@@ -328,6 +342,9 @@ pub(crate) struct Viewer {
     focus: FocusHandle,
     zoom: f32,
     scroll: ScrollHandle,
+    annotate: Option<Annotate>,
+    annotation: Option<AnyView>,
+    notice: Option<SharedString>,
 }
 
 impl Viewer {
@@ -368,6 +385,9 @@ impl Viewer {
                 zoom: 1.,
                 editor: None,
                 scroll: ScrollHandle::default(),
+                annotate: None,
+                annotation: None,
+                notice: None,
             }
         });
         let weak = viewer.downgrade();
@@ -477,11 +497,59 @@ impl Viewer {
         });
     }
 
-    pub fn video(name: SharedString, url: String, window: &mut Window, cx: &mut App) {
+    pub fn video(
+        name: SharedString,
+        url: String,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> WeakEntity<Self> {
         let player = Video::new(url, window, cx);
         let preview =
             cx.new(|cx| Preview::new_content(name, "Video".into(), Content::Video(player), cx));
-        Self::open(preview, window, cx);
+        Self::open(preview, window, cx)
+    }
+
+    /// Offers the Annotate button for this viewer's image or video.
+    pub(crate) fn allow_annotation(&mut self, annotate: Annotate, cx: &mut Context<Self>) {
+        self.annotate = Some(annotate);
+        cx.notify();
+    }
+
+    pub(crate) fn annotation(&self) -> Option<&AnyView> {
+        self.annotation.as_ref()
+    }
+
+    /// Leaves annotation; `notice` replaces the subtitle, e.g. where it went.
+    pub(crate) fn end_annotation(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
+        self.annotation = None;
+        self.notice = notice;
+        cx.notify();
+    }
+
+    fn picture(&self, cx: &App) -> Option<Picture> {
+        match &self.preview.read(cx).content {
+            Content::Image(image) => Some(Picture::Image(image.clone())),
+            Content::Video(video) => video.read(cx).still().map(Picture::Video),
+            _ => None,
+        }
+    }
+
+    fn start_annotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(annotate) = self.annotate.clone() else {
+            return;
+        };
+        let Some(picture) = self.picture(cx) else {
+            return;
+        };
+        // Freeze the video on the annotated frame; its timestamp goes with the note.
+        if let Content::Video(video) = &self.preview.read(cx).content {
+            video.read(cx).pause();
+        }
+        self.zoom = 1.;
+        self.scroll = ScrollHandle::default();
+        self.notice = None;
+        self.annotation = Some(annotate(picture, cx.weak_entity(), window, cx));
+        cx.notify();
     }
 
     pub(crate) fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -509,6 +577,7 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = self.preview.read(cx);
         let is_story = matches!(preview.content, Content::Story(_));
+        let annotating = self.annotation.is_some();
         let mut header = h_flex().flex_1().min_w_0().gap(space_px(8.)).child(
             v_flex()
                 .flex_1()
@@ -523,10 +592,24 @@ impl Render for Viewer {
                     div()
                         .truncate()
                         .text_size(text_px(12.))
-                        .text_color(rgb(SOFT()))
-                        .child(preview.subtitle.clone()),
+                        .text_color(rgb(if self.notice.is_some() {
+                            ACCENT()
+                        } else {
+                            SOFT()
+                        }))
+                        .child(
+                            self.notice
+                                .clone()
+                                .unwrap_or_else(|| preview.subtitle.clone()),
+                        ),
                 ),
         );
+        if self.annotate.is_some() && !annotating && self.picture(cx).is_some() {
+            header = header.child(
+                button("pencil", "Annotate and send to the worker")
+                    .on_click(cx.listener(|this, _, w, cx| this.start_annotation(w, cx))),
+            );
+        }
         if let Some(path) = preview.source.clone() {
             header = header.child(
                 button("external-link", "Open in system viewer")
@@ -535,6 +618,9 @@ impl Render for Viewer {
         }
         let viewport = window.viewport_size();
         let (ratio, min_width, extra) = match &preview.content {
+            Content::Video(video) if annotating => {
+                (video.read(cx).aspect_ratio(), 560., ANNOTATION_CHROME)
+            }
             Content::Video(video) => (
                 video.read(cx).aspect_ratio(),
                 350.,
@@ -542,7 +628,12 @@ impl Render for Viewer {
             ),
             Content::Image(image) => {
                 let size = image.size(0);
-                (size.width.0 as f32 / size.height.0 as f32, 330., 0.)
+                let ratio = size.width.0 as f32 / size.height.0 as f32;
+                if annotating {
+                    (ratio, 560., ANNOTATION_CHROME)
+                } else {
+                    (ratio, 330., 0.)
+                }
             }
             _ => (16. / 9., 330., 0.),
         };
@@ -559,6 +650,7 @@ impl Render for Viewer {
             ),
         };
         let body = match &preview.content {
+            _ if let Some(view) = &self.annotation => view.clone().into_any_element(),
             Content::Story(story) => story.clone().into_any_element(),
             Content::Video(video) | Content::Audio(video) => video.clone().into_any_element(),
             Content::Poster(image) => img(image.clone())

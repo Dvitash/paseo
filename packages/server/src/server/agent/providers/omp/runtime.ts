@@ -85,6 +85,11 @@ export interface OmpRuntimeSession {
     message: string,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
   ): Promise<void>;
+  /**
+   * OMP's empty Enter: abort the streaming turn and deliver the queued steers in its
+   * continuation. Ordered behind earlier input; `false` when OMP had nothing to deliver.
+   */
+  abortAndDeliverQueue(): Promise<boolean>;
   /** Continue the conversation without a user message, as OMP's continue shortcut does. */
   resume(): Promise<void>;
   handoff(customInstructions?: string): Promise<void>;

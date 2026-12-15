@@ -1,15 +1,13 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   act,
-  readDiffMeta,
-  readDiffPatch,
-  readHistory,
   readNotes,
   readPrChecks,
   refreshGameIcons,
   tendHubs,
   writeNotes,
 } from "./server/board";
+import { readDoctor } from "./server/doctor";
 import { run, VERIFY } from "./server/exec";
 import { readAudio, readImage } from "./server/media";
 import { readOmpAgentTitles, readOmpDefaultModel } from "./server/omp-meta";
@@ -20,8 +18,7 @@ import {
   boardWatch,
   desktopUpdate,
   desktopWatch,
-  diffMeta,
-  diffPatch,
+  doctorReport,
   gameIcons,
   mediaAudio,
   mediaImage,
@@ -31,7 +28,6 @@ import {
   ompAgentTitles,
   ompDefaultModel,
   ompRouteChat,
-  sliceHistory,
 } from "./shared/rpc";
 
 export default function contribute(server: PluginServerContext) {
@@ -75,11 +71,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(gameIcons, refreshGameIcons);
   server.handle(mediaImage, readImage);
   server.handle(mediaAudio, readAudio);
-  server.handle(diffMeta, readDiffMeta);
-  server.handle(diffPatch, readDiffPatch);
   server.handle(notesRead, readNotes);
   server.handle(notesWrite, writeNotes);
-  server.handle(sliceHistory, readHistory);
   server.handle(prChecks, readPrChecks);
   server.handle(ompRouteChat, async (input) => {
     const result = await run(VERIFY, ["route-chat"], {
@@ -91,6 +84,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(ompDefaultModel, readOmpDefaultModel);
   server.handle(ompAgentTitles, readOmpAgentTitles);
+  server.handle(doctorReport, (input) => readDoctor(input));
   const stopTending = tendHubs(server);
   return () => {
     stopTending();

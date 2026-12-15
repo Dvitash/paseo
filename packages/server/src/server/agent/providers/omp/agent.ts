@@ -45,6 +45,8 @@ import {
   type ProviderRefreshContext,
   type SteerActiveTurnOptions,
   type SteerResult,
+  type ForceSteerResult,
+  type PendingSteer,
   type ToolCallDetail,
   type ConversationRewindCut,
   RewindNotAppliedError,
@@ -163,6 +165,7 @@ const OMP_CORE_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindConversation: true,
   supportsRewindFiles: false,
   supportsRewindBoth: false,
+  supportsForcedSteer: true,
 };
 
 export interface OmpAgentClientOptions {
@@ -848,6 +851,18 @@ export class OmpAgentSession implements AgentSession {
   private readonly backgroundJobKillRequestIds = new Set<string>();
   /** Likely next user messages from the integration extension, most likely first. */
   private composerPredictions: string[] | null = null;
+  /**
+   * Steers OMP accepted for the running turn and has not delivered yet, oldest first. `seen` is
+   * set once a queue_update lists one, so an update older than the steer cannot drop it.
+   */
+  private pendingSteers: Array<PendingSteer & { seen: boolean }> = [];
+  private publishedPendingSteers = "[]";
+  /** The aborted end of a turn whose steers are being forced, held until OMP answers. */
+  private forcedTurn: {
+    turnId: string;
+    generation: number;
+    heldEnd: OmpAgentMessage[] | null;
+  } | null = null;
 
   private readonly usageSessionKey = randomUUID();
 
@@ -1113,13 +1128,24 @@ export class OmpAgentSession implements AgentSession {
     if (this.parseSlashCommandInput(payload.text)) return { status: "unavailable" };
     const submission = this.rememberClientMessage(options.clientMessageId ?? null, payload.text);
     this.lastProviderActivityAt = Date.now();
+    // Listed before OMP sees it: the queue_update that admits it can arrive before the ack.
+    const pending = {
+      messageId: options.clientMessageId ?? randomUUID(),
+      text: payload.text,
+      state: "steering" as const,
+      seen: false,
+    };
+    this.pendingSteers.push(pending);
     try {
       await this.runtimeSession.steer(payload.text, payload.images);
     } catch (error) {
       this.forgetClientMessage(submission);
+      this.pendingSteers = this.pendingSteers.filter((steer) => steer !== pending);
+      this.publishPendingSteers();
       if (isOmpSteerTransportFailure(error)) throw error;
       return { status: "unavailable" };
     }
+    this.publishPendingSteers();
     if (this.closed || this.activeTurnId !== options.expectedTurnId)
       return { status: "unavailable" };
     if (options.clearPendingPermissions) {
@@ -1131,6 +1157,105 @@ export class OmpAgentSession implements AgentSession {
       }
     }
     return { status: "accepted" };
+  }
+
+  /**
+   * OMP's empty Enter: abort the running turn and deliver the steers still queued in its
+   * continuation. Each steer is forced at most once; a repeated, late or racing call answers
+   * `none_pending` without aborting anything.
+   */
+  async forceSteer(options?: { messageId?: string }): Promise<ForceSteerResult> {
+    const turnId = this.activeTurnId;
+    if (this.closed || !turnId) return { forced: [], reason: "inactive" };
+    const targets = this.pendingSteers.filter((steer) => steer.state === "steering");
+    // The steer this press is for was taken (or is already being forced): interrupt nothing,
+    // even if other work is still queued.
+    if (
+      targets.length === 0 ||
+      (options?.messageId && !targets.some((steer) => steer.messageId === options.messageId))
+    ) {
+      return { forced: [], reason: "none_pending" };
+    }
+    for (const steer of targets) steer.state = "forcing";
+    this.publishPendingSteers();
+    this.forcedTurn = { turnId, generation: this.agentRunGeneration, heldEnd: null };
+    let aborted: boolean;
+    try {
+      aborted = await this.runtimeSession.abortAndDeliverQueue();
+    } catch (error) {
+      // The steers stay queued for their boundary.
+      for (const steer of targets) steer.state = "steering";
+      this.publishPendingSteers();
+      this.releaseForcedTurn(turnId);
+      // An OMP too old to know the command answers it as unknown.
+      const message = error instanceof Error ? error.message : String(error);
+      if (/unknown command|unsupported command|abort_and_deliver_queue/i.test(message)) {
+        return { forced: [], reason: "unsupported" };
+      }
+      throw error;
+    }
+    if (!aborted) {
+      // The boundary won the race: OMP already took them, so nothing was interrupted.
+      this.pendingSteers = this.pendingSteers.filter((steer) => !targets.includes(steer));
+      this.publishPendingSteers();
+      this.releaseForcedTurn(turnId);
+      return { forced: [], reason: "none_pending" };
+    }
+    this.releaseForcedTurn(turnId);
+    return { forced: targets.map((steer) => steer.messageId) };
+  }
+
+  /** Completes a forced turn whose continuation never started; a started one owns the turn. */
+  private releaseForcedTurn(turnId: string): void {
+    const forced = this.forcedTurn;
+    if (forced?.turnId !== turnId) return;
+    this.forcedTurn = null;
+    if (!forced.heldEnd || this.activeTurnId !== turnId) return;
+    if (this.agentRunGeneration !== forced.generation) return;
+    void this.completeTurnAfterProviderIdle(turnId, forced.heldEnd);
+  }
+
+  /** Reconciles pending steers with OMP's queue: taken or departed ones are delivered. */
+  private handleQueueUpdate(event: Extract<OmpRuntimeEvent, { type: "queue_update" }>): void {
+    if (this.pendingSteers.length === 0) return;
+    const live = Math.min(event.liveSteered ?? 0, event.steering.length);
+    const taken = event.steering.slice(0, live);
+    const queued = event.steering.slice(live);
+    const take = (list: string[], text: string): boolean => {
+      const index = list.indexOf(text);
+      if (index < 0) return false;
+      list.splice(index, 1);
+      return true;
+    };
+    this.pendingSteers = this.pendingSteers.filter((steer) => {
+      if (take(taken, steer.text)) return false;
+      if (take(queued, steer.text)) {
+        steer.seen = true;
+        return true;
+      }
+      return !steer.seen;
+    });
+    this.publishPendingSteers();
+  }
+
+  private settlePendingSteer(messageId: string | null | undefined): void {
+    if (!messageId) return;
+    const next = this.pendingSteers.filter((steer) => steer.messageId !== messageId);
+    if (next.length === this.pendingSteers.length) return;
+    this.pendingSteers = next;
+    this.publishPendingSteers();
+  }
+
+  private publishPendingSteers(): void {
+    const steers = this.pendingSteers.map(({ messageId, text, state }) => ({
+      messageId,
+      text,
+      state,
+    }));
+    const published = JSON.stringify(steers);
+    if (published === this.publishedPendingSteers) return;
+    this.publishedPendingSteers = published;
+    this.emit({ type: "pending_steers", provider: this.provider, steers });
   }
 
   private rememberClientMessage(
@@ -1152,7 +1277,10 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private takeClientMessage(): { clientMessageId: string | null; text: string } | undefined {
-    return this.pendingClientMessages.shift();
+    const pending = this.pendingClientMessages.shift();
+    // The steer reached the conversation.
+    this.settlePendingSteer(pending?.clientMessageId);
+    return pending;
   }
 
   /** OMP's continue shortcuts; OMPs that predate the setting use `.` and `c`. */
@@ -1609,6 +1737,10 @@ export class OmpAgentSession implements AgentSession {
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
     this.pendingClientMessages.length = 0;
+    // A steer still queued when its turn ends was dropped with it.
+    this.pendingSteers = [];
+    this.publishPendingSteers();
+    this.forcedTurn = null;
     this.turnMeter.reset();
     this.clearNoTurnBuffers();
     this.wakeExtensionUiWaiters();
@@ -2311,6 +2443,31 @@ export class OmpAgentSession implements AgentSession {
     this.emit({ type: "timeline", provider: this.provider, turnId, item });
   }
 
+  private handlePromptResult(event: Extract<OmpRuntimeEvent, { type: "prompt_result" }>): void {
+    const requestId = optionalString("id" in event ? event.id : undefined);
+    if (requestId && this.backgroundJobKillRequestIds.delete(requestId)) {
+      return;
+    }
+    const agentInvoked =
+      "agentInvoked" in event && typeof event.agentInvoked === "boolean"
+        ? event.agentInvoked
+        : undefined;
+    if (requestId && agentInvoked !== undefined) {
+      const result = { agentInvoked, error: promptResultError(event) };
+      if (requestId === this.activePromptRequestId && this.activeTurnId) {
+        this.activePromptAgentInvoked = agentInvoked;
+        this.activePromptError = result.error;
+        if (agentInvoked === false) {
+          this.scheduleNoTurnPromptCompletion(this.activeTurnId);
+        } else {
+          this.cancelNoTurnPromptCompletion();
+        }
+      } else if (this.activePromptRequestId === null) {
+        this.pendingPromptResults.set(requestId, result);
+      }
+    }
+  }
+
   private handleRuntimeEvent(event: OmpRuntimeEvent): void {
     // The idle deadline measures provider silence. Any event, including a
     // non-terminal agent_end or a subagent update, proves OMP is still alive.
@@ -2327,29 +2484,12 @@ export class OmpAgentSession implements AgentSession {
       this.handleCommandOutput(event.text);
       return;
     }
+    if (event.type === "queue_update") {
+      this.handleQueueUpdate(event);
+      return;
+    }
     if (event.type === "prompt_result") {
-      const requestId = optionalString("id" in event ? event.id : undefined);
-      if (requestId && this.backgroundJobKillRequestIds.delete(requestId)) {
-        return;
-      }
-      const agentInvoked =
-        "agentInvoked" in event && typeof event.agentInvoked === "boolean"
-          ? event.agentInvoked
-          : undefined;
-      if (requestId && agentInvoked !== undefined) {
-        const result = { agentInvoked, error: promptResultError(event) };
-        if (requestId === this.activePromptRequestId && this.activeTurnId) {
-          this.activePromptAgentInvoked = agentInvoked;
-          this.activePromptError = result.error;
-          if (agentInvoked === false) {
-            this.scheduleNoTurnPromptCompletion(this.activeTurnId);
-          } else {
-            this.cancelNoTurnPromptCompletion();
-          }
-        } else if (this.activePromptRequestId === null) {
-          this.pendingPromptResults.set(requestId, result);
-        }
-      }
+      this.handlePromptResult(event);
       return;
     }
     if (this.handleExtraRuntimeEvent(event)) {
@@ -2806,6 +2946,11 @@ export class OmpAgentSession implements AgentSession {
     // OMP reports a stopped turn as a terminal response carrying its interrupt
     // text as an error. That is the user's own Stop, not a failed turn.
     if (isOmpAbortedTerminalResponse(messages)) {
+      // A forced steer aborted it: its continuation carries the turn on.
+      if (this.forcedTurn && this.forcedTurn.turnId === turnId) {
+        this.forcedTurn.heldEnd = messages;
+        return;
+      }
       this.usagePoller.stopTurn();
       this.resetActiveTurn({ terminalizeWork: true });
       this.emit({

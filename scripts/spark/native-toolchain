@@ -1,0 +1,340 @@
+#!/usr/bin/env bash
+# Install, migrate and diagnose the pinned x86_64 GPUI cross env for native-release.
+#
+# Usage: native-toolchain [--json] status [--deep]   read-only diagnosis (exit 0 when ready)
+#        native-toolchain [--json] install [--offline] [--from DIR]...
+#        native-toolchain [--json] migrate [--offline] [--from DIR]...
+#        native-toolchain env | id
+#
+# native-toolchain.lock pins every input. The env goes to ROOT/<id> (default ROOT
+# ~/.local/opt/paseo-gpui-cross) and survives reboots and /tmp cleanup. install reuses
+# verified .deb files from old /tmp/paseo-gpui-cross.* envs and --from dirs, then the
+# download cache, then the archive, then snapshot.ubuntu.com. migrate also copies the
+# newest old cargo target dir into the cache so the first build stays warm.
+# It never edits or deletes an old env, a host package or another env version.
+set -euo pipefail
+
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+lock=${PASEO_CROSS_LOCK:-$here/native-toolchain.lock}
+root=${PASEO_CROSS_ROOT:-$HOME/.local/opt/paseo-gpui-cross}
+cache=${PASEO_CROSS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/paseo-gpui-cross}
+legacy_glob=${PASEO_CROSS_LEGACY_GLOB:-/tmp/paseo-gpui-cross.*}
+hostbin=${PASEO_CROSS_HOST_BIN:-/usr/bin}
+
+json=0 deep=0 offline=0 cmd=
+from=()
+started=$(date +%s%N)
+changed=false
+errors=() warnings=() artifacts=() recovery=()
+
+usage() {
+  sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+while (($#)); do
+  case $1 in
+    --json) json=1 ;;
+    --deep) deep=1 ;;
+    --offline) offline=1 ;;
+    --from) from+=("${2:?--from needs a directory}"); shift ;;
+    -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    status | install | migrate | env | id) [[ -z $cmd ]] || usage; cmd=$1 ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ -n $cmd ]] || usage
+[[ -f $lock ]] || { echo "native-toolchain: no lock at $lock" >&2; exit 1; }
+
+# Only pinned content decides the ID: comments and blank lines don't.
+lock_body() { grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$lock"; }
+lock_sha=$(lock_body | sha256sum | cut -d' ' -f1)
+# awk reads to the end: an early exit would break the pipe and trip pipefail.
+field() { lock_body | awk -v k="$1" '$1 == k && !seen { seen = 1; $1 = ""; sub(/^ /, ""); print }'; }
+target=$(field target)
+suite=$(field suite)
+id="${target%%-*}-$suite-${lock_sha:0:12}"
+dir=$root/$id
+env_sh=$dir/env.sh
+target_dir=$cache/$id/target
+
+case $cmd in
+  id) echo "$id"; exit 0 ;;
+  env)
+    if [[ -f $dir/.stamp && $(<"$dir/.stamp") == "$lock_sha" && -f $env_sh ]]; then
+      echo "$env_sh"; exit 0
+    fi
+    echo "native-toolchain: $id is not installed; run $0 install" >&2
+    exit 1 ;;
+esac
+
+# The sysroot digest covers file contents and symlink targets, not mtimes or owners.
+tree_digest() (
+  cd "$1"
+  { find . -type l -printf 'l %p %l\n'
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sed 's/^/f /'
+  } | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+)
+
+legacy_dirs() {
+  local d
+  # shellcheck disable=SC2086
+  for d in $legacy_glob; do
+    if [[ -d $d && -f $d/env.sh ]]; then printf '%s %s\n' "$(stat -c %Y "$d")" "$d"; fi
+  done | sort -rn | cut -d' ' -f2-
+}
+
+host_report() {
+  local row pkg want have tool
+  for tool in clang-18 clang++-18 ld.lld-18 llvm-ar-18 llvm-ranlib-18; do
+    [[ -x $hostbin/$tool ]] || {
+      errors+=("host tool $hostbin/$tool is missing")
+      recovery+=("sudo apt install clang-18 lld-18 llvm-18")
+    }
+  done
+  while read -r pkg want; do
+    have=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || true)
+    if [[ -z $have ]]; then
+      warnings+=("host package $pkg is not installed (lock: $want)")
+    elif [[ $have != "$want" ]]; then
+      warnings+=("host package $pkg is $have; lock pins $want")
+    fi
+  done < <(lock_body | awk '$1 == "host" { print $2, $3 }')
+  if ! command -v rustup >/dev/null 2>&1 && [[ -x $HOME/.cargo/bin/rustup ]]; then
+    PATH=$HOME/.cargo/bin:$PATH
+  fi
+  local targets
+  targets=$(rustup target list --installed 2>/dev/null || true)
+  if ! grep -qx -- "$target" <<<"$targets"; then
+    errors+=("rust target $target is not installed")
+    recovery+=("rustup target add $target")
+  fi
+}
+
+legacy_report() {
+  # Print "DIR COVERED" for each old env: COVERED is yes when its debs hold every sysroot pin.
+  local d want have
+  want=$(lock_body | awk '$1 == "sysroot" { print $2 }' | sort -u)
+  while read -r d; do
+    [[ -n $d ]] || continue
+    have=$(find "$d" -maxdepth 2 -name '*.deb' -type f -print0 2>/dev/null | xargs -0 -r sha256sum | cut -d' ' -f1 | sort -u || true)
+    if [[ -z $(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$have")) ]]; then
+      printf '%s yes\n' "$d"
+    else
+      printf '%s no\n' "$d"
+    fi
+  done < <(legacy_dirs)
+}
+
+env_state() {
+  # missing, stale (stamp differs), broken (files gone or digest differs) or ok.
+  [[ -d $dir ]] || { echo missing; return; }
+  [[ -f $dir/.stamp && $(<"$dir/.stamp") == "$lock_sha" ]] || { echo stale; return; }
+  local f
+  for f in env.sh bin/x86_64-linux-gnu-clang bin/x86_64-linux-gnu-clang++ sysroot/usr/lib/x86_64-linux-gnu/libc.so.6; do
+    [[ -e $dir/$f ]] || { echo broken; return; }
+  done
+  if ((deep)) && [[ $(tree_digest "$dir/sysroot") != "$(field tree)" ]]; then echo broken; return; fi
+  echo ok
+}
+
+emit() {
+  local status=$1 ended
+  ended=$(date +%s%N)
+  if ((json)); then
+    local legacy_json
+    legacy_json=$(legacy_report | jq -R -s 'split("\n") | map(select(length > 0) | split(" ") |
+      {path: .[0], covers_lock: (.[1] == "yes")})')
+    list() { printf '%s\n' "$@" | jq -R -s 'split("\n") | map(select(length > 0)) | unique'; }
+    jq -n --arg status "$status" --argjson duration $(((ended - started) / 1000000)) \
+      --argjson changed "$changed" --argjson errors "$(list "${errors[@]}")" \
+      --argjson warnings "$(list "${warnings[@]}")" --argjson artifacts "$(list "${artifacts[@]}")" \
+      --argjson recovery "$(list "${recovery[@]}")" --argjson legacy "$legacy_json" \
+      --arg id "$id" --arg dir "$dir" --arg env "$env_sh" --arg target_dir "$target_dir" \
+      --arg lock "$lock" --arg lock_sha "$lock_sha" \
+      --argjson qemu "$([[ -x $dir/bin/qemu-x86_64 ]] && echo true || echo false)" \
+      '{status: $status, duration_ms: $duration, changed: $changed, errors: $errors,
+        warnings: $warnings, artifacts: $artifacts, recovery: $recovery, id: $id, dir: $dir,
+        env: $env, cargo_target_dir: $target_dir, lock: $lock, lock_sha256: $lock_sha,
+        qemu: $qemu, legacy: $legacy}'
+  else
+    echo "native-toolchain: $status ($id at $dir)"
+    local line
+    for line in "${errors[@]}"; do echo "error: $line"; done
+    for line in "${warnings[@]}"; do echo "warning: $line"; done
+    for line in "${recovery[@]}"; do echo "fix: $line"; done
+    while read -r line; do [[ -n $line ]] && echo "old env: $line"; done < <(legacy_report)
+  fi
+}
+
+if [[ $cmd == status ]]; then
+  state=$(env_state)
+  host_report
+  case $state in
+    missing) recovery+=("$0 migrate") ;;
+    stale | broken) errors+=("$dir is $state"); recovery+=("$0 install") ;;
+  esac
+  if [[ ! -x $dir/bin/qemu-x86_64 ]] && grep -q '^qemu ' "$lock"; then
+    warnings+=("optional qemu-x86_64 runner is missing")
+  fi
+  if [[ $state == ok && ${#errors[@]} -eq 0 ]]; then emit ok; exit 0; fi
+  if [[ $state == ok ]]; then emit error; else emit "$state"; fi
+  exit 1
+fi
+
+# install / migrate
+fail() { errors+=("$1"); emit error; exit 1; }
+for d in "${from[@]}"; do [[ -d $d ]] || fail "--from $d is not a directory"; done
+mkdir -p "$root" "$cache/debs"
+exec 9>"$root/.lock"
+flock 9
+
+declare -A local_debs=()
+index_sources() {
+  local d f sum
+  for d in "${from[@]}" $(legacy_dirs); do
+    while IFS= read -r -d '' f; do
+      sum=$(sha256sum "$f" | cut -d' ' -f1)
+      [[ -n ${local_debs[$sum]-} ]] || local_debs[$sum]=$f
+    done < <(find "$d" -maxdepth 2 -name '*.deb' -type f -print0 2>/dev/null || true)
+  done
+}
+
+fetch() {
+  # fetch SHA256 URL... : print a cached path whose content has that digest.
+  local sum=$1 out=$cache/debs/$1.deb part url
+  shift
+  if [[ -f $out && $(sha256sum "$out" | cut -d' ' -f1) == "$sum" ]]; then echo "$out"; return 0; fi
+  part=$(mktemp "$cache/debs/.part.XXXXXXXX")
+  if [[ -n ${local_debs[$sum]-} ]]; then
+    cp -- "${local_debs[$sum]}" "$part"
+  elif ((offline)); then
+    rm -f -- "$part"
+    return 1
+  else
+    for url in "$@"; do
+      curl -fsSL --retry 2 --connect-timeout 15 -o "$part" "$url" 2>/dev/null &&
+        [[ $(sha256sum "$part" | cut -d' ' -f1) == "$sum" ]] && break
+      : >"$part"
+    done
+  fi
+  if [[ $(sha256sum "$part" | cut -d' ' -f1) != "$sum" ]]; then rm -f -- "$part"; return 1; fi
+  mv -f -- "$part" "$out"
+  echo "$out"
+}
+
+add_qemu() {
+  # The x86_64 runner only smoke-runs builds. A missing one never blocks the env.
+  local into=$1 sum path member member_sum deb x
+  read -r sum path member member_sum < <(lock_body | awk '$1 == "qemu" && !seen { seen = 1; print $2, $3, $4, $5 }') || return 0
+  [[ -n ${sum-} ]] || return 0
+  if ! deb=$(fetch "$sum" "$(field ports)/$path"); then
+    warnings+=("could not fetch the optional qemu-x86_64 runner ($path)")
+    return 0
+  fi
+  x=$(mktemp -d "$root/.qemu.XXXXXXXX")
+  if ! dpkg-deb --fsys-tarfile "$deb" | tar -x -C "$x" "./$member" 2>/dev/null; then
+    warnings+=("$path has no $member")
+  elif [[ $(sha256sum "$x/$member" | cut -d' ' -f1) == "$member_sum" ]]; then
+    install -m 755 "$x/$member" "$into/bin/qemu-x86_64"
+  else
+    warnings+=("qemu-x86_64 in $path does not match the lock")
+  fi
+  rm -rf -- "$x"
+}
+
+write_env() {
+  local into=$1 tool
+  mkdir -p "$into/bin"
+  for tool in clang clang++; do
+    cat >"$into/bin/x86_64-linux-gnu-$tool" <<EOF
+#!/usr/bin/env bash
+# Generated by native-toolchain for $id: pinned host $tool-18 plus this env's sysroot.
+set -eu
+sysroot="\${0%/bin/*}/sysroot"
+exec "$hostbin/$tool-18" --target=x86_64-linux-gnu --sysroot="\$sysroot" --gcc-toolchain="\$sysroot/usr" \\
+  --ld-path="$hostbin/ld.lld-18" -Wno-unused-command-line-argument "\$@"
+EOF
+    chmod 755 "$into/bin/x86_64-linux-gnu-$tool"
+  done
+  cat >"$into/env.sh" <<EOF
+# Generated by native-toolchain for $id. Source from Bash.
+# This only selects x86_64 Linux target tools, not host build tools.
+if [ -f "\$HOME/.cargo/env" ]; then source "\$HOME/.cargo/env"; fi
+export PASEO_CROSS="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+export PASEO_CROSS_ID=$id
+export CARGO_TARGET_DIR="\${PASEO_CROSS_TARGET_DIR:-$target_dir}"
+export CC_x86_64_unknown_linux_gnu="\$PASEO_CROSS/bin/x86_64-linux-gnu-clang"
+export CXX_x86_64_unknown_linux_gnu="\$PASEO_CROSS/bin/x86_64-linux-gnu-clang++"
+export AR_x86_64_unknown_linux_gnu=$hostbin/llvm-ar-18
+export RANLIB_x86_64_unknown_linux_gnu=$hostbin/llvm-ranlib-18
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="\$CC_x86_64_unknown_linux_gnu"
+export PKG_CONFIG_ALLOW_CROSS_x86_64_unknown_linux_gnu=1
+export PKG_CONFIG_SYSROOT_DIR_x86_64_unknown_linux_gnu="\$PASEO_CROSS/sysroot"
+export PKG_CONFIG_LIBDIR_x86_64_unknown_linux_gnu="\$PASEO_CROSS/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:\$PASEO_CROSS/sysroot/usr/share/pkgconfig"
+export PKG_CONFIG_PATH_x86_64_unknown_linux_gnu=''
+EOF
+}
+
+build_env() {
+  local stage sum path deb digest
+  stage=$(mktemp -d "$root/.stage.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  mkdir -p "$stage/sysroot"
+  while read -r sum path; do
+    deb=$(fetch "$sum" "$(field mirror)/$path" "$(field snapshot)/$path") ||
+      fail "no verified copy of $path (sha256 $sum)$( ((offline)) && echo '; retry without --offline')"
+    dpkg-deb -x "$deb" "$stage/sysroot"
+  done < <(lock_body | awk '$1 == "sysroot" { print $2, $3 }')
+  ln -s usr/lib "$stage/sysroot/lib"
+  ln -s usr/lib64 "$stage/sysroot/lib64"
+  digest=$(tree_digest "$stage/sysroot")
+  [[ $digest == "$(field tree)" ]] || fail "sysroot digest $digest does not match the lock"
+  write_env "$stage"
+  add_qemu "$stage"
+  printf '%s\n' "$lock_sha" >"$stage/.stamp"
+  chmod 755 "$stage"
+  mv -T -- "$stage" "$dir"
+  trap - EXIT
+  changed=true
+}
+
+state=$(env_state)
+if [[ $state != ok || ! -x $dir/bin/qemu-x86_64 ]]; then index_sources; fi
+case $state in
+  ok) ;;
+  missing) build_env ;;
+  *)
+    # Never repair in place: a build may be using it. Keep it for inspection.
+    fail "$dir is $state; move it aside (for example to $dir.broken) and run install again" ;;
+esac
+if [[ ! -x $dir/bin/qemu-x86_64 ]]; then
+  add_qemu "$dir"
+  [[ -x $dir/bin/qemu-x86_64 ]] && changed=true
+fi
+if [[ $(readlink "$root/current" 2>/dev/null || true) != "$id" ]]; then
+  ln -sfn "$id" "$root/.current.next"
+  mv -Tf "$root/.current.next" "$root/current"
+  changed=true
+fi
+artifacts+=("$dir" "$env_sh" "$root/current")
+
+if [[ $cmd == migrate && ! -e $target_dir ]]; then
+  newest=
+  while read -r d; do
+    if [[ -n $d && -d $d/target ]]; then newest=$d; break; fi
+  done < <(legacy_dirs)
+  if [[ -n $newest ]]; then
+    mkdir -p "$(dirname "$target_dir")"
+    next=$(mktemp -d "$(dirname "$target_dir")/.target.XXXXXXXX")
+    cp -a --reflink=auto -- "$newest/target/." "$next/"
+    mv -T -- "$next" "$target_dir"
+    artifacts+=("$target_dir")
+    changed=true
+  fi
+fi
+
+host_report
+if ((${#errors[@]})); then emit error; exit 1; fi
+emit ok

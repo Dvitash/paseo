@@ -99,6 +99,25 @@ const VideoSchema = z.object({
 });
 const AudioSchema = z.object({ path: z.string(), label: str, name: str, duration: num });
 const LinkSchema = z.object({ name: str, url: z.string() });
+// A Ready card's review, results first: the checks that ran on the submitted revision
+// (`again` when the same check also passed on the version the user sent back) and, after
+// feedback, that version's proof and the feedback, kept by verify before anything replaced it.
+const ReviewSchema = z.object({
+  checks: list(z.object({ label: z.string(), ok: flag, again: flag })),
+  passed: z.number().catch(0),
+  total: z.number().catch(0),
+  feedback: str,
+  feedback_ago: num,
+  unchanged: flag,
+  previous: opt(
+    z.object({
+      changes: strs,
+      test: str,
+      shots: list(ShotSchema),
+      videos: list(VideoSchema),
+    }),
+  ),
+});
 const PickOptionSchema = z.object({
   id: z.string(),
   label: str,
@@ -162,12 +181,12 @@ export const SliceSchema = z.object({
   stale: truthy,
   stacked_on: strs,
   closed: opt(z.object({ reason: str, ago: num })),
-  diff: opt(z.object({ files: num, add: num, del: num })),
   shots: list(ShotSchema),
   sheet: str,
   videos: list(VideoSchema),
   audio: list(AudioSchema),
   previews: list(LinkSchema),
+  review: opt(ReviewSchema),
   where: str,
   owner_pane: str,
   live: opt(LiveSchema),

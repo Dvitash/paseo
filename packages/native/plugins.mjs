@@ -17,11 +17,13 @@ import {
   doing,
   gameDir,
   gameState,
+  hubAsks,
   hubPane,
   inPlay,
   isAgent,
   oneLine,
   openSlices,
+  sectionOf,
   sections,
   slicePane,
   waitsOn,
@@ -42,6 +44,10 @@ const grants = join(
 );
 const retry = reloadRetry(0);
 const errorText = (e) => (e instanceof Error ? e.message : String(e));
+// A write that reached the transport but lost its response (connection
+// dropped, or no answer in time) may already have run in verify.
+const unknownOutcome = (e) =>
+  e?.outcome === "unknown" || e?.code === "DAEMON_REQUEST_TIMEOUT";
 const pct = (value) => (value == null ? "–" : `${Math.round(value * 100)}%`);
 const mb = (bytes) =>
   bytes == null ? "–" : `${(bytes / 1048576).toFixed(1)} MB/s`;
@@ -49,8 +55,67 @@ const agent = (pane) => (isAgent(pane) ? pane : null);
 
 const stateRank = { stalled: 0, needs: 1, working: 2, idle: 3 };
 
+// Open cards by where they wait, one bucket each: an asking card counts as an
+// ask, not as work. Asks also count the orchestrator's and spawned agents'.
+export function sliceCounts(board) {
+  const counts = {
+    working: 0,
+    ready: 0,
+    blocked: 0,
+    asks:
+      hubAsks(board).length +
+      board.spawns.filter((spawn) => spawn.live?.ask).length,
+  };
+  for (const slice of openSlices(board)) {
+    const section = sectionOf(slice);
+    if (section in counts) counts[section]++;
+  }
+  return counts;
+}
+
+// Adds one project's counts to the strip's total and returns the project's.
+function addCounts(total, counts) {
+  for (const key of Object.keys(total)) total[key] += counts[key];
+  return counts;
+}
+
+// A Ready card's review, results first. Checks are bound to the submitted
+// revision by verify; `again` marks one that also passed on the version the
+// user sent back. Feedback and previous proof exist only after a send-back.
+export function reviewOf(review) {
+  if (!review) return undefined;
+  const checks = review.checks.map(({ label, ok, again }) => ({
+    label: oneLine(label, 160),
+    ok,
+    again,
+  }));
+  const again = checks.filter((check) => check.again).length;
+  const failed = checks.filter((check) => !check.ok).length;
+  const previous = review.previous;
+  let result = null;
+  if (failed) result = `${failed} of ${checks.length} checks failed`;
+  else if (checks.length === 1) result = "Check passed";
+  else if (checks.length) result = `All ${checks.length} checks passed`;
+  if (result && again) result += ` · ${again} passed again`;
+  return {
+    result,
+    ok: failed === 0,
+    checks,
+    feedback: plainText(review.feedback, 600) || null,
+    feedbackAgo: ago(review.feedback_ago),
+    unchanged: review.unchanged,
+    previous: previous && {
+      shots: previous.shots,
+      videos: previous.videos,
+      changes: firstPoint(previous.changes),
+      test: firstPoint(previous.test),
+    },
+  };
+}
+
 function projectStrip(boards, focus, pinned) {
   const projects = [];
+  const counts = { working: 0, ready: 0, blocked: 0, asks: 0 };
   let needs = 0;
   for (const board of boards) {
     const attention = attentionCount(board);
@@ -64,13 +129,14 @@ function projectStrip(boards, focus, pinned) {
       status: gameState(board),
       attention,
       open: openSlices(board).length,
+      counts: addCounts(counts, sliceCounts(board)),
     });
   }
   projects.sort(
     (a, b) =>
       stateRank[a.status] - stateRank[b.status] || a.name.localeCompare(b.name)
   );
-  return { type: "plugin.sidebar", projects, needs, focus };
+  return { type: "plugin.sidebar", projects, needs, focus, counts };
 }
 
 function projectInfo(b) {
@@ -82,6 +148,7 @@ function projectInfo(b) {
     status: gameState(b),
     attention: attentionCount(b),
     open: open.length,
+    counts: sliceCounts(b),
     activity: waitsOn(b) || doing(b) || open[0]?.title,
     merged: b.merged_total,
   };
@@ -214,15 +281,16 @@ function boardEvent({ boards, now }, focus) {
         ? activity(s.live)
         : undefined,
       updated: ago(s.updated_ago),
-      diff: s.diff
-        ? { add: s.diff.add ?? 0, del: s.diff.del ?? 0, files: s.diff.files ?? 0 }
-        : undefined,
       todo:
         ["working", "checking"].includes(s.status) && s.live?.todo
           ? { done: s.live.todo.done, total: s.live.todo.total }
           : undefined,
       changes: s.status === "ready" ? firstPoint(s.changes) : undefined,
       test: s.status === "ready" ? firstPoint(s.test) : undefined,
+      review: s.status === "ready" ? reviewOf(s.review) : undefined,
+      // Evidence for a feedback send whose answer was lost (native reconcile).
+      sentBack:
+        s.status === "working" && s.feedback ? oneLine(s.feedback) : undefined,
       reason: oneLine(
         s.landing?.reason ||
           s.closed?.reason ||
@@ -314,7 +382,8 @@ function statsEvent({ state: { sample: s, procs, error } }, detail) {
   };
 }
 
-export function install(emit, core, upload) {
+// `onBoards` sees every board push, whether or not the board is on screen (desktop alerts).
+export function install(emit, core, upload, onBoards) {
   let visible = false,
     page = "board",
     focus = null;
@@ -532,6 +601,7 @@ export function install(emit, core, upload) {
     const repo = focusedRepo();
     watch(BOARD, "board.watch", { focus: repo }, allowed(BOARD), (event) => {
       latestBoard = event;
+      onBoards?.(event);
       publishStrip();
       if (visible && page === "board") {
         const board = boardEvent(event, repo);
@@ -612,7 +682,9 @@ export function install(emit, core, upload) {
     connection = null;
     hubRequests.clear();
     catalog = [];
-    publish();
+    // Offline, not revoked: the desktop keeps drafts and card state for reconnect.
+    emit({ type: "plugin.catalog", plugins: catalog, offline: true });
+    sync();
   }
   const unsubscribe = core.subscribeConnectionStatus(({ status }) => {
     if (status === "connected" && !connection) {
@@ -721,11 +793,16 @@ export function install(emit, core, upload) {
     const { method, input, token } = c;
     const id = method === "stats.refresh" ? STATS : BOARD;
     const result = { type: "plugin.result", token };
+    let sent = false;
     try {
       if (!allowed(id) || !signal)
         throw new Error(`${id} unavailable. Check Projects → Access.`);
       let output;
-      if (["notes.read", "media.image", "media.audio"].includes(method)) {
+      if (
+        ["notes.read", "media.image", "media.audio", "doctor.report"].includes(
+          method
+        )
+      ) {
         output = await query(id, method, input, signal);
       } else if (
         ["board.act", "stats.refresh", "notes.write"].includes(method)
@@ -734,6 +811,7 @@ export function install(emit, core, upload) {
         if (op === "hub-start" || op === "hub-restart") {
           if (!visible || input.repo !== hub.repo || hub.missing)
             throw new Error("Open this project to start its orchestrator");
+          sent = true;
           await startHub(op);
           output = { message: "" };
         } else {
@@ -748,6 +826,7 @@ export function install(emit, core, upload) {
             if (!allowed(id)) throw new Error("Project access was revoked.");
             input.action = withBoardFiles(input.action, files);
           }
+          sent = true;
           output = await core.invokePluginRpc(id, method, input);
           if (op) {
             output = {
@@ -759,9 +838,15 @@ export function install(emit, core, upload) {
           }
         }
       } else throw new Error("Unknown native RPC");
-      if (!signal.aborted && allowed(id)) emit({ ...result, output });
+      // A write's answer settles its card even if the connection dropped since.
+      if (sent || (!signal.aborted && allowed(id))) emit({ ...result, output });
     } catch (error) {
-      emit({ ...result, error: errorText(error) });
+      // Never retried here: the desktop reconciles it against the board.
+      emit({
+        ...result,
+        error: errorText(error),
+        ...(sent && unknownOutcome(error) ? { uncertain: true } : {}),
+      });
     }
   }
   return {

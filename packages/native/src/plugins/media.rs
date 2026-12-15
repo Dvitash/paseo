@@ -1,5 +1,9 @@
 use super::*;
 
+// Declared here so annotation stays with the card media it draws on.
+#[path = "annotate.rs"]
+mod annotate;
+
 // Verify keys its thumbnails by mtime. Reusing the original path as a cache
 // key would keep showing an old capture after an agent retakes it.
 pub(super) fn shot_thumbnail(shot: &Value) -> &Value {
@@ -20,7 +24,8 @@ impl Plugins {
         let shots = list(&sl["shots"]);
         let videos = list(&sl["videos"]);
         let count = shots.len() + videos.len();
-        if count > 0 {
+        // A resubmitted card shows its current media beside the previous one.
+        if count > 0 && sl["review"]["previous"].is_null() {
             let width = self.project_width.saturating_sub(36);
             let capacity = ((width + 10) / 270).clamp(1, 6) as usize;
             let rows = count.div_ceil(capacity);
@@ -39,43 +44,10 @@ impl Plugins {
                 .w_full()
                 .flex_none();
             for (i, shot) in shots.iter().enumerate() {
-                let name = shot["name"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("Screenshot {}", i + 1));
-                let path = text(&shot["path"]).to_owned();
-                let thumb = text(shot_thumbnail(shot));
-                let poster = self.projects.thumbnail_asset(thumb);
-                grid = grid.child(self.media_tile(i, &name, thumb, height, None).on_click(
-                    cx.listener(move |s, _, w, cx| {
-                        let viewer = Viewer::board(name.clone().into(), poster.clone(), w, cx);
-                        s.request_media(viewer, &path, false);
-                    }),
-                ));
+                grid = grid.child(self.shot_tile(i, shot, height, Some(sl), cx));
             }
             for (i, video) in videos.iter().enumerate() {
-                let label = video["label"].as_str().unwrap_or("Video");
-                let poster = text(&video["poster"]);
-                if let Some(url) = video["url"]
-                    .as_str()
-                    .filter(|url| url.starts_with("https://"))
-                {
-                    let url = url.to_owned();
-                    let name: SharedString = label.to_owned().into();
-                    grid = grid.child(
-                        self.media_tile(shots.len() + i, label, poster, height, Some(video))
-                            .on_click(move |_, w, cx| {
-                                Viewer::video(name.clone(), url.clone(), w, cx)
-                            }),
-                    );
-                } else if !poster.is_empty() {
-                    grid = grid.child(
-                        div()
-                            .id(("poster", i))
-                            .child(Self::image_button(cx, label, poster)),
-                    );
-                }
+                grid = grid.child(self.video_tile(shots.len() + i, video, height, Some(sl), cx));
             }
             card = card.child(grid);
         }
@@ -142,6 +114,69 @@ impl Plugins {
             links.push(div().id("pull-request").child(pr));
         }
         card.when(!links.is_empty(), |card| card.child(row().children(links)))
+    }
+
+    /// A screenshot tile that opens the full image. With `slice`, the viewer
+    /// can annotate it and send the result to that card's worker.
+    pub(super) fn shot_tile(
+        &self,
+        index: usize,
+        shot: &Value,
+        height: f32,
+        slice: Option<&Value>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let name = shot["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Screenshot {}", index + 1));
+        let path = text(&shot["path"]).to_owned();
+        let thumb = text(shot_thumbnail(shot));
+        let poster = self.projects.thumbnail_asset(thumb);
+        let route = slice.and_then(|sl| annotate::route(self.repo.as_deref(), sl));
+        self.media_tile(index, &name, thumb, height, None)
+            .on_click(cx.listener(move |s, _, w, cx| {
+                let viewer = Viewer::board(name.clone().into(), poster.clone(), w, cx);
+                if let Some(route) = route.clone() {
+                    let subject = annotate::Subject::shot(&name, &path);
+                    annotate::offer(&viewer, route, subject, cx.weak_entity(), cx);
+                }
+                s.request_media(viewer, &path, false);
+            }))
+    }
+
+    /// A video tile that plays an HTTPS clip; with `slice`, a paused frame can
+    /// be annotated with its timestamp. Without a playable URL, its poster.
+    pub(super) fn video_tile(
+        &self,
+        index: usize,
+        video: &Value,
+        height: f32,
+        slice: Option<&Value>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = video["label"].as_str().unwrap_or("Video");
+        let poster = text(&video["poster"]);
+        let Some(url) = video["url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://"))
+        else {
+            return div().id(("poster", index)).when(!poster.is_empty(), |d| {
+                d.child(Self::image_button(cx, label, poster))
+            });
+        };
+        let url = url.to_owned();
+        let name: SharedString = label.to_owned().into();
+        let route = slice.and_then(|sl| annotate::route(self.repo.as_deref(), sl));
+        self.media_tile(index, label, poster, height, Some(video))
+            .on_click(cx.listener(move |_, _, w, cx| {
+                let viewer = Viewer::video(name.clone(), url.clone(), w, cx);
+                if let Some(route) = route.clone() {
+                    let subject = annotate::Subject::video(&name, &url);
+                    annotate::offer(&viewer, route, subject, cx.weak_entity(), cx);
+                }
+            }))
     }
 
     fn media_tile(
@@ -246,6 +281,10 @@ impl Plugins {
     }
 
     pub(super) fn receive_media(&mut self, e: &Value, cx: &mut App) {
+        if yes(&e["token"]["annotate"]) {
+            self.receive_annotation(e, cx);
+            return;
+        }
         let Some(request) = &self.media_request else {
             return;
         };

@@ -29,9 +29,19 @@ export const DesktopAudioSchema = z.object({
     .max(4 * Math.ceil(DESKTOP_AUDIO_LIMIT / 3)),
 });
 
+// Desktop alert kinds, each muted on its own (banner and sound alike).
+export const DesktopAlertsSchema = z.object({
+  completion: z.boolean(),
+  blocked: z.boolean(),
+  decisions: z.boolean(),
+  permissions: z.boolean(),
+});
+export type DesktopAlerts = z.infer<typeof DesktopAlertsSchema>;
+
 export const DesktopSettingsSchema = z.object({
   sound: z.boolean(),
   notifications: z.boolean(),
+  alerts: DesktopAlertsSchema,
   pinned: z.array(z.string()),
   compact: z.boolean(),
   alphabetical: z.boolean(),
@@ -45,8 +55,12 @@ export const desktopWatch = defineSubscription({
   event: DesktopSettingsSchema,
 });
 
+// `alerts` patches only the kinds it names, so two desktops toggling different kinds both stick.
 const DesktopUpdateSchema = DesktopSettingsSchema.omit({ pinned: true })
-  .extend({ pin: z.object({ repo: z.string().min(1), pinned: z.boolean() }) })
+  .extend({
+    pin: z.object({ repo: z.string().min(1), pinned: z.boolean() }),
+    alerts: DesktopAlertsSchema.partial().strict(),
+  })
   .partial()
   .strict();
 export type DesktopUpdate = z.infer<typeof DesktopUpdateSchema>;
@@ -140,26 +154,6 @@ export const mediaAudio = defineRpc({
   output: ImageSchema,
 });
 
-export const DiffFileSchema = z.object({
-  path: z.string(),
-  add: z.number().nullable(),
-  del: z.number().nullable(),
-  new: z.boolean(),
-});
-export type DiffFile = z.infer<typeof DiffFileSchema>;
-
-export const diffMeta = defineRpc({
-  name: "diff.meta",
-  input: z.object({ repo: z.string(), id: z.string() }),
-  output: z.object({ range: z.string(), files: z.array(DiffFileSchema) }),
-});
-
-export const diffPatch = defineRpc({
-  name: "diff.patch",
-  input: z.object({ repo: z.string(), id: z.string(), path: z.string() }),
-  output: z.object({ patch: z.string(), cut: z.boolean() }),
-});
-
 export const notesRead = defineRpc({
   name: "notes.read",
   input: z.object({ repo: z.string() }),
@@ -170,19 +164,6 @@ export const notesWrite = defineRpc({
   name: "notes.write",
   input: z.object({ repo: z.string(), text: z.string() }),
   output: z.object({ ok: z.boolean() }),
-});
-
-export const HistorySchema = z.object({
-  at: z.string(),
-  status: z.string(),
-  note: z.string().nullable(),
-});
-export type HistoryEntry = z.infer<typeof HistorySchema>;
-
-export const sliceHistory = defineRpc({
-  name: "slice.history",
-  input: z.object({ repo: z.string(), id: z.string() }),
-  output: z.object({ entries: z.array(HistorySchema) }),
 });
 
 export const prChecks = defineRpc({
@@ -205,6 +186,35 @@ export const ompDefaultModel = defineRpc({
   name: "omp.default-model",
   input: z.object({}),
   output: z.object({ model: z.string().nullable() }),
+});
+
+// Spark's `doctor --json` report, trimmed to what the desktop draws. `fresh` probes the machines;
+// otherwise doctor's cached report (it refreshes itself when stale).
+export const DoctorCheckSchema = z.object({
+  name: z.string(),
+  group: z.enum(["machines", "tools"]),
+  status: z.enum(["ok", "warn", "error", "pending"]),
+  detail: z.string(),
+  action: z.string().nullable(),
+});
+
+export const doctorReport = defineRpc({
+  name: "doctor.report",
+  input: z.object({ fresh: z.boolean() }),
+  output: z.object({
+    status: z.enum(["ok", "warn", "error"]),
+    duration_ms: z.number(),
+    changed: z.literal(false),
+    errors: z.array(z.string()),
+    artifacts: z.array(z.string()),
+    recovery: z.array(z.string()),
+    generated_at: z.number().nullable(),
+    cached: z.boolean(),
+    age_s: z.number().nullable(),
+    host: z.string(),
+    checks: z.array(DoctorCheckSchema),
+    cut: z.boolean(),
+  }),
 });
 
 export const ompAgentTitles = defineRpc({

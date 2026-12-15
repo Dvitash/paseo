@@ -1,0 +1,60 @@
+# Pins every input of the x86_64 GPUI cross env that native-toolchain installs.
+# Changing any non-comment line gives the env a new ID and a new directory.
+# Rows: "sysroot SHA256 POOL-PATH" (noble release pocket, amd64) and
+#       "qemu SHA256 POOL-PATH MEMBER MEMBER-SHA256" (optional x86_64 runner, ports).
+format 1
+target x86_64-unknown-linux-gnu
+suite noble
+mirror https://archive.ubuntu.com/ubuntu
+snapshot https://snapshot.ubuntu.com/ubuntu/20261211T000000Z
+ports https://ports.ubuntu.com/ubuntu-ports
+host clang-18 1:18.1.3-1ubuntu1
+host lld-18 1:18.1.3-1ubuntu1
+host llvm-18 1:18.1.3-1ubuntu1
+tree e4b69f5e9a606d5a2b642230088e45b7622132a55f5e4c0eb5f848aab26ea705
+sysroot 2d56213247be7aca429c55c6136e371b670e2275c8d455ef3fe6a737f5b7da7b pool/main/b/brotli/libbrotli-dev_1.1.0-2build2_amd64.deb
+sysroot 74492419b8fda803774b8c9acef6afc5d2f9ff31782635aae212906adae7b277 pool/main/b/brotli/libbrotli1_1.1.0-2build2_amd64.deb
+sysroot 8e97b7d541416512a81e7845c5f21910344c9c5c610893cf265d3298e0caad6b pool/main/libb/libbsd/libbsd0_0.12.1-1build1_amd64.deb
+sysroot 695132af8a40fe417f7d4e5ea742d64521c04e069442a4719c2bd0f10ab93d94 pool/main/b/bzip2/libbz2-1.0_1.0.8-5.1_amd64.deb
+sysroot 26f4b10a9e6e4fb7f4a2b34f6ef50eb80e8b43af2d2206aaf14237667472b2e0 pool/main/b/bzip2/libbz2-dev_1.0.8-5.1_amd64.deb
+sysroot 1f03b79223d9cf1a6ed3a648f6942619dcb97b2884dba8fd12e262b6771e247a pool/main/g/glibc/libc6-dev_2.39-0ubuntu8_amd64.deb
+sysroot af36c7ac770770fe3d3c10e85d6bc538e76e57570ba7db7d397fb9f654783ef3 pool/main/g/glibc/libc6_2.39-0ubuntu8_amd64.deb
+sysroot 2a0596d085e0e49688de2279430a27b719ef50ed01e74f896e84d110463197ad pool/main/e/expat/libexpat1-dev_2.6.1-2build1_amd64.deb
+sysroot 730b29497212289cda8a3139e693a3538af0cb57846c24f807d1bb293a591c5e pool/main/e/expat/libexpat1_2.6.1-2build1_amd64.deb
+sysroot 7009959b8a3b77206325026917fb45150ac81bf6139468abc0841d5a29c8619d pool/main/libf/libffi/libffi-dev_3.4.6-1build1_amd64.deb
+sysroot 637e6a7744de08cd331a41f4efd0d24e6ea9064843dea9d1c6ca87bdb5f038a2 pool/main/libf/libffi/libffi8_3.4.6-1build1_amd64.deb
+sysroot 7948f3037b39d8bc751dc6104ff490c2d2f1b145d2969227ba591ceb917f9f05 pool/main/f/fontconfig/libfontconfig-dev_2.15.0-1.1ubuntu2_amd64.deb
+sysroot a2bc05cfef021fdb84285036f98eda5ebec3c4b7a378f5aa2bdba5c4d3d8d586 pool/main/f/fontconfig/libfontconfig1_2.15.0-1.1ubuntu2_amd64.deb
+sysroot ffb5f0abfb76cb9c1189879fad2bbe5a9d4ffda359ba864b5c949d72b5871d70 pool/main/f/freetype/libfreetype-dev_2.13.2+dfsg-1build3_amd64.deb
+sysroot 321dda934f62fa8af08529a8c4c34b0ec040f172c0a945dce10b8be6f1014917 pool/main/f/freetype/libfreetype6_2.13.2+dfsg-1build3_amd64.deb
+sysroot d36c9acb969dd37fdc0496120715d8bba67a5cc43a0c2569717314e6ad80020c pool/main/g/gcc-13/libgcc-13-dev_13.2.0-23ubuntu4_amd64.deb
+sysroot a39efdcaa2245f026dc3254ce14fcff255fc430a17064632b6ba7c5da974a912 pool/main/g/gcc-14/libgcc-s1_14-20240412-0ubuntu1_amd64.deb
+sysroot 77f8cdbf03a43656bbf6604e18bd16834fc8bf2c949d4fbdf24ac297869b667a pool/main/libm/libmd/libmd0_1.1.0-2build1_amd64.deb
+sysroot 432eab4f3e18bb0847a385655a5597a5efadd86ec4638d85ca715b7138d2b024 pool/main/libp/libpng1.6/libpng-dev_1.6.43-5build1_amd64.deb
+sysroot 128d505038cc19dfc218658562ca5917ec242b79e6e2bbfb65ee27f297a53924 pool/main/libp/libpng1.6/libpng16-16t64_1.6.43-5build1_amd64.deb
+sysroot 0e34b7a6ad0d9db6c718301a0c30a077590decbb31099d0fd6ac957222d77a94 pool/main/g/gcc-13/libstdc++-13-dev_13.2.0-23ubuntu4_amd64.deb
+sysroot 4863e880d6ee538e4734c430c5579c1ac933b88a42c25bc9980d0f148c54b21e pool/main/g/gcc-14/libstdc++6_14-20240412-0ubuntu1_amd64.deb
+sysroot 6af0aed41d75149bea22fa468f01eb058ffe3e35ef07ff2f13fb88a90387881d pool/main/w/wayland/libwayland-client0_1.22.0-2.1build1_amd64.deb
+sysroot 29c20da27e8e37c984cf0518635c11cd0441f4cb6a2919a9f6eee1809171d327 pool/main/w/wayland/libwayland-cursor0_1.22.0-2.1build1_amd64.deb
+sysroot 7e03d8f017d364c7e08d3e294f53ec993e9ffd71e4975cbad11ad07f55047ebe pool/main/w/wayland/libwayland-dev_1.22.0-2.1build1_amd64.deb
+sysroot 76cd17d2776428e0a0551b8f8fd954eeb3d39ca8ed2f88a38a5e4ce3ce3b2f16 pool/main/w/wayland/libwayland-egl1_1.22.0-2.1build1_amd64.deb
+sysroot edbfa4b6857691ae922cc768a753fab230eee9e956aa2ce4f2eaa8d9ad777dca pool/main/w/wayland/libwayland-server0_1.22.0-2.1build1_amd64.deb
+sysroot 397f84347476a3c5786b39f3ff6f0f82866eb3d8be6d2ad3efeadf019efe5b80 pool/main/libx/libx11/libx11-6_1.8.7-1build1_amd64.deb
+sysroot 1969e200607ffe34070b92fe1bd3ba76ac2e2bd2f3a54530800c5872076fad24 pool/main/libx/libx11/libx11-dev_1.8.7-1build1_amd64.deb
+sysroot 46783c6af2d87c06394d55dfaa21dac07396f13cfc5ea6afbd9313ab49fc0e50 pool/main/libx/libxau/libxau-dev_1.0.9-1build6_amd64.deb
+sysroot e40d29f1d1a62393bacaedebe0da3d9006084152a9f7e5e029293f08ce1c5c80 pool/main/libx/libxau/libxau6_1.0.9-1build6_amd64.deb
+sysroot 1d2151565c21a26d66c629578e6fbaad6d66ce0def0a68a04c6b81d87349ec99 pool/main/libx/libxcb/libxcb-xkb-dev_1.15-1ubuntu2_amd64.deb
+sysroot 53bc0a58834c981fa8ce5c3ab6195387e5c8a417039d82cc7a8b49724fa53228 pool/main/libx/libxcb/libxcb-xkb1_1.15-1ubuntu2_amd64.deb
+sysroot 1bafe3432feafc9e57f858721da524dfb3ee1f6fc4ef6b0c73023e79eadb9c28 pool/main/libx/libxcb/libxcb1-dev_1.15-1ubuntu2_amd64.deb
+sysroot e1c6611d11ad7398326f1bf028afc34c3b14c51d917a3426b966ed4b9687fa58 pool/main/libx/libxcb/libxcb1_1.15-1ubuntu2_amd64.deb
+sysroot ba2f2230b391c292f5f399d6e04d48181be6b3100556f7870591ca95c9d00667 pool/main/libx/libxdmcp/libxdmcp-dev_1.1.3-0ubuntu6_amd64.deb
+sysroot bcd336fce11ce2a45f34d0f95e6980af22529f22147e8f98c156e5cee8ee42bb pool/main/libx/libxdmcp/libxdmcp6_1.1.3-0ubuntu6_amd64.deb
+sysroot e0b2b61efbadc516303d3bf27ee7b397cfbff120a178f938dd6570d5b53bc359 pool/main/libx/libxkbcommon/libxkbcommon-dev_1.6.0-1build1_amd64.deb
+sysroot 3befe840ce612ddfc0998d8610c6eed295726722a78e75cd08520bbd75065a23 pool/main/libx/libxkbcommon/libxkbcommon-x11-0_1.6.0-1build1_amd64.deb
+sysroot e9ae63871abdf88f56807aba5063bd60f4f707621f4ffa5f190f4b5c1f7d2c68 pool/main/libx/libxkbcommon/libxkbcommon-x11-dev_1.6.0-1build1_amd64.deb
+sysroot 2b9caeb423efb540296a1cb20b872cc630c23908407ecb5c1c787a617622d664 pool/main/libx/libxkbcommon/libxkbcommon0_1.6.0-1build1_amd64.deb
+sysroot 21c631ba4da3d38d92a133e28a8a14278e1e00174ed135a20661d1e532e05ca5 pool/main/l/linux/linux-libc-dev_6.8.0-31.31_amd64.deb
+sysroot 3bf13a2ffb79ecd4014d438936014e5863f79eb59ebf76e8f43356271c90e7ce pool/main/x/xorgproto/x11proto-dev_2023.2-1_all.deb
+sysroot 7360405fbf49e35dca2f7a4ebeac7d4fe5fe3b2db99adac70e11e104f53b2642 pool/main/z/zlib/zlib1g-dev_1.3.dfsg-3.1ubuntu2_amd64.deb
+sysroot 0b93d16d7498f092fa3070fbbad28cdbc6b3d640f1a7681b96fc37f20d1219f1 pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2_amd64.deb
+qemu 92161a53740f6e18ad3aaee754ba06c80cc3c95ac09ccdcf2078ac547c8a61df pool/universe/q/qemu/qemu-user_10.2.1+ds-1ubuntu3_arm64.deb usr/bin/qemu-x86_64 66a3c42b9275c8468c7b12305be1ded0264e332758bfb6c86e9a1cd476732a22

@@ -1,6 +1,54 @@
 use super::*;
 
 use crate::style::{DANGER, WARNING};
+use gpui_component::tooltip::Tooltip;
+
+const WORKING: u32 = 0xf2c94c;
+const READY: u32 = 0x6cb17b;
+
+/// Card counts the board publishes per project (`counts`), most urgent first. They count
+/// cards, never agents, so hidden slice agents stay out of the sidebar.
+const BUCKETS: [(&str, &str); 4] = [
+    ("asks", "ask you"),
+    ("blocked", "blocked"),
+    ("ready", "ready"),
+    ("working", "working"),
+];
+
+fn bucket_color(key: &str) -> u32 {
+    match key {
+        "asks" => WARNING(),
+        "blocked" => DANGER(),
+        "ready" => READY,
+        _ => WORKING,
+    }
+}
+
+fn bucket(p: &Value, key: &str) -> u64 {
+    p["counts"][key].as_u64().unwrap_or_default()
+}
+
+/// Whether a project row shows under the sidebar's count filter.
+fn listed(p: &Value, filter: Option<&str>) -> bool {
+    filter.is_none_or(|key| bucket(p, key) > 0)
+}
+
+/// Per-bucket sums over the rows the sidebar lists, in `BUCKETS` order.
+fn totals(projects: &[Value]) -> [u64; 4] {
+    BUCKETS.map(|(key, _)| projects.iter().map(|p| bucket(p, key)).sum())
+}
+
+/// "3 working · 1 asks you": the buckets a project has, for its tooltip.
+fn breakdown(p: &Value) -> String {
+    BUCKETS
+        .iter()
+        .filter_map(|&(key, label)| {
+            let n = bucket(p, key);
+            (n > 0).then(|| format!("{n} {}", if key == "asks" { "asks you" } else { label }))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
 
 impl Workspace {
     pub(super) fn projects_enabled(&self) -> bool {
@@ -93,9 +141,18 @@ impl Workspace {
                 })
                 .map(|ix| ix + projects.len())
         };
-        let next = current.map_or(if step > 0 { 0 } else { total - 1 }, |ix| {
+        // Rows the count filter hides are skipped; terminals and chats always show.
+        let filter = self.project_filter;
+        let shown = |ix: usize| projects.get(ix).is_none_or(|p| listed(p, filter));
+        if !(0..total).any(shown) {
+            return;
+        }
+        let mut next = current.map_or(if step > 0 { 0 } else { total - 1 }, |ix| {
             (ix as isize + step).rem_euclid(total as isize) as usize
         });
+        while !shown(next) {
+            next = (next as isize + step.signum()).rem_euclid(total as isize) as usize;
+        }
         self.go_entry(next, w, c);
     }
 
@@ -107,6 +164,13 @@ impl Workspace {
         if !self.projects_enabled() || index >= total {
             c.propagate();
             return;
+        }
+        // Alt+N keeps each project's number; jumping to one the filter hides shows them all.
+        if self.project_strip["projects"]
+            .get(index)
+            .is_some_and(|p| !listed(p, self.project_filter))
+        {
+            self.project_filter = None;
         }
         self.go_entry(index, w, c);
     }
@@ -137,7 +201,13 @@ impl Workspace {
             .unwrap_or_default();
         let rows = self.adhoc.as_array().map(Vec::as_slice).unwrap_or_default();
         if next < projects.len() {
-            self.project_scroll.scroll_to_item(next);
+            let filter = self.project_filter;
+            self.project_scroll.scroll_to_item(
+                projects[..next]
+                    .iter()
+                    .filter(|p| listed(p, filter))
+                    .count(),
+            );
             self.show_board(
                 "board",
                 Some(string(&projects[next], "repo").into()),
@@ -165,6 +235,12 @@ impl Workspace {
             .map(Vec::as_slice)
             .unwrap_or_default();
         let needs = self.project_strip["needs"].as_u64().unwrap_or_default();
+        let filter = self.project_filter;
+        let rows: Vec<(usize, &Value)> = projects
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| listed(p, filter))
+            .collect();
         let header = h_flex()
             .flex_none()
             .h(px(36.))
@@ -173,7 +249,11 @@ impl Workspace {
             .text_size(text_px(12.5))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("PROJECTS"))
             .when(!projects.is_empty(), |s| {
-                s.child(projects.len().to_string())
+                s.child(if filter.is_some() {
+                    format!("{}/{}", rows.len(), projects.len())
+                } else {
+                    projects.len().to_string()
+                })
             })
             .child(div().flex_1())
             .child(
@@ -197,6 +277,53 @@ impl Workspace {
                         cx.listener(move |s, _, w, c| s.show_board("board", None, needs > 0, w, c)),
                     ),
             );
+        // One chip per non-empty bucket; a chip filters the rows below in place.
+        let chips = BUCKETS
+            .iter()
+            .zip(totals(projects))
+            .enumerate()
+            .filter(|&(_, (&(key, _), n))| n > 0 || filter == Some(key))
+            .map(|(i, (&(key, label), n))| {
+                let active = filter == Some(key);
+                h_flex()
+                    .id(("project-filter", i))
+                    .flex_none()
+                    .h(px(20.))
+                    .px(space_px(6.))
+                    .gap(space_px(4.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if active { BORDER() } else { SIDE() }))
+                    .cursor_pointer()
+                    .text_size(text_px(11.5))
+                    .hover(|s| s.bg(rgb(HOVER())))
+                    .when(active, |s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(bucket_color(key))))
+                    .child(format!("{n} {label}"))
+                    .tooltip(move |w, c| {
+                        Tooltip::new(if active {
+                            "Show all projects".to_owned()
+                        } else {
+                            format!("Show projects with cards that {label}")
+                        })
+                        .build(w, c)
+                    })
+                    .on_click(cx.listener(move |s, _, _, c| {
+                        s.project_filter = (s.project_filter != Some(key)).then_some(key);
+                        s.project_scroll.set_offset(Point::default());
+                        c.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
+        let filters = (!chips.is_empty()).then(|| {
+            h_flex()
+                .flex_none()
+                .flex_wrap()
+                .px(space_px(9.))
+                .pb(space_px(5.))
+                .gap(space_px(4.))
+                .children(chips)
+        });
         let list = v_flex()
             .id("project-strip")
             .flex_1()
@@ -217,20 +344,72 @@ impl Workspace {
                             "No active projects"
                         }),
                 )
-            });
+            })
+            .when_some(
+                filter.filter(|_| rows.is_empty() && !projects.is_empty()),
+                |s, key| {
+                    let label = BUCKETS.iter().find(|(k, _)| *k == key).map_or(key, |b| b.1);
+                    s.child(
+                        h_flex()
+                            .id("project-filter-empty")
+                            .px(space_px(11.))
+                            .py(space_px(6.))
+                            .gap(space_px(6.))
+                            .text_size(text_px(13.))
+                            .cursor_pointer()
+                            .child(format!("No projects {label}"))
+                            .child(div().text_color(rgb(FG())).child("Show all"))
+                            .on_click(cx.listener(|s, _, _, c| {
+                                s.project_filter = None;
+                                c.notify();
+                            })),
+                    )
+                },
+            );
         v_flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
             .child(header)
-            .child(
-                list.children(
-                    projects
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| self.project_row(i, p, cx)),
-                ),
-            )
+            .children(filters)
+            .child(list.children(rows.into_iter().map(|(i, p)| self.project_row(i, p, cx))))
+    }
+
+    /// Dot-and-number counts for one row; "asks you" draws as a filled pill, the strongest signal.
+    fn row_counts(&self, ix: usize, p: &Value) -> Stateful<Div> {
+        let hint = breakdown(p);
+        h_flex()
+            .id(("project-counts", ix))
+            .flex_none()
+            .gap(space_px(6.))
+            .text_size(text_px(11.5))
+            .text_color(rgb(SOFT()))
+            .children(BUCKETS.iter().filter_map(|&(key, _)| {
+                let n = bucket(p, key);
+                (n > 0).then(|| {
+                    if key == "asks" {
+                        h_flex()
+                            .h(px(16.))
+                            .min_w(px(16.))
+                            .justify_center()
+                            .px(space_px(4.))
+                            .rounded_full()
+                            .bg(rgb(bucket_color(key)))
+                            .text_color(rgb(0xffffff))
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(text_px(16.))
+                            .child(format!("?{n}"))
+                    } else {
+                        h_flex()
+                            .gap(space_px(3.))
+                            .child(div().size(px(6.)).rounded_full().bg(rgb(bucket_color(key))))
+                            .child(n.to_string())
+                    }
+                })
+            }))
+            .when(!hint.is_empty(), |s| {
+                s.tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
+            })
     }
 
     fn project_row(&self, ix: usize, p: &Value, cx: &Context<Self>) -> Stateful<Div> {
@@ -239,6 +418,7 @@ impl Workspace {
         let status = string(p, "status");
         let attention = p["attention"].as_u64().unwrap_or_default();
         let open = p["open"].as_u64().unwrap_or_default();
+        let counted = p["counts"].is_object();
         let unread = self
             .agents
             .get(string(p, "hub"))
@@ -246,8 +426,8 @@ impl Workspace {
         let color = match status {
             "stalled" => DANGER(),
             "needs" => DANGER(),
-            "working" => 0xf2c94c,
-            _ if unread => 0x6cb17b,
+            "working" => WORKING,
+            _ if unread => READY,
             _ => SOFT(),
         };
         let mut row = h_flex()
@@ -287,7 +467,11 @@ impl Workspace {
                 .child(string(p, "name").to_owned()),
         )
         .children(self.entry_hint(ix))
-        .when(self.show_badges && attention > 0, |s| {
+        // Boards that publish counts show them; older ones keep the needs pill and open count.
+        .when(self.show_badges && counted, |s| {
+            s.child(self.row_counts(ix, p))
+        })
+        .when(self.show_badges && !counted && attention > 0, |s| {
             s.child(
                 h_flex()
                     .h(px(16.))
@@ -303,16 +487,55 @@ impl Workspace {
                     .child(attention.to_string()),
             )
         })
-        .when(self.show_badges && attention == 0 && open > 0, |s| {
-            s.child(
-                div()
-                    .text_size(text_px(12.))
-                    .text_color(rgb(SOFT()))
-                    .child(open.to_string()),
-            )
-        })
+        .when(
+            self.show_badges && !counted && attention == 0 && open > 0,
+            |s| {
+                s.child(
+                    div()
+                        .text_size(text_px(12.))
+                        .text_color(rgb(SOFT()))
+                        .child(open.to_string()),
+                )
+            },
+        )
         .on_click(
             cx.listener(move |s, _, w, c| s.show_board("board", Some(repo.clone()), false, w, c)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // `super::*` carries gpui's `test` macro, which would shadow the built-in.
+    use core::prelude::v1::test;
+
+    fn project(counts: Value) -> Value {
+        json!({"repo": "game", "counts": counts})
+    }
+
+    #[test]
+    fn filter_lists_only_projects_with_cards_in_that_bucket() {
+        let busy = project(json!({"working": 3, "ready": 0, "blocked": 1, "asks": 0}));
+        let idle = project(json!({"working": 0, "ready": 0, "blocked": 0, "asks": 0}));
+        let legacy = json!({"repo": "old", "attention": 2});
+        assert!(listed(&busy, None) && listed(&idle, None) && listed(&legacy, None));
+        assert!(listed(&busy, Some("working")) && listed(&busy, Some("blocked")));
+        assert!(!listed(&busy, Some("asks")) && !listed(&busy, Some("ready")));
+        assert!(!listed(&idle, Some("working")));
+        // A board without counts never matches a filter rather than matching all of them.
+        assert!(!listed(&legacy, Some("asks")));
+    }
+
+    #[test]
+    fn totals_and_breakdown_follow_bucket_order() {
+        let projects = [
+            project(json!({"working": 3, "ready": 1, "blocked": 0, "asks": 1})),
+            project(json!({"working": 0, "ready": 1, "blocked": 2, "asks": 0})),
+            json!({"repo": "old"}),
+        ];
+        assert_eq!(totals(&projects), [1, 2, 2, 3]);
+        assert_eq!(breakdown(&projects[0]), "1 asks you · 1 ready · 3 working");
+        assert_eq!(breakdown(&projects[2]), "");
     }
 }

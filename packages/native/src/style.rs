@@ -176,11 +176,14 @@ macro_rules! colors {
         #[serde(default, deny_unknown_fields)]
         struct Colors {
             $($key: Rgb,)*
+            /// Retired with the Changes tab; still accepted so older design.json files load.
+            #[serde(rename = "removed")]
+            _removed: Rgb,
         }
 
         impl Default for Colors {
             fn default() -> Self {
-                Self { $($key: Rgb($default),)* }
+                Self { $($key: Rgb($default),)* _removed: Rgb(0xf28c82) }
             }
         }
 
@@ -230,7 +233,6 @@ colors! {
     SUCCESS success = 0x6cb17b,
     WARNING warning = 0xc09664,
     DANGER danger = 0xd8847b,
-    REMOVED removed = 0xf28c82,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

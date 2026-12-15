@@ -704,9 +704,17 @@ export interface DaemonClientTrace {
 /** A queued agent message carries the applied behavior and what happens next. */
 export interface AgentMessageReceipt {
   deliveryStatus?: "queued";
+  /** "steered": the running turn took it as a pending steer (see the agent's `pendingSteers`). */
+  dispatch?: "steered" | "started" | "queued";
   activeTurnBehavior?: AgentActiveTurnBehavior;
   guidance?: string;
   messageId?: string;
+}
+
+export interface AgentSteerForceResult {
+  /** Message ids of the steers delivered now. */
+  forced: string[];
+  reason?: "none_pending" | "unsupported" | "inactive";
 }
 
 export interface SendMessageOptions {
@@ -4699,6 +4707,33 @@ export class DaemonClientCore {
     return { promoted: false, reason: payload.reason };
   }
 
+  /**
+   * Interrupt the agent's running turn now and deliver its pending steers (OMP's empty Enter).
+   * Delivers each steer at most once: a repeated or late call answers `forced: []` with
+   * reason "none_pending" and interrupts nothing.
+   */
+  async forceAgentSteer(
+    agentId: string,
+    options: { messageId?: string; requestId?: string; timeout?: number } = {},
+  ): Promise<AgentSteerForceResult> {
+    if (this.lastServerInfoMessage?.features?.forcedSteer !== true) {
+      throw new Error("Update the Paseo host to force a pending steer.");
+    }
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.steer.force.response">(
+      {
+        requestId: options.requestId,
+        timeout: options.timeout,
+        message: {
+          type: "agent.steer.force.request",
+          agentId,
+          ...(options.messageId ? { messageId: options.messageId } : {}),
+        },
+      },
+    );
+    if (payload.error) throw new Error(payload.error);
+    return { forced: payload.forced, ...(payload.reason ? { reason: payload.reason } : {}) };
+  }
+
   private assertAgentMessageQueueSupported(): void {
     // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
     if (this.lastServerInfoMessage?.features?.agentMessageQueue !== true) {
@@ -4867,6 +4902,7 @@ export class DaemonClientCore {
     }
     return {
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
+      ...(payload.dispatch ? { dispatch: payload.dispatch } : {}),
       ...(payload.activeTurnBehavior ? { activeTurnBehavior: payload.activeTurnBehavior } : {}),
       ...(payload.guidance ? { guidance: payload.guidance } : {}),
       ...(payload.messageId ? { messageId: payload.messageId } : {}),

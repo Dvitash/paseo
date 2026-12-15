@@ -1012,6 +1012,8 @@ export class Session {
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly agentQueue: AgentQueueBackend;
+  /** User steers still being admitted, per agent; `agent.steer.force` waits for them. */
+  private readonly steerSends = new Map<string, Set<Promise<void>>>();
   private readonly ownsAgentQueue: boolean;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
@@ -3507,6 +3509,8 @@ export class Session {
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
         return this.handleAgentQueuePromoteRequest(msg);
+      case "agent.steer.force.request":
+        return this.handleAgentSteerForceRequest(msg);
       case "agent.provider_subagents.timeline.get.request":
         return this.handleProviderSubagentTimelineRequest(msg, source);
       case "session.events.set_subscription.request": {
@@ -9830,6 +9834,39 @@ export class Session {
     }
   }
 
+  private async handleAgentSteerForceRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.steer.force.request" }>,
+  ): Promise<void> {
+    const respond = (payload: {
+      forced: string[];
+      reason: "none_pending" | "unsupported" | "inactive" | null;
+      error: string | null;
+    }) =>
+      this.emit({
+        type: "agent.steer.force.response",
+        payload: { requestId: msg.requestId, agentId: msg.agentId, ...payload },
+      });
+    try {
+      const target = await this.resolveVisibleAgent(msg.agentId);
+      if ("error" in target) throw new Error(target.error);
+      // A steer this client sent just before is still being admitted: force after it, so a
+      // fast second Enter forces the steer it follows instead of finding nothing pending.
+      await Promise.allSettled(this.steerSends.get(msg.agentId) ?? []);
+      const result = await this.agentManager.forceAgentSteer(msg.agentId, msg.messageId);
+      // The agent_update that marks the steers "forcing" (or drops them) goes out first.
+      await this.agentUpdates.runAfterUpdates(msg.agentId, () => {
+        if (this.isCleanedUp) return;
+        respond({ forced: result.forced, reason: result.reason ?? null, error: null });
+      });
+    } catch (error) {
+      respond({
+        forced: [],
+        reason: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private async handleAgentQueuePromoteRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.queue.promote.request" }>,
   ): Promise<void> {
@@ -10317,6 +10354,27 @@ export class Session {
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
+    // A user's steer is tracked from arrival until admitted, so a force sent right after it
+    // (keyed by the same agent id) waits for it.
+    const send = this.sendAgentMessageRequest(msg);
+    if (msg.activeTurnBehavior !== "steer" || msg.sourceAgentId) return send;
+    let sends = this.steerSends.get(msg.agentId);
+    if (!sends) {
+      sends = new Set();
+      this.steerSends.set(msg.agentId, sends);
+    }
+    sends.add(send);
+    try {
+      await send;
+    } finally {
+      sends.delete(send);
+      if (!sends.size) this.steerSends.delete(msg.agentId);
+    }
+  }
+
+  private async sendAgentMessageRequest(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+  ): Promise<void> {
     const resolved = await this.resolveAgentIdentifier(msg.agentId);
     if (!resolved.ok) {
       this.emit({
@@ -10360,6 +10418,7 @@ export class Session {
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
+      let dispatch: "steered" | "started" | undefined;
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -10413,6 +10472,8 @@ export class Session {
           beforeDispatch,
           logger: this.sessionLogger,
         });
+        if (result.disposition === "steered") dispatch = "steered";
+        else if (result.disposition === "turn_started") dispatch = "started";
         if (result.disposition === "queued") {
           queuedReceipt = result.receipt;
           void result.receipt.dispatched.catch((error) => {
@@ -10448,23 +10509,36 @@ export class Session {
         await send(async () => {});
       }
 
-      this.emit({
-        type: "send_agent_message_response",
+      let dispatchFields: Record<string, unknown> = {};
+      if (queuedReceipt) {
+        dispatchFields = {
+          deliveryStatus: "queued" as const,
+          dispatch: "queued" as const,
+          messageId: queuedReceipt.messageId,
+          activeTurnBehavior: queuedReceipt.activeTurnBehavior,
+          guidance: queuedReceipt.guidance,
+        };
+      } else if (dispatch) {
+        dispatchFields = { dispatch };
+      }
+      const response = {
+        type: "send_agent_message_response" as const,
         payload: {
           requestId: msg.requestId,
           agentId,
           accepted: true,
-          ...(queuedReceipt
-            ? {
-                deliveryStatus: "queued" as const,
-                messageId: queuedReceipt.messageId,
-                activeTurnBehavior: queuedReceipt.activeTurnBehavior,
-                guidance: queuedReceipt.guidance,
-              }
-            : {}),
+          ...dispatchFields,
           error: null,
         },
-      });
+      };
+      if (dispatch === "steered") {
+        // The agent_update adding the pending steer reaches this client before its ack.
+        await this.agentUpdates.runAfterUpdates(agentId, () => {
+          if (!this.isCleanedUp) this.emit(response);
+        });
+      } else {
+        this.emit(response);
+      }
     } catch (error) {
       if (this.delivery.requestSignal.aborted) return;
       this.handleAgentRunError(resolved.agentId, error, "Failed to send agent message");

@@ -3,20 +3,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import type {
-  boardAct,
-  diffMeta,
-  diffPatch,
-  notesRead,
-  notesWrite,
-  prChecks,
-  sliceHistory,
-} from "../shared/rpc";
+import type { boardAct, notesRead, notesWrite, prChecks } from "../shared/rpc";
 import { isRecord, HOME, parseJson, run, verify } from "./exec";
 import { pastedFile } from "./media";
 import { reportRecoveries } from "./recovery";
-
-const PATCH_LIMIT = 120_000;
 
 function paneOf(value: unknown): string | null {
   return isRecord(value) && typeof value.pane === "string" ? value.pane : null;
@@ -276,85 +266,6 @@ export async function readNotes({ repo }: RpcInput<typeof notesRead>) {
 export async function writeNotes({ repo, text }: RpcInput<typeof notesWrite>) {
   await writeFile(await notesPath(repo), text, "utf8");
   return { ok: true };
-}
-
-interface DiffInfo {
-  dir: string;
-  range: string;
-  files: { path: string; add: number | null; del: number | null; new: boolean }[];
-}
-
-// `verify diff ID --json`, kept a minute so each file's patch reuses it.
-const diffCache = new Map<string, { at: number; info: DiffInfo }>();
-
-async function diffInfo(repo: string, id: string): Promise<DiffInfo> {
-  const key = `${repo}/${id}`;
-  const hit = diffCache.get(key);
-  if (hit && Date.now() - hit.at < 60_000) return hit.info;
-  const raw = parseJson(await verify(repo, ["diff", id, "--json"], { timeoutMs: 60_000 }));
-  if (!isRecord(raw) || typeof raw.dir !== "string" || typeof raw.range !== "string")
-    throw new Error("verify diff gave no range");
-  const files = (Array.isArray(raw.files) ? raw.files : []).filter(isRecord).flatMap((f) =>
-    typeof f.path === "string"
-      ? [
-          {
-            path: f.path,
-            add: typeof f.add === "number" ? f.add : null,
-            del: typeof f.del === "number" ? f.del : null,
-            new: Boolean(f.new),
-          },
-        ]
-      : [],
-  );
-  const info = { dir: raw.dir, range: raw.range, files };
-  diffCache.set(key, { at: Date.now(), info });
-  return info;
-}
-
-export async function readDiffMeta({ repo, id }: RpcInput<typeof diffMeta>) {
-  const info = await diffInfo(repo, id);
-  return { range: info.range, files: info.files };
-}
-
-export async function readDiffPatch({ repo, id, path }: RpcInput<typeof diffPatch>) {
-  const info = await diffInfo(repo, id);
-  const file = info.files.find((f) => f.path === path);
-  if (!file) throw new Error(`${path} is not in this slice's diff`);
-  const r = file.new
-    ? await run(
-        "git",
-        ["-C", info.dir, "diff", "--no-color", "--no-index", "--", "/dev/null", path],
-        { cwd: info.dir },
-      )
-    : await run("git", [
-        "-C",
-        info.dir,
-        "diff",
-        "--no-color",
-        "--no-renames",
-        info.range,
-        "--",
-        path,
-      ]);
-  if (r.code > 1) throw new Error(r.stderr.trim() || "git diff failed");
-  return { patch: r.stdout.slice(0, PATCH_LIMIT), cut: r.stdout.length > PATCH_LIMIT };
-}
-
-// The card's history from the board file: verify's board view leaves it out.
-export async function readHistory({ repo, id }: RpcInput<typeof sliceHistory>) {
-  const raw: unknown = JSON.parse(
-    await readFile(join(HOME, "worktrees", repo, "_media", "verify.json"), "utf8"),
-  );
-  const slices = isRecord(raw) && Array.isArray(raw.slices) ? raw.slices.filter(isRecord) : [];
-  const history = slices.find((s) => s.id === id)?.history;
-  const entries = (Array.isArray(history) ? history : [])
-    .filter(isRecord)
-    .flatMap((h) =>
-      typeof h.at === "string" && typeof h.status === "string"
-        ? [{ at: h.at, status: h.status, note: typeof h.note === "string" ? h.note : null }]
-        : [],
-    );
-  return { entries };
 }
 
 const CHECK_STATE: Record<string, "pass" | "fail" | "pending" | "skip"> = {

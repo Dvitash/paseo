@@ -541,6 +541,17 @@ export interface OmpExtensionUiResponse {
   data?: OmpFormData;
 }
 
+/** Coalesced snapshot of OMP's displayable steering/follow-up queue, sent whenever it changes. */
+export const OmpQueueUpdateEventSchema = z
+  .object({
+    type: z.literal("queue_update"),
+    steering: z.array(z.string()),
+    followUp: z.array(z.string()),
+    /** Leading `steering` entries the agent already took; they are no longer queued. */
+    liveSteered: z.number().int().nonnegative().optional(),
+  })
+  .passthrough();
+
 const OmpSubagentLifecycleEventSchema = z
   .object({ type: z.literal("subagent_lifecycle"), payload: OmpSubagentLifecyclePayloadSchema })
   .passthrough();
@@ -570,6 +581,7 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
       stopTimedOut: z.boolean().optional(),
     })
     .passthrough(),
+  OmpQueueUpdateEventSchema,
   OmpSubagentLifecycleEventSchema,
   OmpSubagentProgressEventSchema,
   OmpTodoReminderEventSchema,
@@ -613,6 +625,7 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
   z.object({ ...OmpCommandBase, type: z.literal("clear_context") }),
   z.object({ ...OmpCommandBase, type: z.literal("set_auto_compaction"), enabled: z.boolean() }),
   z.object({ ...OmpCommandBase, type: z.literal("abort") }),
+  z.object({ ...OmpCommandBase, type: z.literal("abort_and_deliver_queue") }),
   z.object({ ...OmpCommandBase, type: z.literal("get_state") }),
   z.object({ ...OmpCommandBase, type: z.literal("resume") }),
   z.object({

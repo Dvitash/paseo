@@ -33,8 +33,19 @@ struct Playback {
 enum Command {
     Wake,
     PlayPause,
+    Pause,
     Seek(f64),
     Mute,
+}
+
+/// The frame on screen with the time it shows, taken from one playback
+/// snapshot so the picture and its timestamp always agree.
+pub struct Still {
+    pub frame: Arc<RenderImage>,
+    /// The decoded video's display size; `frame` may be scaled down from it.
+    pub source: [u32; 2],
+    pub time: f64,
+    pub duration: f64,
 }
 
 enum Source {
@@ -134,6 +145,25 @@ impl Video {
             p.width as f32 / p.height as f32
         } else {
             16. / 9.
+        }
+    }
+
+    pub fn still(&self) -> Option<Still> {
+        let p = &self.playback;
+        if self.audio || p.width <= 0 || p.height <= 0 {
+            return None;
+        }
+        Some(Still {
+            frame: p.frame.clone()?,
+            source: [p.width as u32, p.height as u32],
+            time: if p.ended { p.duration } else { p.position },
+            duration: p.duration,
+        })
+    }
+
+    pub fn pause(&self) {
+        if !self.playback.paused {
+            let _ = self.commands.try_send(Command::Pause);
         }
     }
 
@@ -633,6 +663,7 @@ fn play(
                 player.command(&[c"set", c"pause", c"no"])?;
             }
             Command::PlayPause => player.command(&[c"cycle", c"pause"])?,
+            Command::Pause => player.command(&[c"set", c"pause", c"yes"])?,
             Command::Mute => player.command(&[c"cycle", c"mute"])?,
             Command::Seek(seconds) => {
                 let value = CString::new(seconds.to_string()).unwrap();

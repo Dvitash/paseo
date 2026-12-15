@@ -1,4 +1,6 @@
+mod actions;
 mod media;
+use actions::{Action, Outcome, Settled};
 use media::shot_thumbnail;
 mod projects;
 mod spawn;
@@ -18,7 +20,7 @@ use serde_json::{Value, json};
 use spawn::PromptKind;
 pub(crate) use spawn::SlicePrompt;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -41,11 +43,8 @@ struct Form {
     editor: Option<Entity<InputState>>,
     files: Option<Entity<FileInput>>,
     marks: HashMap<String, bool>,
-}
-
-struct Request {
-    method: &'static str,
-    input: Value,
+    // The request this form sent; the draft stays until it is settled.
+    token: Option<u64>,
 }
 
 #[derive(Default)]
@@ -54,6 +53,8 @@ struct BoardView {
     scroll: ScrollHandle,
     quick_runs: HashMap<String, Entity<WorkingDots>>,
     merged: bool,
+    // Slice ids whose check list is expanded.
+    pub(super) checks_open: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -126,7 +127,13 @@ pub struct Plugins {
     media_request: Option<WeakEntity<Viewer>>,
     project_width: u32,
     token: u64,
-    pending: Option<Request>,
+    actions: actions::Actions,
+    // A desktop alert's card: outlined until the board navigates, its pick form opened once
+    // the board holds it.
+    highlight: Option<String>,
+    reveal: Option<String>,
+    // A retained snapshot or sidebar preview can predate the alert.
+    board_live: bool,
 }
 
 fn list(v: &Value) -> &[Value] {
@@ -305,7 +312,10 @@ impl Plugins {
             media_request: None,
             project_width: 0,
             token: 0,
-            pending: None,
+            actions: actions::Actions::default(),
+            highlight: None,
+            reveal: None,
+            board_live: false,
         }
     }
 
@@ -366,14 +376,32 @@ impl Plugins {
                 self.errors.remove("catalog");
                 self.catalog = e["plugins"].clone();
                 if !self.enabled(BOARD) {
-                    self.board = Value::Null;
-                    self.view = BoardView::default();
-                    self.cache = BoardCache::default();
-                    self.media_request = None;
-                    self.projects.clear_images(cx);
-                    self.errors.remove(BOARD);
-                    if self.page == "board" {
-                        self.clear_dialog();
+                    self.board_live = false;
+                }
+                if yes(&e["offline"]) {
+                    // A disconnect is not a revocation: keep the board, drafts and
+                    // card state, and settle uncertain requests after reconnecting.
+                    self.actions.disconnect();
+                    self.sync_prompt(cx);
+                } else {
+                    self.actions.reconnect();
+                    if !self.enabled(BOARD) {
+                        self.board = Value::Null;
+                        self.view = BoardView::default();
+                        self.cache = BoardCache::default();
+                        self.media_request = None;
+                        self.projects.clear_images(cx);
+                        self.errors.remove(BOARD);
+                        // Drafts outlive a stopped plugin; only revoking access drops them.
+                        let revoked = list(&self.catalog)
+                            .iter()
+                            .any(|p| p["id"] == BOARD && p["allowed"] == false);
+                        if revoked {
+                            self.actions.clear();
+                            if self.page == "board" {
+                                self.clear_dialog();
+                            }
+                        }
                     }
                 }
                 if !self.enabled(STATS) {
@@ -381,14 +409,17 @@ impl Plugins {
                     self.usage = Value::Null;
                     self.errors.remove(STATS);
                     self.errors.remove("usage");
-                    if self.page == "machine" {
-                        self.pending = None;
-                    }
+                    self.actions.drop_method("stats.refresh");
                 }
             }
             "plugin.boardPreview" => {
-                if self.enabled(BOARD) && e["focus"].as_str() != self.repo.as_deref() {
+                if self.enabled(BOARD)
+                    && let Some(repo) = e["focus"].as_str()
+                    && Some(repo) != self.repo.as_deref()
+                {
                     self.cache.preview(e);
+                    let settled = self.actions.reconcile(repo, e);
+                    self.reconciled(settled, cx);
                 }
                 return;
             }
@@ -396,9 +427,12 @@ impl Plugins {
                 if self.enabled(BOARD) && e["focus"].as_str() == self.repo.as_deref() =>
             {
                 self.errors.remove(BOARD);
-                if self.repo.is_some() {
+                if let Some(repo) = e["focus"].as_str() {
                     self.sync_quick_runs(e, cx);
                     self.board = self.view.timelines.project_data(e, cx);
+                    self.board_live = !yes(&e["missing"]);
+                    let settled = self.actions.reconcile(repo, &self.board);
+                    self.reconciled(settled, cx);
                 } else {
                     self.cache.library = e.clone();
                 }
@@ -422,9 +456,6 @@ impl Plugins {
                 self.errors
                     .insert(text(&e["source"]).into(), text(&e["message"]).into());
             }
-            "plugin.result" if e["token"]["prompt"].is_number() => {
-                self.finish_prompt(e, cx);
-            }
             "plugin.result" if e["token"]["quick"].is_string() => {
                 // The RPC acknowledges launch, not completion. The board owns the outcome.
                 let id = text(&e["token"]["quick"]);
@@ -444,8 +475,14 @@ impl Plugins {
                     return;
                 }
                 self.view.quick_runs.remove(id);
-                self.errors
-                    .insert("request".into(), format!("{id}: {error}"));
+                let error = if yes(&e["uncertain"]) {
+                    format!(
+                        "{id}: connection lost before verify answered. Check its status before running it again."
+                    )
+                } else {
+                    format!("{id}: {error}")
+                };
+                self.errors.insert("request".into(), error);
             }
             "plugin.result" if e["token"]["thumb"].is_string() => {
                 self.projects.receive(e, &self.sender);
@@ -454,45 +491,136 @@ impl Plugins {
                 self.receive_media(e, cx);
                 return;
             }
-            "plugin.result" if count(&e["token"]) == self.token => {
-                let Some(req) = self.pending.take() else {
-                    return;
-                };
-                if let Some(error) = e["error"].as_str() {
-                    self.errors.insert("request".into(), error.into());
-                } else {
-                    let out = &e["output"];
-                    match req.method {
-                        "board.act" | "notes.write" | "stats.refresh" => {
-                            self.clear_dialog();
-                            self.message = match req.method {
-                                "notes.write" => "Saved notes".into(),
-                                "stats.refresh" => "Sample refreshed".into(),
-                                _ => format!(
-                                    "{} complete  {}",
-                                    text(&req.input["action"]["op"]),
-                                    text(&out["message"])
-                                ),
-                            };
-                            if let Some(id) = out["agent"].as_str() {
-                                cx.emit(PluginAction::OpenAgent(id.into()));
-                            }
-                        }
-                        _ => self.inspect = Some((req.method, out.clone())),
-                    }
-                }
-            }
+            "plugin.result" if e["token"].is_u64() => self.settle(e, cx),
             _ => return,
         }
         cx.notify();
+    }
+
+    fn settle(&mut self, e: &Value, cx: &mut Context<Self>) {
+        let token = count(&e["token"]);
+        match self.actions.settle(token, e) {
+            None => {}
+            Some(Settled::Unknown) => self.sync_prompt(cx),
+            Some(Settled::Failed(action, error)) => {
+                let prompt = self
+                    .slice_prompt
+                    .as_ref()
+                    .filter(|p| p.read(cx).token == Some(token));
+                if let Some(prompt) = prompt {
+                    prompt.update(cx, |p, cx| p.hold(error, false, cx));
+                } else {
+                    self.errors
+                        .insert("request".into(), format!("{}: {error}", action.label()));
+                }
+            }
+            Some(Settled::Done(action)) => {
+                let out = &e["output"];
+                let from_prompt = self.close_dialogs(token, cx);
+                self.message = match action.method {
+                    "notes.write" => "Saved notes".into(),
+                    "stats.refresh" => "Sample refreshed".into(),
+                    "notes.read" => {
+                        // Opened only where it was asked for, over no other dialog.
+                        if self.repo == action.repo && !self.has_dialog() {
+                            self.inspect = Some(("notes.read", out.clone()));
+                        }
+                        return;
+                    }
+                    _ if from_prompt => text(&out["message"]).to_owned(),
+                    _ => format!("{} complete  {}", action.op(), text(&out["message"])),
+                };
+                if action.op() == "unreleased" {
+                    self.inspect = None;
+                }
+                if let Some(id) = out["agent"].as_str() {
+                    cx.emit(PluginAction::OpenAgent(id.into()));
+                }
+            }
+        }
+    }
+
+    // Closes the form or slice prompt that sent `token`. True for the prompt.
+    fn close_dialogs(&mut self, token: u64, cx: &App) -> bool {
+        if self.form.as_ref().is_some_and(|f| f.token == Some(token)) {
+            self.form = None;
+        }
+        let prompt = self
+            .slice_prompt
+            .as_ref()
+            .is_some_and(|p| p.read(cx).token == Some(token));
+        if prompt {
+            self.slice_prompt = None;
+        }
+        prompt
+    }
+
+    // Mirrors an uncertain request in the slice prompt that sent it: the draft
+    // stays, and Send is held while the outcome is unknown.
+    fn sync_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = &self.slice_prompt else {
+            return;
+        };
+        let action = prompt
+            .read(cx)
+            .token
+            .and_then(|token| self.actions.token(token))
+            .filter(|a| a.state != Outcome::Sending);
+        if let Some(action) = action {
+            let (notice, held) = (action.notice(), action.busy());
+            prompt.update(cx, |p, cx| p.hold(notice, held, cx));
+        }
+    }
+
+    fn reconciled(
+        &mut self,
+        (applied, unconfirmed): (Vec<Action>, Vec<u64>),
+        cx: &mut Context<Self>,
+    ) {
+        for action in &applied {
+            self.close_dialogs(action.token, cx);
+            self.message = format!(
+                "{} reached verify before the connection dropped",
+                action.label()
+            );
+        }
+        if !applied.is_empty() || !unconfirmed.is_empty() {
+            self.sync_prompt(cx);
+        }
+    }
+
+    fn action_notice(&self, action: &Action, cx: &Context<Self>) -> Div {
+        let color = if action.state == Outcome::Sending {
+            BLUE()
+        } else {
+            AMBER()
+        };
+        let token = action.token;
+        row()
+            .child(hint(action.notice()).text_color(rgb(color)).flex_1())
+            .when(action.state == Outcome::Unconfirmed, |d| {
+                d.child(button(cx, "Dismiss", move |s, _, _| {
+                    s.actions.dismiss(token)
+                }))
+            })
+    }
+
+    // The request in flight or unsettled on a card, by id or by the pane it messages.
+    fn card_action(&self, id: &str, pane: &Value) -> Option<&Action> {
+        let repo = self.repo.as_deref();
+        let by_id = (!id.is_empty()).then(|| self.actions.card(repo, id));
+        by_id.flatten().or_else(|| {
+            let pane = pane.as_str()?;
+            self.actions.card(repo, &format!("pane:{pane}"))
+        })
     }
 
     pub(crate) fn has_dialog(&self) -> bool {
         self.inspect.is_some() || self.form.is_some() || self.quick_choice.is_some()
     }
 
+    // Requests sent from a dialog keep running and settle on their card.
     pub(crate) fn clear_dialog(&mut self) {
-        self.pending = None;
         self.form = None;
         self.slice_prompt = None;
         self.quick_choice = None;
@@ -511,7 +639,7 @@ impl Plugins {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn reload_state(&self) -> Option<Value> {
-        if self.has_dialog() || self.slice_prompt.is_some() || self.pending.is_some() {
+        if self.has_dialog() || self.slice_prompt.is_some() || self.actions.busy() {
             return None;
         }
         Some(json!({
@@ -560,9 +688,53 @@ impl Plugins {
         cx.notify();
     }
 
+    /// Points the open board at the card a desktop alert named. Call after `show`.
+    pub(crate) fn reveal(&mut self, slice: String, pick: bool, cx: &mut Context<Self>) {
+        self.highlight = Some(slice.clone());
+        self.reveal = pick.then_some(slice);
+        // Blocked, failed and asking cards lead the board.
+        self.reload_scroll = None;
+        self.view.scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    // Board pushes arrive without a window; the pick form needs one.
+    fn settle_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.board_live || self.has_dialog() || self.slice_prompt.is_some() {
+            return;
+        }
+        if let Some(id) = self.reveal.take()
+            && !self.answer_pick(&id, window, cx)
+        {
+            // The first watch update can still lack the question. Don't consume
+            // the alert until the actual form opens, or navigation cancels it.
+            self.reveal = Some(id);
+        }
+    }
+
+    fn answer_pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let pick = list(&self.board["groups"])
+            .iter()
+            .flat_map(|g| list(&g["slices"]))
+            .find(|sl| sl["id"] == id && !sl["pick"].is_null());
+        let Some(sl) = pick else { return false };
+        if self.card_action(id, &sl["pane"]).is_some_and(Action::busy) {
+            return false;
+        }
+        let title = format!("{id} · {}", text(&sl["pick"]["ask"]));
+        let action = json!({"op":"pick-answer", "id":id, "pick":sl["pick"]});
+        self.prompt(title, action, Some(String::new()), window, cx);
+        true
+    }
+
     fn navigate(&mut self, page: &'static str, repo: Option<String>, cx: &mut Context<Self>) {
         self.clear_dialog();
+        self.highlight = None;
+        self.reveal = None;
         let switching = self.repo != repo;
+        if switching || page != "board" {
+            self.board_live = false;
+        }
         if switching {
             self.reload_scroll = None;
             self.cache
@@ -587,20 +759,29 @@ impl Plugins {
             .load_images(board, self.view.merged, &self.cache, &self.sender, cx);
     }
 
-    fn rpc(&mut self, method: &'static str, input: Value) {
-        if self.pending.is_some() {
-            return;
+    // One request per card; returns its token, or None while the card is busy.
+    fn rpc(&mut self, method: &'static str, input: Value) -> Option<u64> {
+        let repo = (method != "stats.refresh")
+            .then(|| self.repo.clone())
+            .flatten();
+        let token = self.token + 1;
+        if !self.actions.begin(token, method, &input, repo, &self.board) {
+            self.errors.insert(
+                "request".into(),
+                "This card is still waiting for its last request.".into(),
+            );
+            return None;
         }
-        self.token += 1;
+        self.token = token;
         self.message.clear();
         self.errors.remove("request");
         self.sender
-            .send(json!({"type":"plugin.rpc", "token":self.token, "method":method, "input":input}));
-        self.pending = Some(Request { method, input });
+            .send(json!({"type":"plugin.rpc", "token":token, "method":method, "input":input}));
+        Some(token)
     }
 
-    fn act(&mut self, action: Value) {
-        self.rpc("board.act", json!({"repo":self.repo, "action":action}));
+    fn act(&mut self, action: Value) -> Option<u64> {
+        self.rpc("board.act", json!({"repo":self.repo, "action":action}))
     }
 
     fn prompt(
@@ -631,6 +812,7 @@ impl Plugins {
             action,
             editor,
             marks: HashMap::new(),
+            token: None,
         });
     }
 
@@ -645,10 +827,13 @@ impl Plugins {
         let message = input.trim();
         let op = text(&form.action["op"]);
         if op == "notes.write" {
-            self.rpc(
+            let token = self.rpc(
                 "notes.write",
                 json!({"repo":self.repo, "text":input.as_str()}),
             );
+            if let (Some(form), Some(token)) = (&mut self.form, token) {
+                form.token = Some(token);
+            }
             return;
         }
         if op == "chat" && message.is_empty() {
@@ -677,7 +862,10 @@ impl Plugins {
             let field = if op == "chat" { "text" } else { "note" };
             files.encode(message, &mut action, field);
         }
-        self.act(action);
+        let token = self.act(action);
+        if let (Some(form), Some(token)) = (&mut self.form, token) {
+            form.token = Some(token);
+        }
     }
 
     fn access(&self, cx: &Context<Self>) -> Div {
@@ -752,6 +940,8 @@ impl Plugins {
                 .child(hint(text(&worker["elapsed"]).to_owned()));
         }
         head = head.child(div().flex_1());
+        let pending = self.card_action(text(&worker["id"]), &worker["pane"]);
+        let busy = pending.is_some_and(Action::busy);
         if let Some(agent) = worker["agent"].as_str() {
             let agent = agent.to_owned();
             head = head.child(
@@ -760,7 +950,7 @@ impl Plugins {
                 })
                 .text_color(rgb(BLUE())),
             );
-        } else if let Some(pane) = worker["pane"].as_str() {
+        } else if !busy && let Some(pane) = worker["pane"].as_str() {
             let pane = pane.to_owned();
             head = head.child(button(cx, "Message", move |s, w, cx| {
                 s.prompt(
@@ -772,7 +962,7 @@ impl Plugins {
                 )
             }));
         }
-        if let Some(id) = worker["id"].as_str() {
+        if !busy && let Some(id) = worker["id"].as_str() {
             let id = id.to_owned();
             head = head.child(button(cx, "Done", move |s, w, cx| {
                 s.prompt(
@@ -786,6 +976,7 @@ impl Plugins {
         }
         col()
             .child(head)
+            .when_some(pending, |d, action| d.child(self.action_notice(action, cx)))
             .when(!text(&worker["activity"]).is_empty(), |d| {
                 d.child(
                     hint(text(&worker["activity"]).to_owned())
@@ -980,7 +1171,9 @@ impl Plugins {
             cx,
             style::icon("file-text", 14.),
             "Notes",
-            |s, _, _| s.rpc("notes.read", json!({"repo":s.repo})),
+            |s, _, _| {
+                s.rpc("notes.read", json!({"repo":s.repo}));
+            },
         ));
         if let Some(cwd) = b["cwd"].as_str() {
             let cwd = cwd.to_owned();
@@ -1230,29 +1423,11 @@ impl Plugins {
     fn slice(&self, sl: &Value, cx: &Context<Self>) -> Div {
         let id = text(&sl["id"]);
         let state = text(&sl["status"]);
-        let mut top = row()
+        let top = row()
             .child(badge(state))
             .child(title(text(&sl["title"]).to_owned()).text_size(text_px(16.)))
-            .child(div().flex_1());
-        if !yes(&sl["merged"])
-            && let Some(add) = sl["diff"]["add"].as_u64()
-        {
-            let del = sl["diff"]["del"].as_u64().unwrap_or(0);
-            top = top.child(
-                row()
-                    .gap_1()
-                    .flex_none()
-                    .text_size(text_px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(
-                        div()
-                            .text_color(rgb(style::GREEN()))
-                            .child(format!("+{add}")),
-                    )
-                    .child(div().text_color(rgb(RED())).child(format!("−{del}"))),
-            );
-        }
-        let top = top.child(hint(text(&sl["updated"]).to_owned()));
+            .child(div().flex_1())
+            .child(hint(text(&sl["updated"]).to_owned()));
         let branch = sl["branch"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -1268,6 +1443,9 @@ impl Plugins {
             .gap_3()
             .border_l_2()
             .border_color(rgba((tone(state) << 8) | 0x58))
+            .when(self.highlight.as_deref() == Some(id), |d| {
+                d.border_2().border_color(rgb(BLUE()))
+            })
             .child(col().gap_1().child(top).child(info));
         let ready = yes(&sl["ready"]) && !yes(&sl["merged"]);
         let ask = text(&sl["ask"]);
@@ -1296,7 +1474,13 @@ impl Plugins {
         if let Some(bar) = progress(&sl["todo"]) {
             item = item.child(bar);
         }
+        item = self.card_review(item, sl, cx);
         item = self.card_media(item, sl, cx);
+        let pending = self.card_action(id, &sl["pane"]);
+        let busy = pending.is_some_and(Action::busy);
+        if let Some(action) = pending {
+            item = item.child(self.action_notice(action, cx));
+        }
         let test = text(&sl["test"]);
         if ready && !test.is_empty() && test != summary {
             item = item.child(
@@ -1322,26 +1506,14 @@ impl Plugins {
                 .text_color(rgb(BLUE())),
             );
         }
-        if !sl["pick"].is_null() {
+        if !busy && !sl["pick"].is_null() {
             let id = id.to_owned();
             buttons = buttons.child(button(cx, "Answer", move |s, w, cx| {
-                let pick = list(&s.board["groups"])
-                    .iter()
-                    .flat_map(|g| list(&g["slices"]))
-                    .find(|sl| sl["id"] == id);
-                if let Some(sl) = pick {
-                    let action = json!({"op":"pick-answer", "id":id, "pick":sl["pick"]});
-                    s.prompt(
-                        format!("{id} · {}", text(&sl["pick"]["ask"])),
-                        action,
-                        Some(String::new()),
-                        w,
-                        cx,
-                    );
-                }
+                s.answer_pick(&id, w, cx);
             }));
         }
-        if !sl["agent"].is_string()
+        if !busy
+            && !sl["agent"].is_string()
             && !yes(&sl["ready"])
             && !yes(&sl["checking"])
             && !yes(&sl["merged"])
@@ -1359,13 +1531,15 @@ impl Plugins {
                 );
             }));
         }
-        if yes(&sl["working"]) && sl["worktree"].is_string() {
+        if !busy && yes(&sl["working"]) && sl["worktree"].is_string() {
             let id = id.to_owned();
             buttons = buttons.child(button(cx, "Peek", move |s, _, _| {
-                s.act(json!({"op":"peek", "id":id}))
+                s.act(json!({"op":"peek", "id":id}));
             }));
         }
-        if ready {
+        // Approve stays hidden while an earlier request on this card is unsettled,
+        // so an approval whose outcome is unknown is never sent twice.
+        if ready && !busy {
             let stack = list(&sl["stacked"]).len();
             let label = if stack > 0 {
                 format!("Approve + land {}", stack + 1)
@@ -1381,7 +1555,7 @@ impl Plugins {
                 }))
                 .child(
                     button(cx, label, move |s, _, _| {
-                        s.act(json!({"op":"approve","id":approve_id}))
+                        s.act(json!({"op":"approve","id":approve_id}));
                     })
                     .when(stack > 0, |button| {
                         let dependencies = list(&sl["stacked"])
@@ -1410,7 +1584,7 @@ impl Plugins {
             row()
                 .child(title(text(&stats["host"]).to_owned()))
                 .child(button(cx, "Refresh sample", |s, _, _| {
-                    s.rpc("stats.refresh", json!({}))
+                    s.rpc("stats.refresh", json!({}));
                 })),
         );
         if let Some(error) = stats["error"].as_str() {
@@ -1513,6 +1687,8 @@ impl Plugins {
     }
 
     fn form(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let sent = form.token.and_then(|token| self.actions.token(token));
+        let busy = sent.is_some_and(Action::busy);
         let mut view = card().gap_3().child(title(form.title.clone()));
         let a = &form.action;
         if a["op"] == "pick-answer" {
@@ -1563,24 +1739,29 @@ impl Plugins {
                     .bg(rgb(style::BG()))
                     .rounded_md()
                     .p_3()
-                    .child(files.update(cx, |f, c| f.field(self.pending.is_some(), None, c))),
+                    .child(files.update(cx, |f, c| f.field(busy, None, c))),
             );
         } else if let Some(editor) = &form.editor {
             view = view.child(Input::new(editor));
+        }
+        if let Some(action) = sent {
+            view = view.child(self.action_notice(action, cx));
         }
         let submit = match text(&a["op"]) {
             "notes.write" => "Save notes",
             "chat" | "pick-answer" => "Send",
             _ => "Confirm",
         };
-        if self.pending.is_none() {
-            view = view.child(
-                row()
-                    .child(button(cx, submit, |s, _, cx| s.submit(cx)).text_color(rgb(GREEN())))
-                    .child(button(cx, "Cancel", |s, _, _| s.clear_dialog())),
-            );
+        // The draft stays while its outcome is unknown; Cancel discards it.
+        let mut controls = row();
+        if !busy {
+            controls = controls
+                .child(button(cx, submit, |s, _, cx| s.submit(cx)).text_color(rgb(GREEN())));
         }
-        view
+        if sent.is_none_or(|a| a.state != Outcome::Sending) {
+            controls = controls.child(button(cx, "Cancel", |s, _, _| s.clear_dialog()));
+        }
+        view.child(controls)
     }
 
     fn inspect(&self, method: &str, out: &Value, cx: &Context<Self>) -> Div {
@@ -1606,7 +1787,7 @@ impl Plugins {
                 view = view
                     .child(title("Unreleased changes"))
                     .child(button(cx, "Refresh commits", |s, _, _| {
-                        s.act(json!({"op":"unreleased"}))
+                        s.act(json!({"op":"unreleased"}));
                     }))
                     .child(text(&out["note"]).to_owned())
                     .child(hint(text(&out["error"]).to_owned()).text_color(rgb(RED())));
@@ -1625,7 +1806,8 @@ impl Plugins {
 }
 
 impl Render for Plugins {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_reveal(window, cx);
         let source = if self.page == "machine" { STATS } else { BOARD };
         let mut root = col()
             .size_full()
@@ -1663,13 +1845,22 @@ impl Render for Plugins {
                 root = root.child(hint(message.clone()).text_color(rgb(RED())).px_3().py_1());
             }
         }
-        if let Some(req) = &self.pending {
-            root = root.child(
-                hint(format!("{}…", req.method))
-                    .px_3()
-                    .py_1()
-                    .text_color(rgb(BLUE())),
-            );
+        // Card requests show on their card; project-wide ones here, unless the
+        // open form or slice prompt that sent them already shows them.
+        let machine = self.page == "machine";
+        let scope = if machine { None } else { self.repo.as_deref() };
+        let shown = [
+            self.form.as_ref().and_then(|f| f.token),
+            self.slice_prompt.as_ref().and_then(|p| p.read(cx).token),
+        ];
+        let banner = self.actions.iter().find(|a| {
+            a.repo.as_deref() == scope
+                && (a.card.is_empty() || a.card == "spawn")
+                && (a.method == "stats.refresh") == machine
+                && !shown.contains(&Some(a.token))
+        });
+        if let Some(action) = banner {
+            root = root.child(self.action_notice(action, cx).px_3().py_1());
         } else if !self.message.is_empty() {
             root = root.child(
                 hint(self.message.clone())

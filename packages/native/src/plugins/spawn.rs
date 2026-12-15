@@ -3,6 +3,7 @@ use crate::composer::{Choice, Menu, ModelPicker, ModelSelection, PickerHost};
 use gpui_component::{h_flex, input};
 
 // Floating slice prompts: starting a new slice, or sending a ready one back.
+#[derive(PartialEq)]
 pub(super) enum PromptKind {
     Spawn,
     Feedback(String),
@@ -16,7 +17,11 @@ pub(crate) struct SlicePrompt {
     selection: ModelSelection,
     files: Entity<FileInput>,
     sending: bool,
+    // Outcome of the last send is unknown: keep the draft, don't send it again.
+    held: bool,
     error: Option<String>,
+    // The request this prompt sent; it settles on the card even if dismissed.
+    pub(super) token: Option<u64>,
 }
 
 impl Plugins {
@@ -26,6 +31,14 @@ impl Plugins {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Reopening the same prompt keeps its unsent draft.
+        if let Some(prompt) = &self.slice_prompt
+            && prompt.read(cx).kind == kind
+        {
+            let editor = prompt.read(cx).editor.clone();
+            editor.update(cx, |state, cx| state.focus(window, cx));
+            return;
+        }
         self.clear_dialog();
         let placeholder = match kind {
             PromptKind::Spawn => "Describe the change. Paste screenshots or files here.",
@@ -52,31 +65,11 @@ impl Plugins {
             editor,
             selection: ModelSelection::routed(),
             sending: false,
+            held: false,
             error: None,
+            token: None,
         }));
         cx.notify();
-    }
-
-    pub(super) fn finish_prompt(&mut self, event: &Value, cx: &mut Context<Self>) {
-        let Some(prompt) = &self.slice_prompt else {
-            return;
-        };
-        if prompt.entity_id().as_u64() != count(&event["token"]["prompt"]) {
-            return;
-        }
-        if let Some(message) = event["error"].as_str() {
-            prompt.update(cx, |s, cx| {
-                s.sending = false;
-                s.error = Some(message.into());
-                cx.notify();
-            });
-        } else {
-            self.slice_prompt = None;
-            self.message = text(&event["output"]["message"]).to_owned();
-            if let Some(id) = event["output"]["agent"].as_str() {
-                cx.emit(PluginAction::OpenAgent(id.into()));
-            }
-        }
     }
 }
 
@@ -102,6 +95,15 @@ impl PickerHost for SlicePrompt {
 }
 
 impl SlicePrompt {
+    // A failed or uncertain send: the draft stays. `held` blocks sending it
+    // again until the board shows whether the first one arrived.
+    pub(super) fn hold(&mut self, notice: String, held: bool, cx: &mut Context<Self>) {
+        self.sending = false;
+        self.held = held;
+        self.error = Some(notice);
+        cx.notify();
+    }
+
     pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if self.menus.is_open() {
@@ -115,14 +117,13 @@ impl SlicePrompt {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.sending || self.files.read(cx).staging() {
+        if self.sending || self.held || self.files.read(cx).staging() {
             return;
         }
         let message = self.editor.read(cx).value();
         if message.trim().is_empty() {
             self.error = Some("Describe the work or attach a file first.".into());
         } else if let Some(owner) = self.owner.upgrade() {
-            let board = owner.read(cx);
             let (mut action, field) = match &self.kind {
                 PromptKind::Spawn => {
                     let mut action = json!({"op":"spawn", "model":"", "thinking":"", "files":[]});
@@ -136,12 +137,18 @@ impl SlicePrompt {
             self.files
                 .read(cx)
                 .encode(message.trim(), &mut action, field);
-            self.sending = true;
-            self.error = None;
-            board
-                .sender
-                .send(json!({"type":"plugin.rpc", "method":"board.act",
-                "token":{"prompt":cx.entity_id().as_u64()}, "input":{"repo":board.repo,"action":action}}));
+            let token = owner.update(cx, |board, cx| {
+                let token = board.act(action);
+                cx.notify();
+                token
+            });
+            if token.is_some() {
+                self.token = token;
+                self.sending = true;
+                self.error = None;
+            } else {
+                self.error = Some("This card is still waiting for its last request.".into());
+            }
         }
         cx.notify();
     }
@@ -218,7 +225,7 @@ impl Render for SlicePrompt {
         if let Some(error) = &self.error {
             panel = panel.child(hint(error.clone()).text_color(rgb(RED())));
         }
-        let busy = self.sending || self.files.read(cx).staging();
+        let busy = self.sending || self.held || self.files.read(cx).staging();
         panel = panel.child(
             h_flex()
                 .border_t_1()
@@ -241,6 +248,8 @@ impl Render for SlicePrompt {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if self.sending {
                             sending_label
+                        } else if self.held {
+                            "Waiting for verify…"
                         } else if busy {
                             "Pasting…"
                         } else {

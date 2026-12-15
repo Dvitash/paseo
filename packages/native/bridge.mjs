@@ -16,7 +16,7 @@ import {
   IMAGE_UPLOAD_MAX_BYTES,
 } from "../app/src/attachments/upload-limit.ts";
 import { AgentTimeline, subagentActivity } from "./agent-timeline.mjs";
-import { watchCompletions } from "./alerts.mjs";
+import { agentAlerts, boardAlerts, createAlerts } from "./alerts.mjs";
 import { installHistoryFiles, queuePreview, withHistoryFiles } from "./history-files.mjs";
 import { featuresFromControls } from "../protocol/src/option-controls.ts";
 import { installVoice } from "./voice.mjs";
@@ -24,6 +24,7 @@ import { handleExplorer } from "./explorer.mjs";
 import { handleSchedules } from "./schedules.mjs";
 import { install as installTerminal } from "./terminal.mjs";
 import { install as installPlugins } from "./plugins.mjs";
+import { ForceGate, SteerBands, SteerSends, pendingSteers } from "./steers.mjs";
 
 // stdout is the native client's JSON-lines transport. SDK logs go to stderr.
 const trace = debuglog("paseo-native");
@@ -106,7 +107,15 @@ const terminal = installTerminal(
   core,
   openWorkspace,
 );
-const plugins = installPlugins(emit, core, upload);
+// A click on a desktop alert opens its chat or card in this running window.
+const alerts = createAlerts({
+  onOpen: (open) => emit({ type: "alert.open", ...open }),
+  stateDir: join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "paseo-native"),
+});
+const cardAlerts = boardAlerts();
+const plugins = installPlugins(emit, core, upload, (boards) => {
+  for (const alert of cardAlerts(boards)) alerts.deliver(alert);
+});
 let voiceId;
 const voice = installVoice(core, (event) => {
   if (event.state === "idle" && voiceId === event.id) voiceId = undefined;
@@ -219,22 +228,34 @@ function agentSummary(agent) {
     autoThinking: agent.lastUserMessageAt ? agent.runtimeInfo?.extra?.autoThinkingLevel : undefined,
     parentId: agent.parentAgentId ?? agent.labels?.[PARENT_AGENT_ID_LABEL],
     predictions: agent.composerPredictions,
+    // omp's two-step Enter: steer a running turn, then force the waiting steers.
+    steer:
+      core.getLastServerInfoMessage()?.features?.forcedSteer === true &&
+      agent.capabilities?.supportsForcedSteer === true,
+    steers: pendingSteers(agent),
     updatedAt: agent.updatedAt,
   };
 }
 
+const steerBands = new SteerBands(emit, (id) => chats.has(id));
+const steerSends = new SteerSends();
+const forceGate = new ForceGate(steerSends);
+
 function setAgent(agent) {
   if (agent.archivedAt || agent.internal || agent.background) agents.delete(agent.id);
   else agents.set(agent.id, agentSummary(agent));
+  steerBands.publish(agent.id, agents.get(agent.id)?.steers ?? []);
   chats.get(agent.id)?.setPermissions(agent.pendingPermissions);
 }
 
 function agentUpdate(update, track) {
   const id = update.kind === "remove" ? update.agentId : update.agent.id;
-  if (update.kind === "remove") agents.delete(id);
-  else setAgent(update.agent);
+  if (update.kind === "remove") {
+    agents.delete(id);
+    steerBands.publish(id, []);
+  } else setAgent(update.agent);
   // Observe every push, even when a whole turn fits inside the UI's 50 ms batch.
-  track(id, agents.get(id));
+  track(id, agents.get(id), { permissions: update.agent?.pendingPermissions ?? [] });
 }
 
 function workspaceUpdate(update) {
@@ -264,7 +285,10 @@ async function watchDirectory(signal, kind) {
   const subscription = isAgents
     ? core.observeAgents({ ...query, signal })
     : core.observeWorkspaces({ ...query, signal });
-  const track = isAgents ? watchCompletions() : null;
+  const alertsFor = isAgents ? agentAlerts() : null;
+  const track = (id, agent, options) => {
+    for (const alert of alertsFor(id, agent, options)) alerts.deliver(alert);
+  };
   const update = isAgents ? (delta) => agentUpdate(delta, track) : workspaceUpdate;
   let queued = [];
   subscription.subscribe({
@@ -292,8 +316,12 @@ async function watchDirectory(signal, kind) {
       agents.clear();
       for (const { agent } of entries) {
         setAgent(agent);
-        track(agent.id, agents.get(agent.id), true);
+        track(agent.id, agents.get(agent.id), {
+          snapshot: true,
+          permissions: agent.pendingPermissions ?? [],
+        });
       }
+      steerBands.retain((id) => agents.has(id));
       agentsReady = true;
       restoreLayout();
     } else {
@@ -703,6 +731,7 @@ async function handle(command) {
       if (!chats.has(id)) {
         chats.set(id, new AgentTimeline(id, client, emit, error, command.resume));
         trackFeed?.open(id);
+        steerBands.publish(id, agents.get(id)?.steers ?? [], true);
       }
       return;
     case "close":
@@ -825,6 +854,14 @@ async function handle(command) {
       created(id, agent);
       return;
     }
+    case "steer.force": {
+      const { messageId } = command;
+      const forced = await forceGate.run(id, messageId, (agentId, steer) =>
+        core.forceAgentSteer(agentId, { messageId: steer }),
+      );
+      emit({ type: "forced", id, messageId, forced });
+      return;
+    }
     case "queue.withdraw":
     case "queue.promote": {
       const queue = trackFeed?.queue(id);
@@ -832,31 +869,45 @@ async function handle(command) {
       return queue.run(command);
     }
     case "send": {
-      await configurations.get(id);
-      if (command.queue) {
-        const features = core.getLastServerInfoMessage()?.features;
-        if (!features?.agentMessageQueue || !features.nonAgentMessageQueue) {
-          throw new Error("Update the Paseo host to queue messages");
+      // Registered before the first await: a force for this steer may be the
+      // very next line on stdin and must wait for this send's answer.
+      const settle = command.steer && command.messageId ? steerSends.begin(command.messageId) : null;
+      let receipt = null;
+      try {
+        await configurations.get(id);
+        if (command.queue) {
+          const features = core.getLastServerInfoMessage()?.features;
+          if (!features?.agentMessageQueue || !features.nonAgentMessageQueue) {
+            throw new Error("Update the Paseo host to queue messages");
+          }
         }
-      }
-      const { text, attachments } = await prompt(command);
-      const options = { attachments };
-      if (command.queue) options.activeTurnBehavior = "queue";
-      if (provider && provider !== agents.get(id)?.provider) {
-        const result = await core.switchAgentProvider(id, {
-          provider,
-          model,
-          modeId: command.mode,
-          thinkingOptionId: thinking,
-          text,
-          ...options,
-        });
-        if (result.agent) {
-          setAgent(result.agent);
-          publishDirectory();
+        const { text, attachments } = await prompt(command);
+        const options = { attachments };
+        if (command.queue) options.activeTurnBehavior = "queue";
+        // Without host support a steer press stays the ordinary send it was.
+        else if (settle && agents.get(id)?.steer) {
+          options.activeTurnBehavior = "steer";
+          options.messageId = command.messageId;
         }
-      } else {
-        await core.sendAgentMessage(id, text, options);
+        if (provider && provider !== agents.get(id)?.provider) {
+          const result = await core.switchAgentProvider(id, {
+            provider,
+            model,
+            modeId: command.mode,
+            thinkingOptionId: thinking,
+            text,
+            ...options,
+          });
+          if (result.agent) {
+            setAgent(result.agent);
+            publishDirectory();
+          }
+        } else {
+          const sent = await core.sendAgentMessage(id, text, options);
+          if (options.activeTurnBehavior === "steer") receipt = sent;
+        }
+      } finally {
+        settle?.(receipt);
       }
       emit({ type: "sent", id });
       return;
@@ -903,6 +954,7 @@ async function shutdown() {
   closing = true;
   input.close();
   voice.close();
+  alerts.close();
   directorySource?.abort();
   clearTimeout(directoryTimer);
   for (const chat of chats.values()) chat.close();

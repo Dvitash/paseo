@@ -141,6 +141,14 @@ export class FakeOmpSession implements OmpRuntimeSession {
   readonly handoffRequests: Array<{ customInstructions?: string }> = [];
   readonly steerRequests: Array<{ message: string; imageCount: number }> = [];
   steerError: Error | null = null;
+  /** Plays what OMP emits before it acknowledges a steer. */
+  onSteer: (() => void) | null = null;
+  abortAndDeliverQueueRequests = 0;
+  /** What OMP answers: whether it had queued input to interrupt for. */
+  abortAndDeliverQueueResult = true;
+  abortAndDeliverQueueError: Error | null = null;
+  /** Plays what OMP emits before it answers abort_and_deliver_queue. */
+  onAbortAndDeliverQueue: (() => void) | null = null;
   resumeRequests = 0;
   resumeError: Error | null = null;
   /** Plays what OMP emits before it acknowledges a resume. */
@@ -426,6 +434,14 @@ export class FakeOmpSession implements OmpRuntimeSession {
   ): Promise<void> {
     this.steerRequests.push({ message, imageCount: images?.length ?? 0 });
     if (this.steerError) throw this.steerError;
+    this.onSteer?.();
+  }
+
+  async abortAndDeliverQueue(): Promise<boolean> {
+    this.abortAndDeliverQueueRequests += 1;
+    if (this.abortAndDeliverQueueError) throw this.abortAndDeliverQueueError;
+    this.onAbortAndDeliverQueue?.();
+    return this.abortAndDeliverQueueResult;
   }
 
   async resume(): Promise<void> {

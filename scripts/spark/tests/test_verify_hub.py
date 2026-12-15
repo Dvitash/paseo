@@ -610,6 +610,24 @@ class Tabs(Hub):
         self.assertIn("already", self.verify("spawn", "--slice", "rope", "--", "Again", check=False).stderr)
         self.assertNotEqual(self.verify("spawn", "--slice", "Bad Name", "--", "x", check=False).returncode, 0)
 
+    def test_spawn_footer_uses_selective_commits_before_checks_for_projects_and_games(self):
+        verify = load_verify()
+        report = {"slice": "rope", "branch": "feature/rope", "worktree": str(self.home / "rope"),
+                  "check": ["lune", "run", "tools/check"]}
+        with mock.patch.object(verify, "notes_section", return_value=""), \
+                mock.patch.object(verify, "tool_schemas", return_value=[]):
+            for project in (True, False):
+                with self.subTest(project=project):
+                    brief = verify.spawn_footer("demo", self.main, report, project)
+                    self.assertIn("branch feature/rope", brief)
+                    draft = brief.index("d = await commit.draft()")
+                    commit = brief.index('await d.commit("subject", ["- body"])')
+                    check = brief.index("verify checked rope --summary -- lune run tools/check")
+                    self.assertLess(draft, commit)
+                    self.assertLess(commit, check)
+                    self.assertLess(check, brief.index("verify ready rope"))
+                    self.assertNotRegex(brief, r"\bgit\s+(?:add|commit)\b")
+
     def test_spawn_run_makes_the_slice_then_starts_omp_in_its_worktree(self):
         self.fake_slice_tools()
         notes = self.verify("notes").stdout.strip()
@@ -627,9 +645,15 @@ class Tabs(Hub):
         brief = Path(omp["argv"][-2].removeprefix("@")).read_text()
         self.assertTrue(brief.startswith("Add a rope\n\n(Started from the verify board for demo.)"))
         for part in (f"Slice `rope` exists", f"Its worktree is {wt}", "cwd is that worktree", "Branch rope, from main at abc1234.",
-                     "Check: `lune run tools/check`", 'verify_capture {"worktree"?: string}', 'ensure_worktree_studio {"worktree"?: string}',
-                     "verify ready [SLICE] [--title TITLE]", "- Ropes are blue.", 'studio claim "<reason>"', "studio release"):
+                     'verify_capture {"worktree"?: string}', "verify ready [SLICE] [--title TITLE]", "- Ropes are blue.",
+                     'studio claim "<reason>"', "run `studio release` before committing",
+                     # slice_start's check command goes into the one check line, run with --summary.
+                     "run `verify checked rope --summary -- lune run tools/check` in your worktree",
+                     "Do not pipe it into `tail` or `head`", "`slice-sync overlap`",
+                     "Never push the branch, open a PR or merge it yourself"):
             self.assertIn(part, brief)
+        for stale in ("ensure_worktree_studio", "playtest_probe", "| tail"):
+            self.assertNotIn(stale, brief, "the brief names only tools and commands that exist")
         self.assertNotIn("Worktree: ", brief, "a Worktree: line would make the main session look like a subagent")
         self.assertNotIn("- old", brief, "only the Decisions section goes into the brief")
         calls = [json.loads(line) for line in (self.home / "cli-calls.jsonl").read_text().splitlines()]

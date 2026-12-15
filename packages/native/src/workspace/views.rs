@@ -114,6 +114,23 @@ impl Workspace {
                         cx.listener(|s, _, w, c| s.show_board("machine", None, false, w, c)),
                     ),
                 )
+                // Tinted only by a report the user asked for; doctor never polls or notifies.
+                .child(
+                    tool("doctor", "shield-check", "Developer environment")
+                        .relative()
+                        .when_some(self.doctor.attention(), |s, color| {
+                            s.child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.))
+                                    .right(px(4.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(color)),
+                            )
+                        })
+                        .on_click(cx.listener(|s, _, w, c| s.sidebar_action("doctor", w, c))),
+                )
                 .child(tool("access", "settings", "Plugin access").on_click(
                     cx.listener(|s, _, w, c| s.show_board("access", None, false, w, c)),
                 ));

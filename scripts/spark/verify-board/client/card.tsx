@@ -5,8 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import type { Ask, Board, Live, Slice, Spawn } from "../shared/board";
-import { prChecks, sliceHistory } from "../shared/rpc";
-import { DiffModal } from "./dialogs";
+import { prChecks } from "../shared/rpc";
 import { AudioButton, Thumb, VideoModal } from "./media";
 import {
   ago,
@@ -18,7 +17,6 @@ import {
   LANDING,
   oneLine,
   plainText,
-  plural,
   short,
   slicePane,
 } from "./model";
@@ -197,7 +195,9 @@ function PickImage({ path, thumb, label }: { path: string; thumb: string | null;
   return <Thumb item={item} width={compact ? 260 : 320} onPress={() => openZoom([item], 0)} />;
 }
 
-function Media({ sl }: { sl: Slice }) {
+type Proof = Pick<Slice, "shots" | "videos" | "audio" | "previews" | "sheet">;
+
+function Media({ sl }: { sl: Proof }) {
   const { openZoom, compact } = useBoard();
   const [video, setVideo] = useState<{ url: string; label: string } | null>(null);
   const shots: ZoomItem[] = sl.shots.map((s) => ({
@@ -323,26 +323,68 @@ function PrChecks({ url }: { url: string }) {
   );
 }
 
-function History({ repo, id }: { repo: string; id: string }) {
-  const readHistory = useRpc(sliceHistory);
-  const history = useQuery({
-    queryKey: ["verify-board", "history", repo, id],
-    queryFn: () => readHistory({ repo, id }),
-    ...reloadRetry(3),
-  });
-  if (!history.data)
-    return (
-      <T muted size={12}>
-        {history.isError ? "No history" : "Loading…"}
-      </T>
-    );
+function Review({ sl }: { sl: Slice }) {
+  const { theme } = useBoard();
+  const [showChecks, setShowChecks] = useState(false);
+  const review = sl.review;
+  const prior = review?.previous;
+  const compare =
+    prior && (prior.shots.length || prior.videos.length || sl.shots.length || sl.videos.length);
+  const checks = review?.checks ?? [];
+  const passed = checks.filter((check) => check.ok).length;
+  const again = checks.filter((check) => check.ok && check.again).length;
   return (
-    <View style={{ gap: 3 }}>
-      {history.data.entries.map((h, i) => (
-        <T key={i} size={12} muted={!h.note}>{`${h.at
-          .slice(5, 16)
-          .replace("T", " ")} · ${h.status}${h.note ? ` · ${oneLine(h.note, 300)}` : ""}`}</T>
-      ))}
+    <View style={{ gap: 8 }}>
+      {checks.length ? (
+        <Row>
+          <Btn
+            small
+            on={showChecks}
+            label={`${passed}/${checks.length} checks passed${again ? ` · ${again} passed again` : ""}`}
+            onPress={() => setShowChecks(!showChecks)}
+          />
+        </Row>
+      ) : null}
+      {showChecks
+        ? checks.map((check, i) => (
+            <T
+              key={i}
+              size={12}
+              color={check.ok ? theme.colors.statusSuccess : theme.colors.statusDanger}
+            >
+              {`${check.ok ? "Passed" : "Failed"}${check.ok && check.again ? " again" : ""} · ${check.label}`}
+            </T>
+          ))
+        : null}
+      {review?.feedback ? (
+        <T size={12.5} color={theme.colors.statusWarning}>{`Your feedback: ${review.feedback}`}</T>
+      ) : null}
+      {prior && compare ? (
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <View style={{ flex: 1, gap: 4 }}>
+            <T muted size={12}>
+              Before your feedback
+            </T>
+            <Media
+              sl={{
+                shots: prior.shots,
+                videos: prior.videos,
+                audio: [],
+                previews: [],
+                sheet: null,
+              }}
+            />
+          </View>
+          <View style={{ flex: 1, gap: 4 }}>
+            <T muted size={12}>
+              Now
+            </T>
+            <Media sl={sl} />
+          </View>
+        </View>
+      ) : (
+        <Media sl={sl} />
+      )}
     </View>
   );
 }
@@ -360,29 +402,18 @@ function AgentModel({ id }: { id: string }) {
 
 export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
   const { theme, act, busy, openTerminal, openChat, openPrompt } = useBoard();
-  const [diff, setDiff] = useState(false);
-  const [history, setHistory] = useState(false);
   const pane = slicePane(sl);
   const key = (op: string) => `${b.repo}:${op}:${sl.id}`;
   const ask = sl.live?.ask ?? sl.ask;
   const tests = typeof sl.test === "string" ? [sl.test] : (sl.test ?? []);
-  const stat = sl.diff
-    ? `+${sl.diff.add ?? 0} −${sl.diff.del ?? 0} · ${plural(sl.diff.files ?? 0, "file")}`
-    : null;
   const [expanded, setExpanded] = useState(false);
   const open = !(sl.status === "approved" && sl.merged);
-  const media =
-    sl.status === "ready" &&
-    Boolean(
-      sl.shots.length || sl.videos.length || sl.audio.length || sl.previews.length || sl.sheet,
-    );
   const hasDetails = Boolean(
     (sl.title && sl.title.length > 80) ||
     sl.note ||
     sl.feedback ||
     sl.landing?.reason ||
     sl.closed?.reason ||
-    media ||
     (open && (sl.changes.length || tests.length || sl.checks.length)),
   );
   const accent =
@@ -405,7 +436,7 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
           <Btn
             small
             on={expanded}
-            label={expanded ? "Less" : media ? "Details + media" : "Details"}
+            label={expanded ? "Less" : "Details"}
             onPress={() => setExpanded(!expanded)}
           />
         ) : null}
@@ -414,7 +445,7 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
         </T>
       </Row>
       <T muted size={12} lines={1}>
-        {[sl.branch ?? sl.id, stat].filter(Boolean).join(" · ")}
+        {sl.branch ?? sl.id}
       </T>
       {open ? <LiveLine live={sl.live} /> : null}
       {ask && sl.status !== "asking" ? (
@@ -455,7 +486,7 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
         </View>
       ) : null}
       {expanded && sl.checks.length && open ? <Bullets items={sl.checks} /> : null}
-      {expanded && media ? <Media sl={sl} /> : null}
+      {sl.status === "ready" ? <Review sl={sl} /> : null}
       {sl.landing?.state && !sl.merged ? (
         <T muted size={12} lines={expanded ? undefined : 1}>
           {LANDING[sl.landing.state] ?? sl.landing.state}
@@ -533,36 +564,21 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
               })
             }
           />
-          {sl.diff?.files ? (
-            <Btn small on={diff} label="Diff" onPress={() => setDiff(true)} />
-          ) : null}
-          <Btn small on={history} label="History" onPress={() => setHistory(!history)} />
           {sl.where ? (
             <Btn small label="Desktop" onPress={() => void openExternalUrl(sl.where ?? "")} />
           ) : null}
           {isAgent(pane) ? <AgentModel id={pane} /> : null}
         </Row>
       ) : null}
-      {history ? <History repo={b.repo} id={sl.id} /> : null}
-      {diff ? (
-        <DiffModal
-          repo={b.repo}
-          id={sl.id}
-          title={sl.title || sl.id}
-          onClose={() => setDiff(false)}
-        />
-      ) : null}
     </Card>
   );
 }
 
 // An in-progress slice as the herdr board draws it: its title line (state, title, branch, plan,
-// diff, peek, age), what its agent does now with its plan step, its last words, its trace.
+// peek, age), what its agent does now with its plan step, its last words, its trace.
 export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
   const { theme, compact, act, busy, openTerminal, openChat } = useBoard();
   const c = theme.colors;
-  const [diff, setDiff] = useState(false);
-  const [history, setHistory] = useState(false);
   useSecond();
   const live = sl.live;
   const todo = live?.todo;
@@ -610,17 +626,6 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
           </View>
           <T size={11} muted>{`${todo.done ?? 0}/${todo.total}`}</T>
         </View>
-      ) : null}
-      {sl.diff ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Diff"
-          onPress={() => setDiff(true)}
-          style={({ pressed }) => [pill, { opacity: pressed ? 0.75 : 1 }]}
-        >
-          <T size={11.5} color={c.statusSuccess}>{`+${sl.diff.add ?? 0}`}</T>
-          <T size={11.5} color={c.statusDanger}>{`−${sl.diff.del ?? 0}`}</T>
-        </Pressable>
       ) : null}
       {sl.worktree && !judging ? (
         <Pressable
@@ -718,21 +723,11 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
             })
           }
         />
-        <Btn small on={history} label="History" onPress={() => setHistory(!history)} />
         {sl.where ? (
           <Btn small label="Desktop" onPress={() => void openExternalUrl(sl.where ?? "")} />
         ) : null}
         {isAgent(pane) ? <AgentModel id={pane} /> : null}
       </Row>
-      {history ? <History repo={b.repo} id={sl.id} /> : null}
-      {diff ? (
-        <DiffModal
-          repo={b.repo}
-          id={sl.id}
-          title={sl.title || sl.id}
-          onClose={() => setDiff(false)}
-        />
-      ) : null}
     </Card>
   );
 }

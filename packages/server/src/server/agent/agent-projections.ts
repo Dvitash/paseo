@@ -129,6 +129,19 @@ function projectContinueShortcuts(agent: ManagedAgent): { continueShortcuts?: st
   return shortcuts ? { continueShortcuts: [...shortcuts] } : {};
 }
 
+function projectComposerPredictionsAndSteers(
+  agent: ManagedAgent,
+): Pick<AgentSnapshotPayload, "composerPredictions" | "pendingSteers"> {
+  return {
+    ...(agent.composerPredictions?.length
+      ? { composerPredictions: [...agent.composerPredictions] }
+      : {}),
+    ...(agent.pendingSteers?.length
+      ? { pendingSteers: agent.pendingSteers.map((steer) => ({ ...steer })) }
+      : {}),
+  };
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -176,9 +189,7 @@ export function toAgentPayload(
     archivedAt: options?.archivedAt ?? null,
     ...visibilityFlags(agent),
     ...projectSessionMetrics(agent.sessionMetrics),
-    ...(agent.composerPredictions?.length
-      ? { composerPredictions: [...agent.composerPredictions] }
-      : {}),
+    ...projectComposerPredictionsAndSteers(agent),
     ...projectContinueShortcuts(agent),
   };
 

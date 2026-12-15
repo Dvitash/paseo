@@ -1,5 +1,67 @@
 use super::*;
+use crate::style::{DANGER, WARNING};
 use std::time::Duration;
+
+/// Spark's `doctor --json` report, fetched only when its panel opens or on "Check again":
+/// nothing polls and nothing notifies.
+#[derive(Default)]
+pub(super) struct Doctor {
+    serial: u64,
+    loading: bool,
+    report: Value,
+    error: Option<String>,
+}
+
+impl Doctor {
+    fn request(&mut self, sender: &Sender, fresh: bool) {
+        self.serial += 1;
+        self.loading = true;
+        sender.send(json!({
+            "type": "plugin.rpc",
+            "method": "doctor.report",
+            "input": {"fresh": fresh},
+            "token": {"doctor": self.serial},
+        }));
+    }
+
+    /// Takes a `plugin.result` for a doctor request; false when a newer request superseded it.
+    pub(super) fn receive(&mut self, event: &mut Value) -> bool {
+        if event["token"]["doctor"].as_u64() != Some(self.serial) {
+            return false;
+        }
+        self.loading = false;
+        self.error = event["error"].as_str().map(str::to_owned);
+        if self.error.is_none() {
+            self.report = event["output"].take();
+        }
+        true
+    }
+
+    /// Worst state of the last report, for tinting the entry points; None before any report.
+    pub(super) fn attention(&self) -> Option<u32> {
+        match self.report["status"].as_str()? {
+            "error" => Some(DANGER()),
+            "warn" => Some(WARNING()),
+            _ => None,
+        }
+    }
+}
+
+fn doctor_color(status: &str) -> u32 {
+    match status {
+        "ok" => 0x6cb17b,
+        "error" => DANGER(),
+        _ => WARNING(),
+    }
+}
+
+fn checked_ago(age_s: u64) -> String {
+    match age_s {
+        0..60 => "Checked just now".into(),
+        60..3600 => format!("Checked {}m ago", age_s / 60),
+        _ => format!("Checked {}h ago", age_s / 3600),
+    }
+}
 
 fn menu_row(action: &'static str, glyph: &'static str, title: impl IntoElement) -> Stateful<Div> {
     h_flex()
@@ -131,6 +193,7 @@ impl Workspace {
                 self.usage = Value::Null;
                 self.sender.send(json!({"type":"usage"}));
             }
+            "doctor" => self.doctor.request(&self.sender, false),
             _ => {}
         }
         self.sidebar_panel = Some(action);
@@ -184,6 +247,10 @@ impl Workspace {
                 self.remember();
             }
             "provider-docs" => c.open_url("https://paseo.sh/docs"),
+            "doctor-recheck" => {
+                self.doctor.request(&self.sender, true);
+                self.sidebar_panel = Some("doctor");
+            }
             _ => self.sidebar_action(action, w, c),
         }
     }
@@ -272,6 +339,134 @@ impl Workspace {
         body
     }
 
+    fn doctor_rows(&self, cx: &Context<Self>) -> Div {
+        let doctor = &self.doctor;
+        let report = &doctor.report;
+        let note = |text: String, color: u32| {
+            div()
+                .px_2()
+                .py_1()
+                .text_size(text_px(12.5))
+                .text_color(rgb(color))
+                .child(text)
+        };
+        let status = if doctor.loading {
+            "Checking…".to_owned()
+        } else {
+            report["age_s"]
+                .as_f64()
+                .map(|age| checked_ago(age.max(0.) as u64))
+                .unwrap_or_default()
+        };
+        let mut body = v_flex().w_full().child(
+            h_flex()
+                .px_2()
+                .py_1()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(FG()))
+                        .child("Developer environment"),
+                )
+                .child(
+                    div()
+                        .text_size(text_px(12.))
+                        .text_color(rgb(SOFT()))
+                        .child(status),
+                ),
+        );
+        if let Some(error) = &doctor.error {
+            body = body.child(note(error.clone(), DANGER()));
+        }
+        if report.is_null() && doctor.error.is_none() {
+            return body.child(note("Asking Spark…".into(), SOFT()));
+        }
+        let checks = report["checks"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        // Machines first, then tools, with a gap between as in `doctor`'s own output.
+        for group in ["machines", "tools"] {
+            if group == "tools" && checks.iter().any(|c| c["group"] == "machines") {
+                body = body.child(div().h(px(6.)));
+            }
+            for (ix, check) in checks
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c["group"] == group)
+            {
+                let action = check["action"].as_str().map(str::to_owned);
+                body = body.child(
+                    h_flex()
+                        .id(("doctor-check", ix))
+                        .px_2()
+                        .h(px(26.))
+                        .gap_2()
+                        .rounded(radius_px(6.))
+                        .text_size(text_px(13.))
+                        .child(
+                            div()
+                                .size(px(7.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(rgb(doctor_color(string(check, "status")))),
+                        )
+                        .child(
+                            div()
+                                .w(px(112.))
+                                .flex_none()
+                                .truncate()
+                                .text_color(rgb(FG()))
+                                .child(string(check, "name").to_owned()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(if check["status"] == "ok" {
+                                    SOFT()
+                                } else {
+                                    doctor_color(string(check, "status"))
+                                }))
+                                .child(string(check, "detail").to_owned()),
+                        )
+                        // A fix is copied, never run from here.
+                        .when_some(action, |s, action| {
+                            let tip = format!("Copy fix: {action}");
+                            s.cursor_pointer()
+                                .hover(|s| s.bg(rgb(SELECTED())))
+                                .child(icon("copy", 12.))
+                                .tooltip(move |w, c| {
+                                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, c)
+                                })
+                                .on_click(cx.listener(move |_, _, _, c| {
+                                    c.write_to_clipboard(ClipboardItem::new_string(action.clone()))
+                                }))
+                        }),
+                );
+            }
+        }
+        if report["cut"] == true {
+            body = body.child(note(
+                "More checks than shown; run doctor on Spark".into(),
+                SOFT(),
+            ));
+        }
+        for error in report["errors"].as_array().into_iter().flatten() {
+            body = body.child(note(error.as_str().unwrap_or_default().into(), DANGER()));
+        }
+        for step in report["recovery"].as_array().into_iter().flatten() {
+            body = body.child(note(
+                format!("→ {}", step.as_str().unwrap_or_default()),
+                SOFT(),
+            ));
+        }
+        body
+    }
+
     fn choose_sound(&self, cx: &mut Context<Self>) {
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -308,7 +503,7 @@ impl Workspace {
                 .px_2()
                 .py_1()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("When an agent finishes"),
+                .child("Desktop alerts"),
         );
         if !self.board_allowed {
             return body.child(
@@ -332,6 +527,20 @@ impl Workspace {
                     .child("Loading settings…"),
             );
         }
+        let switch = |enabled: bool| {
+            h_flex()
+                .w(px(30.))
+                .h(px(17.))
+                .p(space_px(3.))
+                .rounded_full()
+                .bg(rgb(if enabled { ACCENT() } else { BUBBLE() }))
+                .when(enabled, |d| d.justify_end())
+                .child(div().size(px(11.)).rounded_full().bg(rgb(if enabled {
+                    SIDE()
+                } else {
+                    FG()
+                })))
+        };
         for (key, glyph, label) in [
             ("notifications", "bell", "Desktop notification"),
             ("sound", "volume-2", "Play a sound"),
@@ -340,23 +549,52 @@ impl Workspace {
             body = body.child(
                 menu_row(key, glyph, label)
                     .child(div().flex_1())
-                    .child(
-                        h_flex()
-                            .w(px(30.))
-                            .h(px(17.))
-                            .p(space_px(3.))
-                            .rounded_full()
-                            .bg(rgb(if enabled { ACCENT() } else { BUBBLE() }))
-                            .when(enabled, |d| d.justify_end())
-                            .child(div().size(px(11.)).rounded_full().bg(rgb(if enabled {
-                                SIDE()
-                            } else {
-                                FG()
-                            }))),
-                    )
+                    .child(switch(enabled))
                     .on_click(cx.listener(move |s, _, _, _| {
                         s.sender
                             .send(json!({"type":"plugin.preferences","patch":{(key):!enabled}}));
+                    })),
+            );
+        }
+        // Each kind mutes its banner and sound on its own; a kind the plugin lacks stays on.
+        body = body.child(div().h(px(1.)).bg(rgb(BORDER())).my_1()).child(
+            div()
+                .px_2()
+                .text_size(text_px(12.))
+                .text_color(rgb(SOFT()))
+                .child("Alert me when"),
+        );
+        for (kind, glyph, label) in [
+            (
+                "completion",
+                "circle-check",
+                "A chat finishes or a card is ready",
+            ),
+            (
+                "blocked",
+                "circle-alert",
+                "A card is blocked or an agent fails",
+            ),
+            (
+                "decisions",
+                "circle-help",
+                "A card needs a creative decision",
+            ),
+            (
+                "permissions",
+                "shield-check",
+                "An agent asks for permission",
+            ),
+        ] {
+            let enabled = prefs["alerts"][kind] != false;
+            body = body.child(
+                menu_row(kind, glyph, label)
+                    .child(div().flex_1())
+                    .child(switch(enabled))
+                    .on_click(cx.listener(move |s, _, _, _| {
+                        s.sender.send(
+                            json!({"type":"plugin.preferences","patch":{"alerts":{(kind):!enabled}}}),
+                        );
                     })),
             );
         }
@@ -507,19 +745,29 @@ impl Workspace {
             }
             "settings" => items.extend([
                 ("display", "settings-2", "Display preferences"),
-                ("alerts", "bell", "Completion alerts"),
+                ("alerts", "bell", "Desktop alerts"),
                 ("providers", "plug", "Providers"),
                 ("projects", "layout-dashboard", "Projects and plugins"),
+                ("doctor", "shield-check", "Developer environment"),
                 ("help", "keyboard", "Keyboard shortcuts"),
             ]),
-            "hosts" => items.push(("refresh", "refresh-cw", "Refresh connection")),
+            "hosts" => items.extend([
+                ("refresh", "refresh-cw", "Refresh connection"),
+                ("doctor", "shield-check", "Developer environment"),
+            ]),
             "providers" | "help" => {
                 items.push(("provider-docs", "book-open", "Paseo documentation"))
             }
             "usage" => items.push(("usage", "refresh-cw", "Refresh usage")),
+            "doctor" if !self.doctor.loading => {
+                items.push(("doctor-recheck", "refresh-cw", "Check again"))
+            }
             _ => {}
         }
-        let info = matches!(panel, "help" | "providers" | "hosts" | "usage" | "alerts");
+        let info = matches!(
+            panel,
+            "help" | "providers" | "hosts" | "usage" | "alerts" | "doctor"
+        );
         let mut content = v_flex().w_full();
         if panel == "display" {
             let mut controls = h_flex()
@@ -548,6 +796,8 @@ impl Workspace {
             content = content.child(controls);
         } else if panel == "alerts" {
             content = self.alert_settings(cx);
+        } else if panel == "doctor" {
+            content = self.doctor_rows(cx);
         } else if info {
             content = self.info_rows(panel, content);
         }
@@ -592,7 +842,11 @@ impl Workspace {
         let popup = div()
             .id("menu")
             .occlude()
-            .w(px(if info { 310. } else { 220. }))
+            .w(px(match panel {
+                "doctor" => 360.,
+                _ if info => 310.,
+                _ => 220.,
+            }))
             .max_h(px(392.))
             .overflow_y_scroll()
             .bg(rgb(PANEL()))
@@ -624,5 +878,40 @@ impl Workspace {
                     .child(popup),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod doctor_tests {
+    use super::*;
+    // `super::*` carries gpui's `test` macro, which would shadow the built-in.
+    use core::prelude::v1::test;
+
+    #[test]
+    fn stale_doctor_replies_are_dropped_and_errors_keep_the_last_report() {
+        let mut doctor = Doctor {
+            serial: 2,
+            loading: true,
+            ..Default::default()
+        };
+        let mut old = json!({"token": {"doctor": 1}, "output": {"status": "ok"}});
+        assert!(!doctor.receive(&mut old));
+        assert!(doctor.loading && doctor.report.is_null());
+        let mut warn = json!({"token": {"doctor": 2}, "output": {"status": "warn", "checks": []}});
+        assert!(doctor.receive(&mut warn));
+        assert_eq!(doctor.attention(), Some(WARNING()));
+        doctor.serial = 3;
+        let mut failed = json!({"token": {"doctor": 3}, "error": "verify-board unavailable"});
+        assert!(doctor.receive(&mut failed));
+        assert_eq!(doctor.error.as_deref(), Some("verify-board unavailable"));
+        assert_eq!(doctor.report["status"], "warn");
+        assert!(!doctor.loading);
+    }
+
+    #[test]
+    fn checked_age_reads_in_whole_units() {
+        assert_eq!(checked_ago(59), "Checked just now");
+        assert_eq!(checked_ago(61), "Checked 1m ago");
+        assert_eq!(checked_ago(3 * 3600 + 5), "Checked 3h ago");
     }
 }

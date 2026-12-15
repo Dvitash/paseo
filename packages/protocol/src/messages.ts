@@ -546,6 +546,14 @@ export const CompactProviderSnapshotSchema = z.object({
   thinkingSets: z.array(ProviderSnapshotThinkingSetSchema),
 });
 
+export const PendingSteerSchema = z.object({
+  /** The client message id the steer was sent with. */
+  messageId: z.string(),
+  text: z.string(),
+  state: z.enum(["steering", "forcing"]),
+});
+export type PendingSteer = z.infer<typeof PendingSteerSchema>;
+
 const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
   .object({
     supportsStreaming: z.boolean(),
@@ -561,6 +569,8 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
     supportsRewindFiles: z.boolean().optional().default(false),
     // COMPAT(rewind): added in v0.1.X, drop when floor >= v0.1.X.
     supportsRewindBoth: z.boolean().optional().default(false),
+    /** The agent holds steers until a boundary and can deliver them now (`agent.steer.force`). */
+    supportsForcedSteer: z.boolean().optional(),
   })
   .catchall(z.boolean());
 
@@ -1058,6 +1068,11 @@ export const AgentSnapshotPayloadSchema = z.object({
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
   /** Likely next user messages, most likely first, offered as composer ghost text while idle. */
   composerPredictions: z.array(z.string()).optional(),
+  /**
+   * Steers the provider accepted but has not delivered yet, oldest first: "steering" waits for
+   * the next boundary, "forcing" is being delivered now by `agent.steer.force`. Absent when none.
+   */
+  pendingSteers: z.array(PendingSteerSchema).optional(),
   /** Texts that, sent alone with no attachments, continue the agent without a user message. */
   continueShortcuts: z.array(z.string()).optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
@@ -1480,6 +1495,9 @@ const ImageAttachmentSchema = z.object({
   data: z.string(), // base64 encoded image
   mimeType: z.string(), // e.g., "image/jpeg", "image/png"
 });
+
+export const SendAgentMessageDispatchSchema = z.enum(["steered", "started", "queued"]);
+export type SendAgentMessageDispatch = z.infer<typeof SendAgentMessageDispatchSchema>;
 
 export const ActiveTurnBehaviorSchema = z.enum(["interrupt", "steer"]);
 export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
@@ -2370,6 +2388,18 @@ export const AgentQueuePromoteRequestMessageSchema = z.object({
   agentId: z.string(),
   messageId: z.string(),
   activeTurnBehavior: ActiveTurnBehaviorSchema,
+  requestId: z.string(),
+});
+
+/** Interrupt the running turn now and deliver every steer still pending (OMP's empty Enter). */
+export const AgentSteerForceRequestMessageSchema = z.object({
+  type: z.literal("agent.steer.force.request"),
+  agentId: z.string(),
+  /**
+   * The steer this force is for (the messageId it was sent with). When set, nothing is forced
+   * unless that steer is still waiting for its boundary; OMP then delivers every waiting steer.
+   */
+  messageId: z.string().optional(),
   requestId: z.string(),
 });
 
@@ -3995,6 +4025,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentQueueSyncRequestMessageSchema,
   AgentQueueWithdrawRequestMessageSchema,
   AgentQueuePromoteRequestMessageSchema,
+  AgentSteerForceRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
@@ -4559,6 +4590,8 @@ export const ServerInfoStatusPayloadSchema = z
         nonAgentMessageQueue: z.boolean().optional(),
         // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
         agentMessageQueue: z.boolean().optional(),
+        // Own fork: send dispatch "steered", agent pendingSteers and agent.steer.force.
+        forcedSteer: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
@@ -5744,6 +5777,21 @@ export const AgentQueueWithdrawResponseMessageSchema = z.object({
   }),
 });
 
+export const AgentSteerForceMissReasonSchema = z.enum(["none_pending", "unsupported", "inactive"]);
+export type AgentSteerForceMissReason = z.infer<typeof AgentSteerForceMissReasonSchema>;
+
+export const AgentSteerForceResponseMessageSchema = z.object({
+  type: z.literal("agent.steer.force.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    /** Message ids of the pending steers this request delivered now; empty when it delivered none. */
+    forced: z.array(z.string()),
+    reason: AgentSteerForceMissReasonSchema.nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const AgentQueuePromoteResponseMessageSchema = z.object({
   type: z.literal("agent.queue.promote.response"),
   payload: z.object({
@@ -5999,6 +6047,12 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     agentId: z.string(),
     accepted: z.boolean(),
     deliveryStatus: z.literal("queued").optional(),
+    /**
+     * How the host dispatched the message: "steered" when the running turn's provider took it as a
+     * steer (pending until its next boundary, see `pendingSteers`), "started" when it started or
+     * replaced a turn, "queued" when the daemon queue holds it.
+     */
+    dispatch: SendAgentMessageDispatchSchema.optional(),
     /** The queued message ID when admitted to the daemon queue. */
     messageId: z.string().optional(),
     /** The behavior applied to a queued agent message. */
@@ -8418,6 +8472,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentQueueSyncResponseMessageSchema,
   AgentQueueWithdrawResponseMessageSchema,
   AgentQueuePromoteResponseMessageSchema,
+  AgentSteerForceResponseMessageSchema,
   AgentQueueUpdateMessageSchema,
   SetAgentTimelineSubscriptionResponseMessageSchema,
   AgentAttentionRequiredMessageSchema,

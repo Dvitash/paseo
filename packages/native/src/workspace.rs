@@ -181,6 +181,8 @@ pub struct Workspace {
     look_allowed: bool,
     prefer_projects: bool,
     project_strip: Value,
+    project_filter: Option<&'static str>,
+    doctor: controls::Doctor,
     project_scroll: ScrollHandle,
     adhoc: Value,
     adhoc_scroll: UniformListScrollHandle,
@@ -325,6 +327,8 @@ impl Workspace {
             look_allowed: false,
             prefer_projects: true,
             project_strip: Value::Null,
+            project_filter: None,
+            doctor: Default::default(),
             project_scroll: ScrollHandle::new(),
             adhoc: Value::Null,
             adhoc_scroll: UniformListScrollHandle::default(),
@@ -395,6 +399,7 @@ impl Workspace {
                 }
             }
             "usage" => self.usage = event,
+            "alert.open" => self.open_alert(&event, window, cx),
             "subagents" | "background" | "queue" => {
                 let Some(Tab {
                     page: Page::Conversation(view),
@@ -423,6 +428,17 @@ impl Workspace {
                 {
                     *text = Some(string(&event, "text").to_owned());
                 }
+            }
+            // The composer's steer band and the answer to its forced send.
+            "steer" | "forced" => {
+                if let Some(Tab {
+                    page: Page::Conversation(v),
+                    ..
+                }) = self.tabs.get(id)
+                {
+                    v.composer.update(cx, |v, cx| v.event(&event, window, cx));
+                }
+                return;
             }
             "voice.state" => {
                 if let Some(Tab {
@@ -649,6 +665,12 @@ impl Workspace {
                 });
                 if self.board_visible {
                     self.sync_visible();
+                }
+            }
+            // Doctor replies are this view's own requests; the Projects view never sees them.
+            "plugin.result" if event["token"]["doctor"].is_u64() => {
+                if !self.doctor.receive(&mut event) {
+                    return;
                 }
             }
             _ if kind.starts_with("terminal.") => {

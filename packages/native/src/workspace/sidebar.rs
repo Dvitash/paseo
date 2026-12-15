@@ -429,7 +429,7 @@ impl Workspace {
         let projects = self.projects_enabled();
         let nav = [
             ("new-workspace", "plus", "New workspace"),
-            ("history", "history", "History"),
+            // History stays reachable from Search (Ctrl+K) and Ctrl+Shift+H, not a sidebar row.
             ("search", "search", "Search"),
             ("schedules", "calendar-clock", "Schedules"),
             ("projects", "clipboard-check", "Projects"),
@@ -616,7 +616,6 @@ enum Target {
 fn shortcut_hint(action: &str) -> Div {
     let keys = match action {
         "new-workspace" => "Ctrl+N",
-        "history" => "Ctrl+Shift+H",
         "projects" => "Ctrl+Shift+P",
         "search" => "Ctrl+K",
         "settings" => "Ctrl+,",
@@ -638,6 +637,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("schedules", "calendar-clock", "Schedules"),
     ("settings", "settings", "Settings"),
     ("add-project", "folder-plus", "Add a project"),
+    ("doctor", "shield-check", "Developer environment"),
     ("help", "keyboard", "Keyboard shortcuts"),
 ];
 

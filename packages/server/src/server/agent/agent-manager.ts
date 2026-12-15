@@ -62,6 +62,8 @@ import {
   type AgentSession,
   type AgentSessionConfig,
   type SteerResult,
+  type ForceSteerResult,
+  type PendingSteer,
   type AgentStreamEvent,
   type AgentTimelineItem,
   type AgentMetric,
@@ -765,6 +767,8 @@ interface ManagedAgentBase {
   lastUserMessageAt: Date | null;
   /** Likely next user messages the provider predicted after the last run, most likely first. */
   composerPredictions?: string[] | null;
+  /** Steers the provider holds for the running turn's next boundary, oldest first. */
+  pendingSteers?: PendingSteer[] | null;
   activeTurnId: string | null;
   activeTurnStartedAt: Date | null;
   lastUsage?: AgentUsage;
@@ -5311,6 +5315,25 @@ export class AgentManager {
     return result;
   }
 
+  /**
+   * Deliver the agent's pending steers now by interrupting its running turn. Ordered after
+   * steer admissions already in the foreground lane, so a force right behind a steer sees it.
+   */
+  async forceAgentSteer(agentId: string, messageId?: string): Promise<ForceSteerResult> {
+    const agent = this.requireSessionAgent(agentId);
+    if (!agent.session.forceSteer) return { forced: [], reason: "unsupported" };
+    await this.runForegroundMutation(agentId, () => this.drainSessionEvents(agentId));
+    if (!agent.activeTurnId && !agent.activeForegroundTurnId) {
+      return { forced: [], reason: "inactive" };
+    }
+    try {
+      return await agent.session.forceSteer(messageId ? { messageId } : undefined);
+    } finally {
+      // Publish the "forcing" (or dropped) steers before the caller answers.
+      await this.drainSessionEvents(agentId);
+    }
+  }
+
   async steerOrReplaceActiveTurn(
     agentId: string,
     prompt: AgentPromptInput,
@@ -7458,6 +7481,25 @@ export class AgentManager {
     }
   }
 
+  private applyComposerStateEvent(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "pending_steers" | "composer_predictions" }>,
+  ): void {
+    if (event.type === "pending_steers") {
+      const steers = event.steers.length ? event.steers : null;
+      if (JSON.stringify(steers) === JSON.stringify(agent.pendingSteers ?? null)) return;
+      agent.pendingSteers = steers;
+    } else {
+      if (
+        JSON.stringify(event.choices ?? null) === JSON.stringify(agent.composerPredictions ?? null)
+      ) {
+        return;
+      }
+      agent.composerPredictions = event.choices;
+    }
+    this.emitState(agent, { persist: false });
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
@@ -7483,14 +7525,8 @@ export class AgentManager {
       this.publishBackgroundWork(agent.id, items);
       return;
     }
-    if (event.type === "composer_predictions") {
-      if (
-        JSON.stringify(event.choices ?? null) === JSON.stringify(agent.composerPredictions ?? null)
-      ) {
-        return;
-      }
-      agent.composerPredictions = event.choices;
-      this.emitState(agent, { persist: false });
+    if (event.type === "pending_steers" || event.type === "composer_predictions") {
+      this.applyComposerStateEvent(agent, event);
       return;
     }
     // Resolve notice membership before selecting the foreground run's waiters.

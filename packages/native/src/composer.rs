@@ -11,16 +11,17 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, App, ClipboardEntry, ContentMask, Context, Corner, Div, Entity,
-    EntityInputHandler, ExternalPaths, Focusable, ImageFormat, KeyDownEvent, MouseButton,
-    PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, Stateful, TextRun,
+    EntityInputHandler, ExternalPaths, Focusable, ImageFormat, KeyDownEvent, KeyUpEvent,
+    MouseButton, PathPromptOptions, ScrollHandle, ScrollStrategy, SharedString, Stateful, TextRun,
     UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div, ease_out_quint,
     point, prelude::*, rgb, uniform_list,
 };
 use gpui_component::{
-    RopeExt,
+    RopeExt, h_flex,
     input::{self, Input, InputEvent, InputState},
     scroll::ScrollableElement,
     tooltip::Tooltip,
+    v_flex,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,8 +32,8 @@ use crate::bridge::Sender;
 use crate::chat::Chat;
 use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
-    ACCENT, AMBER, BG, BORDER, BUBBLE, DANGER, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED, SIDE,
-    SOFT, icon, provider_icon, px, radius_px, space_px, spinner, text_px,
+    ACCENT, AMBER, BG, BLUE, BORDER, BUBBLE, DANGER, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED,
+    SIDE, SOFT, icon, provider_icon, px, radius_px, space_px, spinner, text_px,
 };
 
 gpui::actions!(paseo, [OpenModelPicker]);
@@ -166,6 +167,9 @@ struct Agent {
     features: Vec<Value>,
     #[serde(default)]
     rewind: bool,
+    // The host can hold a steer for this agent and force it on request.
+    #[serde(default)]
+    steer: bool,
     context_used: Option<u64>,
     context_max: Option<u64>,
     status: String,
@@ -521,11 +525,140 @@ pub struct Composer {
     // OMP's n-gram word completion, served by the daemon.
     word: Option<Word>,
     word_task: Option<gpui::Task<()>>,
+    // omp's two-step Enter: steers sent, held and being forced.
+    steering: Steering,
+    // When the last Enter went down, until its key-up: a held key's repeats
+    // must never turn into the second press that forces a steer.
+    enter_down: Option<Instant>,
 }
 
 struct Word {
     draft: String,
     suffix: String,
+}
+
+// A steer the daemon acknowledged; `forcing` once an interrupt was acknowledged for it.
+#[derive(Clone, Debug, PartialEq)]
+struct Steer {
+    id: SharedString,
+    text: SharedString,
+    forcing: bool,
+}
+
+fn parse_steers(items: &Value) -> Vec<Steer> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some(Steer {
+                id: item["id"].as_str()?.to_owned().into(),
+                text: item["text"].as_str().unwrap_or_default().to_owned().into(),
+                forcing: item["state"] == "forcing",
+            })
+        })
+        .collect()
+}
+
+// What a plain Enter does, as in omp's TUI: while a turn streams a draft
+// steers it, and a second Enter while that steer still waits interrupts the
+// turn and sends it at once. Everything else keeps the ordinary submit.
+#[derive(Debug, PartialEq, Eq)]
+enum Press {
+    Submit,
+    Steer,
+    Force(SharedString),
+    Nothing,
+}
+
+// A steer whose daemon ack is outstanding; `forced` once a second press latched a force for it.
+#[derive(Debug, PartialEq)]
+struct Outgoing {
+    id: SharedString,
+    forced: bool,
+}
+
+#[derive(Default)]
+struct Steering {
+    outgoing: Option<Outgoing>,
+    // The bridge's snapshot of steers the agent holds for its next boundary.
+    steers: Vec<Steer>,
+    // The steer of the one unanswered force request.
+    forcing: Option<SharedString>,
+}
+
+impl Steering {
+    // `busy`: some request awaits its answer. `blank`: nothing to send.
+    fn press(&mut self, busy: bool, blank: bool, steerable: bool) -> Press {
+        if let Some(out) = &mut self.outgoing {
+            // A rapid second Enter before the ack: force exactly this steer. The
+            // bridge holds the force until the steer's send has been answered.
+            if out.forced || self.forcing.is_some() {
+                return Press::Nothing;
+            }
+            out.forced = true;
+            self.forcing = Some(out.id.clone());
+            return Press::Force(out.id.clone());
+        }
+        if busy || self.forcing.is_some() {
+            return Press::Nothing;
+        }
+        if blank {
+            // The newest waiting steer; the daemon delivers the others with it.
+            let Some(steer) = self.steers.iter().rev().find(|s| !s.forcing) else {
+                return Press::Nothing;
+            };
+            self.forcing = Some(steer.id.clone());
+            return Press::Force(steer.id.clone());
+        }
+        if steerable {
+            Press::Steer
+        } else {
+            Press::Submit
+        }
+    }
+
+    fn sending(&mut self, id: SharedString) {
+        self.outgoing = Some(Outgoing { id, forced: false });
+    }
+
+    // The steer's send was refused: drop it and any force latched for it.
+    fn failed(&mut self) {
+        if let Some(out) = self.outgoing.take()
+            && self.forcing.as_ref() == Some(&out.id)
+        {
+            self.forcing = None;
+        }
+    }
+
+    // The answer to a force; a stale answer for another steer changes nothing.
+    fn answered(&mut self, id: &str) {
+        if self.forcing.as_ref().map(SharedString::as_ref) == Some(id) {
+            self.forcing = None;
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        self.steers.iter().any(|s| !s.forcing)
+    }
+}
+
+// The steer's messageId, known before the send so a second Enter can name it.
+fn steer_id() -> SharedString {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("native-{}-{nanos:x}-{n}", std::process::id()).into()
+}
+
+// A key-repeat arrives while the key is still down, faster than this.
+const ENTER_REPEAT: Duration = Duration::from_millis(600);
+
+fn repeated(down: Option<Instant>, now: Instant) -> bool {
+    down.is_some_and(|t| now.duration_since(t) < ENTER_REPEAT)
 }
 
 // Mirrors the web composer's wordQuery: a partial prose word at the end of the draft,
@@ -592,6 +725,8 @@ impl Composer {
         Self {
             word: None,
             word_task: None,
+            steering: Steering::default(),
+            enter_down: None,
             id,
             cwd,
             draft,
@@ -796,11 +931,22 @@ impl Composer {
                 let Ok(agent) = Agent::deserialize(event) else {
                     return;
                 };
+                // Directory snapshots seed a new tab; the bridge's "steer" events are newer
+                // or equal, so a snapshot never rolls the band back.
+                if !self.draft {
+                    self.steering.steers = parse_steers(&event["steers"]);
+                }
                 if self.agent == agent {
                     return;
                 }
                 if self.agent.selection.provider != agent.selection.provider {
                     self.staged = None;
+                    // Another provider never holds this one's steers.
+                    self.steering.forcing = None;
+                    self.steering.steers.clear();
+                    if let Some(out) = &mut self.steering.outgoing {
+                        out.forced = true;
+                    }
                 }
                 self.agent = agent;
             }
@@ -830,7 +976,12 @@ impl Composer {
                     });
                 }
             }
+            Some("steer") => self.steering.steers = parse_steers(&event["items"]),
+            Some("forced") => self
+                .steering
+                .answered(event["messageId"].as_str().unwrap_or_default()),
             Some("sent" | "created") if self.pending.is_some() => {
+                self.steering.outgoing = None;
                 self.staged = None;
                 self.pending = None;
                 self.notice = None;
@@ -867,6 +1018,10 @@ impl Composer {
                 let command = event["command"].as_str();
                 if command.is_none() || command == self.pending {
                     self.pending = None;
+                    self.steering.failed();
+                }
+                if command.is_none() || command == Some("steer.force") {
+                    self.steering.forcing = None;
                 }
                 if command == Some("sessions")
                     && self
@@ -1628,7 +1783,72 @@ impl Composer {
                     .any(|c| !c.is_whitespace()))
     }
 
+    // A draft sent now joins the running OMP turn as a steer instead of interrupting it.
+    fn steerable(&self) -> bool {
+        !self.draft && self.staged.is_none() && self.agent.steer && self.agent.status == "running"
+    }
+
+    fn blank(&self, cx: &App) -> bool {
+        self.context.is_none()
+            && !self
+                .input
+                .read(cx)
+                .text()
+                .chars()
+                .any(|c| !c.is_whitespace())
+    }
+
+    // The empty Enter is a control press, not a message: it needs no
+    // unfinished dictation or attachment staging.
+    fn blank_press(&self, cx: &App) -> bool {
+        self.audio == "idle" && !self.files.read(cx).staging() && self.blank(cx)
+    }
+
+    // Whether an empty Enter would force a waiting steer now (for the send button).
+    fn can_force(&self, cx: &App) -> bool {
+        !self.draft
+            && self.pending.is_none()
+            && self.steering.forcing.is_none()
+            && self.steering.waiting()
+            && self.blank_press(cx)
+    }
+
+    fn force(&mut self, steer: SharedString, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.sender
+            .send(json!({"type":"steer.force", "id":self.id, "messageId":steer.as_str()}));
+        cx.notify();
+    }
+
+    // A plain Enter or a click on send; `false` once it is fully handled here.
+    fn press(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+        if self.draft {
+            return Some(false);
+        }
+        let blank = self.blank_press(cx);
+        match self
+            .steering
+            .press(self.pending.is_some(), blank, self.steerable())
+        {
+            Press::Force(steer) => {
+                self.force(steer, cx);
+                None
+            }
+            Press::Nothing => None,
+            Press::Steer => Some(true),
+            Press::Submit => Some(false),
+        }
+    }
+
     fn submit(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let steer = if queue {
+            false
+        } else {
+            match self.press(cx) {
+                Some(steer) => steer,
+                None => return,
+            }
+        };
         if !self.ready(cx) {
             return;
         }
@@ -1637,6 +1857,7 @@ impl Composer {
         let clear = command == "/clear" && self.selection().provider == "omp";
         let restart = command == "/restart" && self.selection().provider == "omp";
         let session_command = clear || restart || matches!(command, "/resume" | "/fork");
+        let steer = steer && !session_command;
         if queue && self.draft {
             self.notice = Some("Start a chat with Enter before queueing a message".into());
         } else if queue && session_command {
@@ -1668,6 +1889,11 @@ impl Composer {
             self.files.read(cx).encode(&text, &mut request, "text");
             if queue {
                 request["queue"] = Value::Bool(true);
+            } else if steer {
+                let id = steer_id();
+                request["steer"] = Value::Bool(true);
+                request["messageId"] = json!(id.as_str());
+                self.steering.sending(id);
             }
             if self.draft || self.staged.is_some() {
                 request["cwd"] = json!(self.cwd);
@@ -1798,6 +2024,60 @@ impl Composer {
 }
 
 impl Composer {
+    // omp's queue band: "Steering · N" over one dim line per waiting steer. A steer
+    // the daemon is interrupting for turns amber; the header tracks the force's ack.
+    fn steer_band(&self) -> Option<impl IntoElement> {
+        let steers = &self.steering.steers;
+        // A force latched before the ack shows before the steer's first snapshot.
+        let requested = self.steering.forcing.is_some();
+        if steers.is_empty() && !requested {
+            return None;
+        }
+        let forcing = !steers.is_empty() && steers.iter().all(|s| s.forcing);
+        let status = if requested {
+            h_flex()
+                .gap(space_px(4.))
+                .text_color(rgb(AMBER()))
+                .child(spinner("steer-force", 12., AMBER()))
+                .child("Interrupting…")
+        } else if forcing {
+            h_flex()
+                .text_color(rgb(AMBER()))
+                .child("Interrupted · sending now")
+        } else {
+            h_flex().text_color(rgb(DIM())).child("Enter sends now")
+        };
+        let header = h_flex()
+            .gap(space_px(6.))
+            .text_color(rgb(if forcing { AMBER() } else { SOFT() }))
+            .child(icon("send", 13.).text_color(rgb(if forcing { AMBER() } else { BLUE() })))
+            .child(format!("Steering · {}", steers.len().max(1)))
+            .child(div().flex_1())
+            .child(status);
+        let rows = steers.iter().map(|steer| {
+            h_flex()
+                .gap(space_px(6.))
+                .pl(space_px(19.))
+                .min_w_0()
+                .text_color(rgb(if steer.forcing { FG() } else { DIM() }))
+                .child(div().min_w_0().truncate().child(steer.text.clone()))
+        });
+        Some(
+            v_flex()
+                .id("steering")
+                .w_full()
+                .gap(space_px(2.))
+                .px(space_px(6.))
+                .py(space_px(4.))
+                .rounded(radius_px(8.))
+                .border_1()
+                .border_color(rgb(if forcing { AMBER() } else { BORDER() }))
+                .text_size(text_px(12.))
+                .child(header)
+                .children(rows),
+        )
+    }
+
     fn features(&self, mut bar: Div, cx: &Context<Self>) -> Div {
         if self.draft || self.staged.is_some() || self.width < 500. {
             return bar;
@@ -1935,6 +2215,139 @@ impl Composer {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
+
+    fn waiting(id: &str, forcing: bool) -> Steer {
+        Steer {
+            id: id.to_owned().into(),
+            text: "look at the tests too".into(),
+            forcing,
+        }
+    }
+
+    fn force(id: &str) -> Press {
+        Press::Force(id.to_owned().into())
+    }
+
+    // The composer's sequence for one steer: press, send, ack ("sent").
+    fn steer(state: &mut Steering, id: &str) {
+        assert_eq!(state.press(false, false, true), Press::Steer);
+        state.sending(id.to_owned().into());
+    }
+
+    #[test]
+    fn idle_and_non_steering_agents_keep_the_ordinary_submit() {
+        let mut state = Steering::default();
+        assert_eq!(state.press(false, false, false), Press::Submit);
+        assert_eq!(state.press(false, true, false), Press::Nothing);
+        // Another request in flight blocks as before.
+        assert_eq!(state.press(true, false, true), Press::Nothing);
+        assert_eq!(state.forcing, None);
+    }
+
+    #[test]
+    fn a_rapid_second_enter_before_the_ack_forces_that_steer_once() {
+        let mut state = Steering::default();
+        steer(&mut state, "a");
+        // The draft is still in the field and the send unanswered (busy).
+        assert_eq!(state.press(true, false, true), force("a"));
+        assert_eq!(state.press(true, false, true), Press::Nothing);
+        // The ack and the steer's snapshot arrive: still no second force.
+        state.outgoing = None;
+        state.steers = vec![waiting("a", false)];
+        assert_eq!(state.press(false, true, true), Press::Nothing);
+        // The force's answer, then the band showing it forcing: nothing left.
+        state.answered("a");
+        state.steers = vec![waiting("a", true)];
+        assert_eq!(state.press(false, true, true), Press::Nothing);
+    }
+
+    #[test]
+    fn an_empty_enter_after_the_ack_forces_the_newest_waiting_steer() {
+        let mut state = Steering::default();
+        steer(&mut state, "a");
+        state.outgoing = None;
+        state.steers = vec![waiting("a", false)];
+        // More words while one waits steer again; only the empty Enter forces.
+        assert_eq!(state.press(false, false, true), Press::Steer);
+        state.steers.push(waiting("b", false));
+        assert_eq!(state.press(false, true, true), force("b"));
+        // Unanswered: further presses, empty or not, do nothing.
+        assert_eq!(state.press(false, true, true), Press::Nothing);
+        assert_eq!(state.press(false, false, true), Press::Nothing);
+        // A stale answer for another steer does not release it.
+        state.answered("a");
+        assert_eq!(state.forcing.as_ref().map(SharedString::as_ref), Some("b"));
+        // The force works even after the turn stopped looking "running".
+        state.answered("b");
+        state.steers = vec![waiting("a", true), waiting("c", false)];
+        assert_eq!(state.press(false, true, false), force("c"));
+    }
+
+    #[test]
+    fn a_steer_delivered_before_the_press_leaves_nothing_to_force() {
+        let mut state = Steering::default();
+        steer(&mut state, "a");
+        state.outgoing = None;
+        state.steers.clear();
+        assert_eq!(state.press(false, true, true), Press::Nothing);
+    }
+
+    #[test]
+    fn a_refused_steer_drops_its_latched_force_and_the_next_steer_starts_clean() {
+        let mut state = Steering::default();
+        steer(&mut state, "a");
+        assert_eq!(state.press(true, false, true), force("a"));
+        state.failed();
+        assert_eq!(state.outgoing, None);
+        assert_eq!(state.forcing, None);
+        // The bridge's late answer for the refused steer changes nothing.
+        state.answered("a");
+        steer(&mut state, "b");
+        assert_eq!(state.press(true, false, true), force("b"));
+    }
+
+    #[test]
+    fn only_a_fresh_press_counts_as_the_second_enter() {
+        let start = Instant::now();
+        // First press: nothing was down.
+        assert!(!repeated(None, start));
+        // Key-repeat while held.
+        assert!(repeated(Some(start), start + Duration::from_millis(40)));
+        // Key-up cleared it: a quick double-tap is two presses.
+        assert!(!repeated(None, start + Duration::from_millis(80)));
+        // A lost key-up only suppresses briefly.
+        assert!(!repeated(Some(start), start + ENTER_REPEAT));
+    }
+
+    #[test]
+    fn steer_ids_are_unique_before_any_ack() {
+        assert_ne!(steer_id(), steer_id());
+    }
+
+    #[test]
+    fn steer_snapshots_keep_order_and_states_and_skip_items_without_ids() {
+        let steers = parse_steers(&json!([
+            {"id": "a", "text": "first", "state": "steering"},
+            {"text": "no id"},
+            {"id": "b", "text": "second", "state": "forcing"},
+        ]));
+        assert_eq!(
+            steers,
+            vec![
+                Steer {
+                    id: "a".into(),
+                    text: "first".into(),
+                    forcing: false
+                },
+                Steer {
+                    id: "b".into(),
+                    text: "second".into(),
+                    forcing: true
+                },
+            ]
+        );
+        assert!(parse_steers(&Value::Null).is_empty());
+    }
 
     #[test]
     fn switching_back_to_routing_clears_manual_settings_and_keeps_imports_real() {
@@ -2076,8 +2489,19 @@ impl Render for Composer {
                     input.marked_text_range(window, cx).is_some()
                 }) {
                     cx.stop_propagation();
-                    // Input binds secondary-enter to Ctrl+Enter on Linux.
-                    this.submit(action.secondary, window, cx);
+                    // Key bindings run before key-down listeners, so the action
+                    // itself tells a held key's repeats from a fresh press.
+                    let now = Instant::now();
+                    let repeat = repeated(this.enter_down.replace(now), now);
+                    if !repeat {
+                        // Input binds secondary-enter to Ctrl+Enter on Linux.
+                        this.submit(action.secondary, window, cx);
+                    }
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    this.enter_down = None;
                 }
             }))
             .capture_action(cx.listener(|this, _: &input::IndentInline, window, cx| {
@@ -2109,7 +2533,13 @@ impl Render for Composer {
             let hint = !focused && prediction.is_none() && self.width >= 360.;
             let prompt: SharedString = prediction
                 .map(|(ix, _)| self.agent.predictions[ix].clone().into())
-                .unwrap_or_else(|| PLACEHOLDER.into());
+                .unwrap_or_else(|| {
+                    if self.steering.waiting() && self.steering.forcing.is_none() {
+                        "Enter interrupts the turn and sends the steer now".into()
+                    } else {
+                        PLACEHOLDER.into()
+                    }
+                });
             editor = editor.child(
                 div()
                     .absolute()
@@ -2256,6 +2686,9 @@ impl Render for Composer {
                     ),
             );
         }
+        if let Some(band) = self.steer_band() {
+            body = body.child(band);
+        }
         if let Some(message) = &self.notice {
             body = body.child(
                 div()
@@ -2397,54 +2830,88 @@ impl Render for Composer {
                     }),
             );
         }
-        if (self.draft && self.audio == "idle") || ready || self.pending.is_some() {
-            bar =
-                bar.child(
-                    div()
-                        .id("send")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.))
-                        .rounded_full()
-                        .bg(rgb(if ready {
-                            GREEN()
-                        } else if self.draft {
-                            0x204b38
-                        } else {
-                            BUBBLE()
-                        }))
-                        .text_color(rgb(if ready { FG() } else { SOFT() }))
-                        .when(ready, |el| {
-                            el.cursor_pointer().hover(|el| el.bg(rgb(0x278655)))
-                        })
-                        .map(|el| {
-                            if self.pending.is_some() {
-                                el.child(spinner("sending", 16., SOFT()))
+        // A steer joins the running turn (blue); an empty Enter over a waiting
+        // steer interrupts the turn to send it now (amber).
+        let force = self.can_force(cx);
+        let steer = ready && self.steerable();
+        let live = ready || force;
+        if (self.draft && self.audio == "idle")
+            || live
+            || self.pending.is_some()
+            || self.steering.forcing.is_some()
+        {
+            let hint = if force || self.steering.forcing.is_some() {
+                "Interrupt the turn and send the steer now (Enter)"
+            } else if steer {
+                "Steer the running turn (Enter) · Ctrl+Enter queues after it"
+            } else {
+                "Send (Enter) · Shift+Enter for a new line"
+            };
+            bar = bar.child(
+                div()
+                    .id("send")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.))
+                    .rounded_full()
+                    .bg(rgb(if force {
+                        AMBER()
+                    } else if steer {
+                        BLUE()
+                    } else if ready {
+                        GREEN()
+                    } else if self.draft {
+                        0x204b38
+                    } else {
+                        BUBBLE()
+                    }))
+                    .when(live, |el| {
+                        el.cursor_pointer().hover(move |el| {
+                            if force || steer {
+                                el.opacity(0.85)
                             } else {
-                                el.child(
-                                    icon(
-                                        if self.draft {
-                                            "corner-down-left"
-                                        } else {
-                                            "arrow-up"
-                                        },
-                                        16.,
-                                    )
-                                    .text_color(rgb(if ready { FG() } else { SOFT() })),
-                                )
+                                el.bg(rgb(0x278655))
                             }
                         })
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Send (Enter) · Shift+Enter for a new line")
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.focus(window, cx);
-                            this.submit(false, window, cx);
-                        })),
-                );
+                    })
+                    .map(|el| {
+                        if self.steering.forcing.is_some() {
+                            el.child(spinner("forcing", 16., AMBER()))
+                        } else if self.pending.is_some() {
+                            el.child(spinner("sending", 16., SOFT()))
+                        } else {
+                            el.child(
+                                icon(
+                                    if force || steer {
+                                        "send"
+                                    } else if self.draft {
+                                        "corner-down-left"
+                                    } else {
+                                        "arrow-up"
+                                    },
+                                    16.,
+                                )
+                                // Dark ink on the pastel steer and force fills.
+                                .text_color(rgb(
+                                    if force || steer {
+                                        BG()
+                                    } else if live {
+                                        FG()
+                                    } else {
+                                        SOFT()
+                                    },
+                                )),
+                            )
+                        }
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus(window, cx);
+                        this.submit(false, window, cx);
+                    })),
+            );
         }
         let previous_width = self.width;
         let composer = cx.weak_entity();

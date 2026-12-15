@@ -8,6 +8,38 @@
 #   VERIFY_OMP_FRESH_ARGS  only for the first start, when Paseo names no session
 #                          itself (--session FILE for a returning orchestrator)
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+
+# General-purpose chats that Paseo starts in /tmp would load whatever AGENTS.md lies there (the Herdr app
+# writes its 94 KB manual to /tmp/AGENTS.md on every start). Start them in the neutral agent workspace instead,
+# which has no context file on its walk up to $HOME. Project directories are never moved. A resumed session moves
+# only when it was created in the workspace; older /tmp sessions and --continue/--resume (which pick the latest
+# session of the directory) keep /tmp. PASEO_OMP_KEEP_CWD=1 turns this off.
+neutral_workspace() {
+  local cur ws file="" prev="" a header_cwd
+  [[ "${PASEO_OMP_KEEP_CWD:-}" == 1 ]] && return 0
+  cur="$(pwd -P 2>/dev/null)" || return 0
+  [[ "$cur" == /tmp || "$cur" == /var/tmp ]] || return 0
+  ws="${AGENT_WORKSPACE:-${AGENT_SCRATCH_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-scratch}/workspace}"
+  local -a all=("$@")
+  [[ -n "${VERIFY_OMP_FRESH_ARGS:-}" ]] && mapfile -t -O "${#all[@]}" all <<<"$VERIFY_OMP_FRESH_ARGS"
+  for a in "${all[@]}"; do
+    case "$a" in
+      --continue | -c | --resume | -r | --resume=* | --fork | --fork=*) return 0 ;;
+      --session=*) file="${a#--session=}" ;;
+    esac
+    [[ "$prev" == --session ]] && file="$a"
+    prev="$a"
+  done
+  if [[ -n "$file" ]]; then
+    [[ -r "$file" ]] || return 0
+    header_cwd="$(head -n 5 -- "$file" | grep -m1 '"type":"session"' | sed -nE 's/.*"cwd":"([^"]*)".*/\1/p')"
+    [[ -n "$header_cwd" && ( "$header_cwd" == "$ws" || "$header_cwd" == "$(cd "$ws" 2>/dev/null && pwd -P)" ) ]] || return 0
+  fi
+  mkdir -p -m 700 "$ws" && cd "$ws" || return 0
+  export AGENT_WORKSPACE="$ws" PWD="$ws"
+}
+neutral_workspace "$@"
+
 rpc=0
 skip_title=0
 prev=""

@@ -354,6 +354,11 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     await this.request({ type: "steer", message, ...(images?.length ? { images } : {}) });
   }
 
+  async abortAndDeliverQueue(): Promise<boolean> {
+    const result = await this.request({ type: "abort_and_deliver_queue" });
+    return z.object({ aborted: z.boolean() }).parse(result).aborted;
+  }
+
   async resume(): Promise<void> {
     await this.request({ type: "resume" });
   }

@@ -1,4 +1,4 @@
-use super::{BOARD, Context, NavigationDirection, PickerHost, Window, Workspace};
+use super::{BOARD, Context, NavigationDirection, PickerHost, Value, Window, Workspace, string};
 use std::collections::VecDeque;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +68,36 @@ impl Trail {
 }
 
 impl Workspace {
+    /// A click on a desktop alert: raise this window and open the alert's chat, or its card on
+    /// the project board (with the card's pick form for a decision).
+    pub(super) fn open_alert(
+        &mut self,
+        event: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.activate_window();
+        match string(event, "target") {
+            "chat" => {
+                let id = string(event, "agent");
+                if !id.is_empty() {
+                    self.open(id, false, window, cx);
+                }
+            }
+            "card" if self.board_allowed => {
+                let repo = string(event, "repo").to_owned();
+                let slice = string(event, "slice").to_owned();
+                if repo.is_empty() || slice.is_empty() {
+                    return;
+                }
+                let pick = event["pick"] == true;
+                self.show_board("board", Some(repo), false, window, cx);
+                self.plugins.update(cx, |p, cx| p.reveal(slice, pick, cx));
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn record_visit(&mut self, cx: &gpui::App) {
         if let Some(panel @ ("history" | "schedules")) = self.sidebar_panel {
             self.trail.visit(Visit::Panel(panel));

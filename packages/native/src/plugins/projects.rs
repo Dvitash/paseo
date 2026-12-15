@@ -56,10 +56,17 @@ impl Overview {
                     .filter(move |g| merged || g["id"] != "merged")
                     .flat_map(|g| list(&g["slices"]))
                     .flat_map(|s| {
+                        let previous = &s["review"]["previous"];
                         list(&s["shots"])
                             .iter()
+                            .chain(list(&previous["shots"]))
                             .map(shot_thumbnail)
-                            .chain(list(&s["videos"]).iter().map(|v| &v["poster"]))
+                            .chain(
+                                list(&s["videos"])
+                                    .iter()
+                                    .chain(list(&previous["videos"]))
+                                    .map(|v| &v["poster"]),
+                            )
                     }),
             )
             .filter_map(Value::as_str)
@@ -192,6 +199,279 @@ pub(super) fn status(project: &Value) -> Div {
         .items_center()
         .child(div().size(px(6.)).bg(rgb(color)).rounded_full())
         .child(hint(label).text_color(rgb(color)))
+}
+
+/// One capture of a card: a screenshot or a video clip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Capture<'a> {
+    Shot(&'a Value),
+    Video(&'a Value),
+}
+
+impl<'a> Capture<'a> {
+    fn name(self) -> &'a str {
+        match self {
+            Capture::Shot(shot) => text(&shot["name"]),
+            Capture::Video(video) => text(&video["label"]),
+        }
+    }
+
+    fn is_video(self) -> bool {
+        matches!(self, Capture::Video(_))
+    }
+}
+
+/// The version the user sent back beside today's, row by row: a retake keeps
+/// its file name, so captures pair by kind and name first, and what is left
+/// pairs in order within its kind. Today's order leads; captures that are
+/// gone come last.
+pub(super) fn review_pairs<'a>(
+    previous: &'a Value,
+    current: &'a Value,
+) -> Vec<(Option<Capture<'a>>, Option<Capture<'a>>)> {
+    let captures = |media: &'a Value| {
+        list(&media["shots"])
+            .iter()
+            .map(Capture::Shot)
+            .chain(list(&media["videos"]).iter().map(Capture::Video))
+            .collect::<Vec<_>>()
+    };
+    let before = captures(previous);
+    let now = captures(current);
+    let mut used = vec![false; before.len()];
+    let mut pairs: Vec<(Option<Capture<'a>>, Option<Capture<'a>>)> = now
+        .iter()
+        .map(|&capture| {
+            let found = before.iter().enumerate().position(|(i, old)| {
+                !used[i]
+                    && old.is_video() == capture.is_video()
+                    && !capture.name().is_empty()
+                    && old.name() == capture.name()
+            });
+            if let Some(i) = found {
+                used[i] = true;
+            }
+            (found.map(|i| before[i]), Some(capture))
+        })
+        .collect();
+    let mut left = before
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !used[*i])
+        .map(|(_, capture)| Some(*capture))
+        .collect::<Vec<_>>();
+    for pair in pairs.iter_mut().filter(|pair| pair.0.is_none()) {
+        let video = pair.1.is_some_and(Capture::is_video);
+        if let Some(slot) = left
+            .iter_mut()
+            .find(|old| old.is_some_and(|old| old.is_video() == video))
+        {
+            pair.0 = slot.take();
+        }
+    }
+    pairs.extend(
+        left.into_iter()
+            .flatten()
+            .map(|capture| (Some(capture), None)),
+    );
+    pairs
+}
+
+impl Plugins {
+    /// A Ready card's review, results first: whether its checks passed on the
+    /// submitted revision (expand for each one), then after a send-back the
+    /// feedback given and the version it was given on beside today's.
+    pub(super) fn card_review(&self, mut card: Div, sl: &Value, cx: &Context<Self>) -> Div {
+        let review = &sl["review"];
+        if !review.is_object() {
+            return card;
+        }
+        let id = text(&sl["id"]).to_owned();
+        let result = text(&review["result"]);
+        if !result.is_empty() {
+            let open = self.view.checks_open.contains(&id);
+            let color = if yes(&review["ok"]) { GREEN() } else { RED() };
+            let toggle = id.clone();
+            card = card.child(
+                div()
+                    .id("review-checks")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(style::SELECTED())))
+                    .child(
+                        style::icon(
+                            if yes(&review["ok"]) {
+                                "circle-check"
+                            } else {
+                                "circle-alert"
+                            },
+                            15.,
+                        )
+                        .text_color(rgb(color)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(color))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(result.to_owned()),
+                    )
+                    .child(
+                        style::icon(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            14.,
+                        )
+                        .text_color(rgb(MUTED())),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if !s.view.checks_open.remove(&toggle) {
+                            s.view.checks_open.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+            if open {
+                let mut rows = col().gap_1().pl_6();
+                for (i, check) in list(&review["checks"]).iter().enumerate() {
+                    let ok = yes(&check["ok"]);
+                    let label: SharedString = text(&check["label"]).to_owned().into();
+                    rows = rows.child(
+                        div()
+                            .id(("review-check", i))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                style::icon(if ok { "check" } else { "x" }, 13.)
+                                    .text_color(rgb(if ok { GREEN() } else { RED() })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(style::mono())
+                                    .text_size(text_px(12.))
+                                    .child(label.clone()),
+                            )
+                            .when(yes(&check["again"]), |d| {
+                                d.child(hint("passed again").text_color(rgb(GREEN())))
+                            })
+                            .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx)),
+                    );
+                }
+                card = card.child(rows);
+            }
+        }
+        let previous = &review["previous"];
+        if !previous.is_object() {
+            return card;
+        }
+        let feedback = text(&review["feedback"]);
+        if !feedback.is_empty() {
+            let full: SharedString = feedback.to_owned().into();
+            let when = text(&review["feedbackAgo"]);
+            card = card.child(
+                col()
+                    .gap_1()
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(rgb(AMBER()))
+                    .child(
+                        row()
+                            .gap_1()
+                            .child(style::icon("message-square", 13.).text_color(rgb(AMBER())))
+                            .child(hint(if when.is_empty() {
+                                "Your feedback".to_owned()
+                            } else {
+                                format!("Your feedback · {when}")
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("review-feedback")
+                            .line_height(text_px(19.))
+                            .line_clamp(3)
+                            .child(full.clone())
+                            .tooltip(move |w, cx| Tooltip::new(full.clone()).build(w, cx)),
+                    ),
+            );
+        }
+        if yes(&review["unchanged"]) {
+            card = card.child(
+                hint("Resubmitted without new commits since your feedback")
+                    .text_color(rgb(AMBER())),
+            );
+        }
+        let pairs = review_pairs(previous, sl);
+        if pairs.is_empty() {
+            return card;
+        }
+        let width = self.project_width.saturating_sub(36);
+        let height = (((width + 10) as f32 / 2. - 10.) * 9. / 16.)
+            .round()
+            .clamp(100., 240.);
+        let column = |label: &str, caption: &str| {
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap_0()
+                .child(hint(label.to_owned()).font_weight(FontWeight::MEDIUM))
+                .when(!caption.is_empty(), |d| {
+                    d.child(hint(caption.to_owned()).truncate())
+                })
+        };
+        let mut compare = col().gap(space_px(10.)).child(
+            div()
+                .flex()
+                .gap(space_px(10.))
+                .child(column("Before your feedback", text(&previous["changes"])))
+                .child(column("Now", text(&sl["changes"]))),
+        );
+        for (i, (before, now)) in pairs.into_iter().enumerate() {
+            // Only today's captures carry the card, so only they can be annotated.
+            let tile = |capture: Option<Capture>, slot: &'static str, slice: Option<&Value>| {
+                let frame = div().id((slot, i)).flex_1().min_w_0();
+                match capture {
+                    Some(Capture::Shot(shot)) => {
+                        frame.child(self.shot_tile(i, shot, height, slice, cx))
+                    }
+                    Some(Capture::Video(video)) => {
+                        frame.child(self.video_tile(i, video, height, slice, cx))
+                    }
+                    None => frame
+                        .h(px(height + 28.) + gpui::px(2.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(style::LINE()))
+                        .child(hint(if slot == "review-before" {
+                            "Not in that version"
+                        } else {
+                            "No longer shown"
+                        })),
+                }
+            };
+            compare = compare.child(
+                div()
+                    .flex()
+                    .gap(space_px(10.))
+                    .child(tile(before, "review-before", None))
+                    .child(tile(now, "review-now", Some(sl))),
+            );
+        }
+        card.child(compare)
+    }
 }
 
 impl Plugins {
@@ -567,7 +847,7 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoardCache, BoardView, Overview};
+    use super::{BoardCache, BoardView, Capture, Overview, review_pairs};
     use serde_json::json;
 
     #[test]
@@ -589,6 +869,77 @@ mod tests {
         cache.switch(Some("a"), &mut board, &mut view);
         assert_eq!(board["name"], "Current A");
         assert!(view.merged);
+    }
+
+    #[test]
+    fn review_pairs_match_retakes_by_name_and_keep_unmatched_captures() {
+        let previous = json!({
+            "shots":[{"name":"menu.png"},{"name":"old-only.png"},{"name":"hud.png"}],
+            "videos":[{"label":"Walk"}]
+        });
+        let current = json!({
+            "shots":[{"name":"hud.png"},{"name":"new.png"},{"name":"menu.png"}],
+            "videos":[{"label":"Run"},{"label":"Walk"}]
+        });
+        let name = |c: Option<Capture>| match c {
+            Some(Capture::Shot(v)) => format!("shot:{}", v["name"].as_str().unwrap()),
+            Some(Capture::Video(v)) => format!("video:{}", v["label"].as_str().unwrap()),
+            None => "-".into(),
+        };
+        let pairs = review_pairs(&previous, &current)
+            .into_iter()
+            .map(|(a, b)| (name(a), name(b)))
+            .collect::<Vec<_>>();
+        let expected = [
+            ("shot:hud.png", "shot:hud.png"),
+            // An unmatched capture of today's fills with what the old version had left.
+            ("shot:old-only.png", "shot:new.png"),
+            ("shot:menu.png", "shot:menu.png"),
+            ("-", "video:Run"),
+            ("video:Walk", "video:Walk"),
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()));
+        assert_eq!(pairs, expected);
+    }
+
+    #[test]
+    fn review_pairs_never_pair_a_shot_with_a_video_and_list_removed_captures() {
+        let previous = json!({"shots":[{"name":"clip"}],"videos":[]});
+        let current = json!({"shots":[],"videos":[{"label":"clip"}]});
+        let pairs = review_pairs(&previous, &current);
+        assert_eq!(
+            pairs,
+            [
+                (None, Some(Capture::Video(&current["videos"][0]))),
+                (Some(Capture::Shot(&previous["shots"][0])), None),
+            ]
+        );
+
+        let before = json!({"shots":[{"name":"a"},{"name":"b"}]});
+        let now = json!({"shots":[{"name":"b"}]});
+        let removed = review_pairs(&before, &now);
+        assert_eq!(
+            removed,
+            [
+                (
+                    Some(Capture::Shot(&before["shots"][1])),
+                    Some(Capture::Shot(&now["shots"][0]))
+                ),
+                (Some(Capture::Shot(&before["shots"][0])), None),
+            ]
+        );
+        assert!(review_pairs(&json!({}), &json!({})).is_empty());
+    }
+
+    #[test]
+    fn review_previous_media_loads_thumbnails_and_posters() {
+        let board = json!({"groups":[{"id":"ready","slices":[{
+            "shots":[{"path":"now.png"}],
+            "review":{"previous":{"shots":[{"path":"before.png","thumb":"before-t.jpg"}],
+                                  "videos":[{"poster":"before-clip.jpg"}]}}
+        }]}]});
+        let paths = Overview::image_paths(&board, false).collect::<Vec<_>>();
+        assert_eq!(paths, ["now.png", "before-t.jpg", "before-clip.jpg"]);
     }
 
     #[test]
