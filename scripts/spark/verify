@@ -152,7 +152,9 @@ the extension. Run verify land-pending to catch up on unclaimed approvals.
 Failed landings stay on the card for review and are never retried by this worker.
 A card's merge with main is worked out (prepare-landing.ts, conflicts resolved
 in a scratch worktree) as soon as it goes ready and again after each landing
-moves main, so an approval usually only pushes and merges.
+moves main. In PR mode it also pushes the ready head and opens its PR, so an
+approval usually only runs `gh pr merge`: the card shows landed at once and
+the worktree is retired in the background. `verify drop` closes such a PR.
 
 The extension runs the lander through `verify land-run SLICE -- COMMAND...`,
 which records the result on the card itself, so a landing finishes even when
@@ -1707,7 +1709,8 @@ def prepare_ahead(repo: str, turn=None, tried: set[str] | None = None) -> list[s
                         # holds the slot via stderr, not the resolver's children.
                         started.append(subprocess.Popen(
                             ["sh", "-c", 'echo; timeout -k 130s 35m "$@" 2>/dev/null || echo failed', "prepare",
-                             bun, str(PREPARER), "--integration", str(checkout), "--slice", s["id"]],
+                             bun, str(PREPARER), "--integration", str(checkout), "--slice", s["id"],
+                             "--title", s.get("title") or s["id"]],
                             cwd=checkout, env=land_env(), stdin=subprocess.DEVNULL, stdout=result,
                             stderr=slot, start_new_session=True))
                         break
@@ -2165,6 +2168,22 @@ def last_answer(s: dict) -> dict | None:
     return None
 
 
+# land-approved.ts READY_PR_BODY: the body of the PR prepare-landing.ts opens when a card goes ready.
+READY_PR_BODY = "Opened when this card went ready on the verify board; it merges when the card is approved."
+
+
+def close_ready_pr(repo: str, cwd: Path, branch: str) -> None:
+    """Closes, in the background, the open PR prepare-landing.ts opened for a
+    dropped card's branch and deletes the branch it pushed to origin. The
+    local branch and worktree stay."""
+    if not (checkout := repo_main(repo, cwd)) or not shutil.which("gh"):
+        return
+    script = ('n=$(gh pr list --head "$1" --state open --json number,body '
+              '--jq ".[] | select(.body == \\"$2\\") | .number") && [ -n "$n" ] '
+              '&& gh pr close "$n" && git push -q origin --delete "$1"')
+    detach(["sh", "-c", script, "close-ready-pr", branch, READY_PR_BODY], cwd=checkout)
+
+
 def cmd_drop(args) -> None:
     repo, cwd = ctx(args)
     with locked(repo, cwd) as board:
@@ -2183,6 +2202,7 @@ def cmd_drop(args) -> None:
         board["slices"] = [x for x in board["slices"] if x["id"] != args.slice]
     if s:
         record_closing(repo, board, s)
+        close_ready_pr(repo, cwd, s.get("branch") or s["id"])
     left = "; its branch and worktree are untouched, and it returns when the branch gets new commits" if tip else ""
     print(f"{args.slice}: " + (f"removed{left}" if s else "hidden until its branch gets new commits"))
 
