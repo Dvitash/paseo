@@ -1232,11 +1232,25 @@ impl Plugins {
     fn slice(&self, sl: &Value, cx: &Context<Self>) -> Div {
         let id = text(&sl["id"]);
         let state = text(&sl["status"]);
-        let top = row()
+        let mut top = row()
             .child(badge(state))
             .child(title(text(&sl["title"]).to_owned()).text_size(text_px(16.)))
-            .child(div().flex_1())
-            .child(hint(text(&sl["updated"]).to_owned()));
+            .child(div().flex_1());
+        if !yes(&sl["merged"])
+            && let Some(add) = sl["diff"]["add"].as_u64()
+        {
+            let del = sl["diff"]["del"].as_u64().unwrap_or(0);
+            top = top.child(
+                row()
+                    .gap_1()
+                    .flex_none()
+                    .text_size(text_px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(div().text_color(rgb(style::GREEN())).child(format!("+{add}")))
+                    .child(div().text_color(rgb(RED())).child(format!("−{del}"))),
+            );
+        }
+        let top = top.child(hint(text(&sl["updated"]).to_owned()));
         let branch = sl["branch"]
             .as_str()
             .filter(|s| !s.is_empty())

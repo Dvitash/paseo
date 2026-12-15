@@ -211,6 +211,9 @@ function boardEvent({ boards, now }, focus) {
       ),
       activity: s.status === "working" ? activity(s.live) : undefined,
       updated: ago(s.updated_ago),
+      diff: s.diff
+        ? { add: s.diff.add ?? 0, del: s.diff.del ?? 0, files: s.diff.files ?? 0 }
+        : undefined,
       todo:
         s.status === "working" && s.live?.todo
           ? { done: s.live.todo.done, total: s.live.todo.total }
