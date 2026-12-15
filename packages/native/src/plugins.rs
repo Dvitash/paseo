@@ -398,10 +398,7 @@ impl Plugins {
                 self.errors.remove(BOARD);
                 if self.repo.is_some() {
                     self.sync_quick_runs(e, cx);
-                    self.board =
-                        self.view
-                            .timelines
-                            .project_data(e, self.project_view.entity_id(), cx);
+                    self.board = self.view.timelines.project_data(e, cx);
                 } else {
                     self.cache.library = e.clone();
                 }

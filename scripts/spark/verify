@@ -208,8 +208,9 @@ lines changed first, each {path, add, del} with whole numbers (0 for binary).
 Each card's `live` agent, and the orchestrators' `hub.live` and
 `hub.sides[].live`, give `trace`: {span, calls, user, user_text, ends,
 user_at, ends_at}, for the board's
-waterfall. `calls` are its newest TRACE_CALLS tool calls that ended within the
-span (TRACE_SPAN_S) or still run, oldest first, each [seconds ago it started,
+waterfall. `calls` are its newest TRACE_CALLS tool calls, however long ago
+(of the last LIVE_ACTS the transcript's last LIVE_TAIL bytes hold), oldest
+first, each [seconds ago it started,
 seconds it took (null while it runs), kind, ok, label, think, tool, Unix time
 it started]: kind one of read, edit,
 bash, studio (Studio MCP and the Studio tool commands, also run through bash
@@ -220,12 +221,15 @@ tool result or prompt; 0 for the other calls of one reply); tool the tool's
 name (a Studio MCP tool's without its mcp__robloxstudio_ prefix). `user` is
 how long ago the user (or an IRC message) spoke, and `user_text` beside it
 the first words of each;
-`ends` when each turn finished; both only from the oldest call kept on;
-`user_at` and `ends_at` the same as Unix times. The wire form (board-wait
+`ends` when each turn finished (the newest TRACE_ENDS); both all there are,
+but only from the oldest call kept on once older calls were left out;
+`user_at` and `ends_at` the same as Unix times; `span` the seconds from its
+oldest call start, message or turn end to its newest. The wire form (board-wait
 --delta) sends the Unix times alone, to the millisecond, so a call keeps its
 time from read to read.
 When a slice card's `live` is a subagent, or its owner session while that
-works on after the subagent, its trace merges in the other's (and the card
+works on after the subagent, its trace merges in the other's, the owner
+session's from the turn that spawned the subagent on (and the card
 takes that session's todo when the subagent has
 none). `shots` are the last LIVE_SHOTS pictures its tools made (an image a
 tool returned, a fresh file a tool read or named in its output; never a
@@ -3542,10 +3546,10 @@ REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 IRC_TAG = re.compile(r"^\s*<irc\b[^>]*>|</irc>\s*$")
 GLYPHS = re.compile("[\ue000-\uf8ff\U000f0000-\U0010ffff]")
 # The trace: tool calls (start, duration, kind, ok, label, think), user messages
-# and turn ends of the last TRACE_SPAN_S; LIVE_ACTS of each kept per transcript,
-# at most TRACE_CALLS calls and TRACE_ENDS turn ends shown, labels TRACE_LABEL
-# long, a message's first TRACE_SAID characters, think at most TRACE_THINK_MAX.
-TRACE_SPAN_S, LIVE_ACTS, TRACE_CALLS, TRACE_ENDS, TRACE_LABEL = 900, 600, 400, 100, 60
+# and turn ends, however old; LIVE_ACTS of each kept per transcript, at most
+# TRACE_CALLS calls and TRACE_ENDS turn ends shown, labels TRACE_LABEL long,
+# a message's first TRACE_SAID characters, think at most TRACE_THINK_MAX.
+LIVE_ACTS, TRACE_CALLS, TRACE_ENDS, TRACE_LABEL = 600, 400, 100, 60
 TRACE_SAID, TRACE_THINK_MAX = 80, 600
 ACT_READ = frozenset({"read", "grep", "glob", "find", "look", "lsp", "web_search", "fetch", "ast_grep"})
 ACT_EDIT = frozenset({"edit", "write", "ast_edit", "notebook"})
@@ -4231,10 +4235,8 @@ def live_view(repo: str, path: Path, source: str, name: str | None, running: boo
         if end is None and not busy:
             # Its omp stopped while the call ran: it ended with the transcript.
             end, ok = max(st.st_mtime, start), False
-        if end is None or now - end <= TRACE_SPAN_S:
-            calls.append([ago(start), round(end - start, 1) if end is not None else None, kind, ok, label, think, tool, start])
-    trace = cut_trace(calls, [(ago(a), t, a) for a, t in p["prompts"] if now - a <= TRACE_SPAN_S],
-                      [(ago(a), a) for a in p["ends"] if now - a <= TRACE_SPAN_S])
+        calls.append([ago(start), round(end - start, 1) if end is not None else None, kind, ok, label, think, tool, start])
+    trace = cut_trace(calls, [(ago(a), t, a) for a, t in p["prompts"]], [(ago(a), a) for a in p["ends"]])
     shots = []
     for sh in p.get("shots") or []:
         full = thumb_of(sh) if sh.get("blob") else sh["path"] if os.path.isfile(sh["path"]) else None
@@ -4302,27 +4304,40 @@ def peek_shots(repo: str, sid: str) -> list[dict]:
 def cut_trace(calls: list, said: list, ends: list) -> dict | None:
     """The trace (see the module doc) of `calls` (oldest first), `said`
     ([ago, first words, Unix time] per message) and turn `ends` ([ago, Unix
-    time] each): the newest TRACE_CALLS calls, and the messages and ends from
-    just before the oldest of them on."""
-    calls = calls[-TRACE_CALLS:]
-    oldest = calls[0][0] + (calls[0][5] or 0) + 30 if calls else TRACE_SPAN_S
+    time] each), however old: the newest TRACE_CALLS calls, every message and
+    the newest TRACE_ENDS ends; once older calls are left out, only the
+    messages and ends from just before the oldest call kept on."""
+    oldest = float("inf")
+    if len(calls) > TRACE_CALLS:
+        calls = calls[-TRACE_CALLS:]
+        oldest = calls[0][0] + (calls[0][5] or 0) + 30
     said = sorted((p for p in said if p[0] <= oldest), key=lambda p: (-p[0], p[2]))
     ends = sorted({tuple(e) for e in ends if e[0] <= oldest}, key=lambda e: (-e[0], e[1]))[-TRACE_ENDS:]
     if not calls and not said:
         return None
-    return {"span": TRACE_SPAN_S, "calls": calls, "user": [p[0] for p in said], "user_text": [p[1] for p in said],
-            "ends": [e[0] for e in ends], "user_at": [p[2] for p in said], "ends_at": [e[1] for e in ends]}
+    # Unix times, so the span stays put from read to read.
+    times = [c[7] for c in calls] + [p[2] for p in said] + [e[1] for e in ends]
+    return {"span": round(max(times) - min(times)), "calls": calls, "user": [p[0] for p in said],
+            "user_text": [p[1] for p in said], "ends": [e[0] for e in ends], "user_at": [p[2] for p in said],
+            "ends_at": [e[1] for e in ends]}
 
 
-def slice_trace(trace: dict | None, other: dict | None) -> dict | None:
-    """A slice card's trace: its live agent's, with the `other` transcript's
-    (its owner session's or subagent's) merged in."""
-    parts = [x for x in (trace, other) if x]
-    if len(parts) < 2:
-        return parts[0] if parts else None
-    return cut_trace(sorted((c for x in parts for c in x["calls"]), key=lambda c: (-c[0], c[7] if len(c) > 7 else 0)),
-                     [p for x in parts for p in zip(x["user"], x["user_text"], x["user_at"])],
-                     [e for x in parts for e in zip(x["ends"], x["ends_at"])])
+def slice_trace(own: dict | None, sub: dict | None) -> dict | None:
+    """A slice card's trace: its subagent's (`sub`) with its owner session's
+    (`own`) merged in, the owner's from the turn that spawned the subagent
+    on: after the owner's last turn end before the subagent's first event (a
+    call running then counts). The owner session may work on after the
+    subagent; its turns before, often for other slices, are not the card's."""
+    if not own or not sub:
+        return own or sub
+    since = min([c[7] for c in sub["calls"]] + sub["user_at"] + sub["ends_at"])
+    after = max((a for a in own["ends_at"] if a < since), default=float("-inf"))
+    return cut_trace(
+        sorted([*sub["calls"], *(c for c in own["calls"] if c[1] is None or c[7] + c[1] > after)],
+               key=lambda c: (-c[0], c[7])),
+        [*zip(sub["user"], sub["user_text"], sub["user_at"]),
+         *(p for p in zip(own["user"], own["user_text"], own["user_at"]) if p[2] > after)],
+        [*zip(sub["ends"], sub["ends_at"]), *(e for e in zip(own["ends"], own["ends_at"]) if e[1] > after)])
 
 
 def native_slice(repo: str, sid: str, owner: str | None) -> dict | None:
@@ -4389,7 +4404,8 @@ def card_live(repo: str, sid: str, c: dict, with_live: bool) -> dict:
         other = own if lv["source"] == "subagent" else sublv
         if own and other is own and not lv.get("todo"):
             lv["todo"] = own["todo"]
-        out["trace"] = slice_trace(lv.pop("trace", None), other and other.get("trace"))
+        mine, theirs = lv.pop("trace", None), other and other.get("trace")
+        out["trace"] = slice_trace(theirs, mine) if lv["source"] == "subagent" else slice_trace(mine, theirs)
         shots = (lv.pop("shots", None) or []) + ((other or {}).get("shots") or [])
     shots += peek_shots(repo, sid)
     if shots:

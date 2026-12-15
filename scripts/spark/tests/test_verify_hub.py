@@ -61,6 +61,67 @@ class HubModel(unittest.TestCase):
             request.assert_not_called()
 
 
+class Trace(unittest.TestCase):
+    """The board's waterfall (`trace`) holds every call, message and turn end
+    the transcript keeps, however old; a slice merges in its owner session
+    only from the turn that spawned its subagent."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(os.path.realpath(self.tmp.name))
+        with mock.patch.dict(os.environ, HOME=str(self.home), TERN_WORKTREES=str(self.home / "worktrees")):
+            self.v = load_verify()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def trace(self, name, entries):
+        path = self.home / f"{name}.jsonl"
+        path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+        return self.v.live_view("demo", path, "session", None, False, None)["trace"]
+
+    @staticmethod
+    def call(cid, name, ago, result_ago, done_ago=None):
+        """A tool call and its result, and the turn's final reply when `done_ago`."""
+        out = [msg("assistant", [{"type": "toolCall", "id": cid, "name": name, "arguments": {}}], ago, stopReason="toolUse"),
+               msg("toolResult", [{"type": "text", "text": "ok"}], result_ago, toolCallId=cid, toolName=name)]
+        if done_ago is not None:
+            out.append(msg("assistant", [{"type": "text", "text": "Done"}], done_ago, stopReason="stop"))
+        return out
+
+    def two_old_turns(self):
+        # The first prompt comes long before its first call: more than the think time and slack.
+        return [msg("user", "Build the map", 10800), *self.call("c1", "bash", 9000, 8990, 8980),
+                msg("user", "Again", 7200), *self.call("c2", "read", 7190, 7185, 7180)]
+
+    def test_a_trace_keeps_every_event_however_old(self):
+        t = self.trace("old", self.two_old_turns())
+        self.assertEqual([c[6] for c in t["calls"]], ["bash", "read"])
+        self.assertEqual(t["user_text"], ["Build the map", "Again"])
+        self.assertEqual(len(t["ends_at"]), 2)
+        self.assertAlmostEqual(t["span"], 10800 - 7180, delta=2)
+
+    def test_a_trace_cut_to_its_newest_calls_keeps_messages_and_ends_from_the_oldest_call_kept(self):
+        with mock.patch.object(self.v, "TRACE_CALLS", 1):
+            t = self.trace("cut", self.two_old_turns())
+        self.assertEqual([c[6] for c in t["calls"]], ["read"])
+        self.assertEqual(t["user_text"], ["Again"])
+        self.assertEqual(len(t["ends_at"]), 1)
+
+    def test_a_slice_merges_its_owner_session_from_the_turn_that_spawned_its_subagent(self):
+        own = self.trace("owner", [
+            msg("user", "Fix the shop", 9000), *self.call("o1", "edit", 8990, 8980, 8970),
+            msg("user", "Build the grapple", 4000),
+            msg("assistant", [{"type": "toolCall", "id": "o2", "name": "task", "arguments": {}}], 3700, stopReason="toolUse"),
+            msg("toolResult", [{"type": "text", "text": "ok"}], 100, toolCallId="o2", toolName="task"),
+            *self.call("o3", "bash", 90, 80, 70)])
+        sub = self.trace("sub", [msg("user", "Grapple brief", 3690), *self.call("s1", "lsp", 3600, 3500, 3400)])
+        t = self.v.slice_trace(own, sub)
+        self.assertEqual([c[6] for c in t["calls"]], ["task", "lsp", "bash"])
+        self.assertEqual(t["user_text"], ["Build the grapple", "Grapple brief"])
+        self.assertEqual(len(t["ends_at"]), 2, "the owner's earlier turn end stays out")
+
+
 class Hub(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
