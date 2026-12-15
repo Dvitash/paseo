@@ -179,6 +179,22 @@ record('answered')
             ("first", None, None), ("beta", "b" * 40, "pr"), ("charlie", "c" * 64, None),
         ])
 
+    def test_ready_card_is_prepared_before_approval_and_its_landing_reuses_it(self):
+        self.worktrees("beta")
+        with open(self.board) as f:
+            board = json.load(f)
+        next(s for s in board["slices"] if s["id"] == "beta")["status"] = "ready"
+        with open(self.board, "w") as f:
+            json.dump(board, f)
+        self.install_queue()
+        self.verify("prepare-landings")
+        self.assertEqual(self.calls("prepare"), [("beta", None, None)])
+        self.verify("approve", "beta", "--notify")
+        self.verify("land-pending")
+        self.wait_for_calls("land", "beta")
+        self.assertEqual(self.calls("prepare"), [("beta", None, None)])
+        self.assertEqual(self.calls("land"), [("beta", "b" * 40, None)])
+
     def test_extension_prepares_while_waiting_and_honors_withdrawal(self):
         self.worktrees("first", "beta", "drop")
         self.verify("approve", "beta", "--notify", "--land", "pr")

@@ -9,7 +9,7 @@ import {
   type Change,
   REMIND_MS,
   Watch,
-  hasOpenAsks,
+  openAskLines,
   pruneBatch,
   scoped,
   seedActs,
@@ -369,27 +369,29 @@ describe("Herdr terminal addresses as panes", () => {
 });
 
 describe("landed wake gating and batch pruning", () => {
-  test("hasOpenAsks ignores empty, comment-only, and none sections", () => {
-    expect(hasOpenAsks(undefined)).toBe(false);
-    expect(hasOpenAsks("## Open asks\n\n## Decisions\n- 2026-12-06: keep neon\n")).toBe(false);
-    expect(hasOpenAsks("## Open asks\n<!-- note -->\n- (none)\n## Decisions\n- x")).toBe(false);
-    expect(hasOpenAsks("## Open asks\n- 2026-12-06: deploy once a lands\n\n## Decisions\n")).toBe(
-      true,
-    );
+  test("openAskLines ignores empty, comment-only, and none sections", () => {
+    expect(openAskLines(undefined)).toEqual([]);
+    expect(openAskLines("## Open asks\n\n## Decisions\n- 2026-12-06: keep neon\n")).toEqual([]);
+    expect(openAskLines("## Open asks\n<!-- note -->\n- (none)\n## Decisions\n- x")).toEqual([]);
+    expect(
+      openAskLines("## Open asks\n- 2026-12-06: Deploy once shop-v2 lands\n\n## Decisions\n- x"),
+    ).toEqual(["2026-12-06: deploy once shop-v2 lands"]);
   });
 
-  test("landed sets act=false when Open asks is empty and act=true when non-empty", () => {
-    const w1 = started(card("a", "approved"));
-    const [quiet] = w1.read(board(card("a", "approved", { merged: "abc" })), T0 + MIN, {
-      openAsks: false,
-    });
-    expect(quiet).toEqual({ text: "a (A) landed.", act: false, slice: "a", kind: "landed" });
-
-    const w2 = started(card("a", "approved"));
-    const [wake] = w2.read(board(card("a", "approved", { merged: "abc" })), T0 + MIN, {
-      openAsks: true,
-    });
-    expect(wake).toEqual({ text: "a (A) landed.", act: true, slice: "a", kind: "landed" });
+  test("landed wakes only when an open ask names the slice's id or title", () => {
+    const land = (asks: string[]) => {
+      const w = started(card("shop-v2", "approved", { title: "Remake the shop" }));
+      return w.read(
+        board(card("shop-v2", "approved", { title: "Remake the shop", merged: "abc" })),
+        T0 + MIN,
+        { asks },
+      )[0];
+    };
+    const text = "shop-v2 (Remake the shop) landed.";
+    expect(land([])).toEqual({ text, act: false, slice: "shop-v2", kind: "landed" });
+    expect(land(["put passes on sale once the release is live"]).act).toBe(false);
+    expect(land(["deploy once shop-v2 lands"]).act).toBe(true);
+    expect(land(["audit after remake the shop is in"]).act).toBe(true);
   });
 
   test("pruneBatch drops blocked/failed/landing notes resolved before flush", () => {

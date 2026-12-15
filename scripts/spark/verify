@@ -150,6 +150,9 @@ With a landing policy and the local lander installed, approve --notify starts
 a detached land-pending worker. It shares the claim and landing locks with
 the extension. Run verify land-pending to catch up on unclaimed approvals.
 Failed landings stay on the card for review and are never retried by this worker.
+A card's merge with main is worked out (prepare-landing.ts, conflicts resolved
+in a scratch worktree) as soon as it goes ready and again after each landing
+moves main, so an approval usually only pushes and merges.
 
 The extension runs the lander through `verify land-run SLICE -- COMMAND...`,
 which records the result on the card itself, so a landing finishes even when
@@ -1315,6 +1318,7 @@ def finish_submission(repo: str, cwd: Path, board: dict, submitted: dict, note: 
             transition(s, "ready", note)
     if refusal:
         die(f"ready refused: {refusal}")
+    start_preparing(repo, current)
 
 
 def cmd_ready(args) -> None:
@@ -1563,12 +1567,26 @@ def can_land(s: dict | None) -> bool:
                 and (s.get("landing") or {}).get("state") in (None, "queued"))
 
 
+def landable_slice(s: dict) -> bool:
+    return (s.get("kind") not in ("branch", "unpushed", "virtual") and bool(s.get("branch"))
+            and not s.get("derived") and not s.get("virtual"))
+
+
 def can_prepare(s: dict) -> bool:
-    return (can_land(s) and (s.get("notify_kind") or "approve") == "approve"
-            and s.get("kind") not in ("branch", "unpushed", "virtual") and bool(s.get("branch"))
-            and not s.get("derived") and not s.get("virtual")
+    """An approval waiting for the lander."""
+    return (can_land(s) and (s.get("notify_kind") or "approve") == "approve" and landable_slice(s)
             and (s.get("notify") == "pending"
                  or (s.get("notify") == "sent" and (s.get("landing") or {}).get("state") == "queued")))
+
+
+def awaiting_review(s: dict) -> bool:
+    """A ready card the user may approve: its merge with main is worked out
+    before the click, so approving only pushes and merges."""
+    return s.get("status") == "ready" and not s.get("merged") and not s.get("landing") and landable_slice(s)
+
+
+def preparable(s: dict) -> bool:
+    return can_prepare(s) or awaiting_review(s)
 
 
 def pending_landing(s: dict) -> bool:
@@ -1589,8 +1607,10 @@ def landing_target(board: dict) -> tuple[Path, str, Path] | None:
 
 # Preparation never claims a notice. The extension can claim it while the
 # detached worker is looking ahead, and either runner can use the result.
+# The key names the commit being merged, not the approval, so a merge worked
+# out while the card was ready serves the approval of that same commit.
 def landing_key(s: dict) -> str:
-    identity = [s["id"], len(s.get("history") or []), approved_at(s), s.get("branch"), s.get("tip")]
+    identity = [s["id"], s.get("branch"), s.get("tip")]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
@@ -1615,25 +1635,35 @@ def land_env(prepared: str | None = None) -> dict:
     return env
 
 
-def prepare_ahead(repo: str, turn) -> None:
-    """Fill up to three slots across all runners on this board. The child
-    inherits just the slot and its locked result (stdout), never the turn or
-    board lock. Neither runner has to stay alive to deliver a result."""
+def prepare_ahead(repo: str, turn=None, tried: set[str] | None = None) -> list[subprocess.Popen]:
+    """Fill up to three slots across all runners on this board, approvals
+    first, then ready cards. The child inherits just the slot and its locked
+    result (stdout), never the turn or board lock. Neither runner has to stay
+    alive to deliver a result. With a turn, the approval at its head is
+    left to its lander; without one (prepare-landings), the head is read
+    from the landing lock without taking it. Keys in `tried` are left
+    alone, and the keys started are added. Returns the children started."""
+    started: list[subprocess.Popen] = []
     with contextlib.suppress(OSError):
-        head = os.pread(turn.fileno(), 64, 0)
-        if not head:
-            return
+        if turn is not None:
+            head = os.pread(turn.fileno(), 64, 0)
+            if not head:
+                return started
+        else:
+            lock = board_path(repo).with_suffix(".landing.lock")
+            head = lock.read_bytes()[:64] if lock.is_file() else b""
         board = load(repo)
         if not board:
-            return
-        queued = [s for s in board["slices"] if can_prepare(s) and landing_key(s).encode() != head]
+            return started
+        queued = [s for s in board["slices"]
+                  if preparable(s) and landing_key(s).encode() != head and landing_key(s) not in (tried or ())]
         if not queued or not (target := landing_target(board)) or not PREPARER.is_file():
-            return
+            return started
         checkout, bun, _ = target
         folder = prep_dir(repo)
         folder.mkdir(mode=0o700, exist_ok=True)
         origin = None
-        for s in sorted(queued, key=lambda s: approved_at(s) or ""):
+        for s in sorted(queued, key=lambda s: (not can_prepare(s), approved_at(s) or s.get("updated") or "")):
             key = landing_key(s)
             with (folder / key).open("a+b") as result:
                 try:
@@ -1641,16 +1671,21 @@ def prepare_ahead(repo: str, turn) -> None:
                 except BlockingIOError:
                     continue
                 if result.seek(0, os.SEEK_END):
-                    # Keep resolved commits across main advances. A clean
-                    # probe, unlike other skips, can become a conflict.
+                    # Keep resolved commits across main advances, and never
+                    # rerun a failed resolver. A clean probe can become a
+                    # conflict once main moves; any other skip (a busy slice)
+                    # is a cheap check worth repeating.
                     r = prep_result(result)
-                    if r.get("status") != "skipped" or r.get("reason") != "no conflicts" or not r.get("base"):
+                    if r.get("status") != "skipped":
                         continue
-                    if origin is None:
-                        branch = main_branch(checkout)
-                        origin = git(checkout, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}") or ""
-                    if not origin or origin == r["base"]:
-                        continue
+                    if r.get("reason") == "no conflicts":
+                        if not r.get("base"):
+                            continue
+                        if origin is None:
+                            branch = main_branch(checkout)
+                            origin = git(checkout, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}") or ""
+                        if not origin or origin == r["base"]:
+                            continue
                 for i in range(3):
                     with (folder / f"slot-{i}").open("a") as slot:
                         try:
@@ -1658,24 +1693,46 @@ def prepare_ahead(repo: str, turn) -> None:
                         except BlockingIOError:
                             continue
                         current = find(load(repo), s["id"])
-                        if not current or not can_prepare(current) or landing_key(current) != key:
+                        if not current or not preparable(current) or landing_key(current) != key:
                             break
                         # The turn can advance under a contending runner.
-                        if os.pread(turn.fileno(), 64, 0) != head:
-                            return
+                        if turn is not None and os.pread(turn.fileno(), 64, 0) != head:
+                            return started
                         result.truncate(0)
+                        if tried is not None:
+                            tried.add(key)
                         # Bound the resolver, allowing time for its TERM
                         # cleanup. Mark even empty output as attempted, and
                         # invalidate any JSON on nonzero exit. The shell alone
                         # holds the slot via stderr, not the resolver's children.
-                        subprocess.Popen(
+                        started.append(subprocess.Popen(
                             ["sh", "-c", 'echo; timeout -k 130s 35m "$@" 2>/dev/null || echo failed', "prepare",
                              bun, str(PREPARER), "--integration", str(checkout), "--slice", s["id"]],
                             cwd=checkout, env=land_env(), stdin=subprocess.DEVNULL, stdout=result,
-                            stderr=slot, start_new_session=True)
+                            stderr=slot, start_new_session=True))
                         break
                 else:
-                    return
+                    return started
+    return started
+
+
+def start_preparing(repo: str, board: dict) -> None:
+    """Work out ready cards' merges with main in the background (a card just
+    went ready, or main moved under them after a landing)."""
+    if any(map(awaiting_review, board["slices"])) and (target := landing_target(board)) and PREPARER.is_file():
+        detach([sys.executable, str(Path(__file__).resolve()), "--repo", repo, "prepare-landings"],
+               cwd=target[0], log=board_path(repo).with_suffix(".landing.log"))
+
+
+def cmd_prepare_landings(args) -> None:
+    """Prepare every approval and ready card's merge with main (prepare_ahead)
+    until nothing is left to start, waiting for each batch: a detached run
+    lives in its own service, whose children end with it."""
+    repo, _ = ctx(args)
+    tried: set[str] = set()
+    while started := prepare_ahead(repo, tried=tried):
+        for child in started:
+            child.wait()
 
 
 def begin_landing(repo: str, turn, s: dict, pending: bool = False) -> str | None:
@@ -1726,7 +1783,7 @@ def landing_turn(repo: str):
                 lock.truncate(0)
                 folder = prep_dir(repo)
                 if folder.is_dir():
-                    live = {landing_key(s) for s in load(repo)["slices"] if can_land(s)}
+                    live = {landing_key(s) for s in load(repo)["slices"] if can_land(s) or awaiting_review(s)}
                     for path in folder.iterdir():
                         if re.fullmatch("[0-9a-f]{64}", path.name) and path.name not in live:
                             path.unlink(missing_ok=True)
@@ -1839,6 +1896,8 @@ def record_landing(repo: str, cwd: Path, sid: str, r: dict) -> None:
         # A landed slice is retired, as after `verify merged`: its owner tab
         # closes once its agent is idle.
         record_closing(repo, board, landed)
+        # Main moved: recheck the ready cards' merges against it.
+        start_preparing(repo, board)
 
 
 def cmd_resume(args) -> None:
@@ -10484,6 +10543,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("land-pending", help="process outstanding notified slice approvals without an agent")
     p.set_defaults(fn=cmd_land_pending)
+
+    p = sub.add_parser("prepare-landings", help="work out the merge with main of every approval and ready card ahead of landing")
+    p.set_defaults(fn=cmd_prepare_landings)
 
     p = sub.add_parser("land-run", help="run the lander on an approved slice and record what it did (omp extension)")
     p.add_argument("slice")

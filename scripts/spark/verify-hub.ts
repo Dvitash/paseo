@@ -36,7 +36,7 @@ import {
   type Change,
   Watch,
   ago,
-  hasOpenAsks,
+  openAskLines,
   pruneBatch,
   scoped,
   seedActs,
@@ -1039,7 +1039,7 @@ export default function (pi) {
         if (!view) return;
         post(
           watch.read(snapshot(scoped(view, SIDE, sessionPath(ctx)), readSync()), Date.now(), {
-            openAsks: !SIDE && hasOpenAsks(readNotes()),
+            asks: SIDE ? [] : openAskLines(readNotes()),
           }),
         );
       } finally {

@@ -118,10 +118,11 @@ export interface Change {
   kind?: ChangeKind;
 }
 
-// True when the hub notes file has any substantive line under `## Open asks`.
-export function hasOpenAsks(notes: string | undefined): boolean {
-  if (!notes) return false;
+// The entries under `## Open asks` in the hub notes, lowercased.
+export function openAskLines(notes: string | undefined): string[] {
+  if (!notes) return [];
   const lines = notes.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/);
+  const asks: string[] = [];
   let inSection = false;
   for (const raw of lines) {
     const line = raw.trim();
@@ -132,10 +133,17 @@ export function hasOpenAsks(notes: string | undefined): boolean {
     }
     if (!inSection || !line) continue;
     const body = line.replace(/^[-*]\s*/, "").trim();
-    if (body && !/^\(?none\)?$/i.test(body)) return true;
+    if (body && !/^\(?none\)?$/i.test(body)) asks.push(body.toLowerCase());
   }
-  return false;
+  return asks;
 }
+
+// Whether an open ask waits on this slice: it names the slice's id or title.
+const waitsOn = (asks: string[], id: string, title: string) => {
+  const i = id.toLowerCase();
+  const t = title.toLowerCase();
+  return asks.some((a) => a.includes(i) || (t.length >= 6 && a.includes(t)));
+};
 
 // A card at the user's checking stage (the judge runs, or it waits for them):
 // nothing on it is the orchestrator's to raise.
@@ -174,7 +182,8 @@ export function pruneBatch(batch: Change[], cur: Snap | undefined): Change[] {
 }
 
 export interface ReadOptions {
-  openAsks?: boolean;
+  // openAskLines of the hub notes: a landing wakes the orchestrator only when one names the slice.
+  asks?: string[];
 }
 
 const clip = (s: string, n: number) => {
@@ -293,13 +302,13 @@ export function changes(prev: Snap, cur: Snap, opts?: ReadOptions): Change[] {
     if (slice && !checking(slice[1]))
       note(`Spawn "${sp.title}" started slice ${slice[0]} (${slice[1].title}).`);
   }
-  const wakeOnLanded = !!opts?.openAsks;
+  const asks = opts?.asks ?? [];
   for (const [id, c] of cur.slices) {
     const p = prev.slices.get(id);
     if (!p || checking(c)) continue;
     const name = named(id, c);
     if ((c.merged && !p.merged) || (c.landing === "landed" && p.landing !== "landed")) {
-      note(`${name} landed.`, wakeOnLanded, id, "landed");
+      note(`${name} landed.`, waitsOn(asks, id, c.title), id, "landed");
     } else if (c.landing === "needs-agent" && p.landing !== "needs-agent") {
       note(`${name} stopped landing${c.reason ? `: ${c.reason}` : ""}.`, true, id, "landing");
     } else if (c.status !== p.status) {
