@@ -1,6 +1,8 @@
 """`ready`'s media check in spark/verify: a slice whose diff against its base
 changes UI needs a story, one that adds sounds needs clips, unless
---no-media gives a reason; other changes are not checked.
+--no-media gives a reason; other changes are not checked. A spawned worker's
+card (one with a request) also needs a passing `verify checked` run on its
+committed tip, and any committed conflict with main refuses `ready`.
 
 Each test gets a private HOME and TERN_WORKTREES with one repository,
 ~/Games/demo, and one slice worktree, ~/worktrees/demo/menu.
@@ -59,6 +61,32 @@ class Media(unittest.TestCase):
 
     def card(self):
         return json.loads((self.media / "verify.json").read_text())["slices"][0]
+
+    def spawn_card(self):
+        """Mark the card as a spawned worker's: it carries the request it was spawned with."""
+        path = self.media / "verify.json"
+        data = json.loads(path.read_text())
+        data["slices"][0]["request"] = "Show prices in coins in the shop"
+        path.write_text(json.dumps(data))
+
+    def checked(self, *command):
+        return self.verify("checked", "menu", "--", *command, check=False)
+
+    def passes(self):
+        """A real check: the committed content of the file is what the slice set out to write."""
+        return (sys.executable, "-c",
+                "import subprocess; assert subprocess.check_output(['git', 'show', 'HEAD:src/server/Spawn.luau']) "
+                "== b'return 1\\n'")
+
+    def fails(self):
+        """A real check that fails: the tip commit changes the file, so the diff is not empty."""
+        return ("git", "diff", "--exit-code", "HEAD~1", "HEAD", "--", "src/server/Spawn.luau")
+
+    def assert_refused(self, *extra):
+        r = self.verify("ready", *CARD, *extra, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.card()["status"], "working")
+        return r
 
     def wav(self):
         path = os.path.join(self.home, "jump.wav")
@@ -179,6 +207,86 @@ class Media(unittest.TestCase):
         Path(self.wt, "places/main.carbon.data/Workspace.json").write_text('{"captured": true}\n')
         Path(self.wt, ".agents/local/notes.txt").write_text("y\n")
         Path(self.wt, "scratch.txt").write_text("z\n")
+        self.verify("ready", *CARD)
+        self.assertEqual(self.card()["status"], "ready")
+
+    def test_spawned_card_without_a_check_is_refused(self):
+        self.spawn_card()
+        self.commit({"src/server/Spawn.luau": "return 1\n"})
+        r = self.assert_refused()
+        self.assertIn("verify checked", r.stderr)
+        # --no-media skips media only, never the check.
+        self.assert_refused("--no-media", "server-only fix")
+
+    def test_spawned_card_with_a_failed_check_is_refused(self):
+        self.spawn_card()
+        self.commit({"src/server/Spawn.luau": "return 2\n"})
+        self.assertNotEqual(self.checked(*self.passes()).returncode, 0)
+        self.assert_refused()
+        self.assert_refused("--no-media", "server-only fix")
+
+    def test_spawned_card_with_a_passing_check_is_ready(self):
+        self.spawn_card()
+        self.commit({"src/server/Spawn.luau": "return 1\n"})
+        self.assertEqual(self.checked(*self.passes()).returncode, 0)
+        self.verify("ready", *CARD)
+        self.assertEqual(self.card()["status"], "ready")
+
+    def test_passing_check_still_needs_media_or_no_media(self):
+        self.spawn_card()
+        self.commit({"src/ui/Shop.luau": "return {}\n", "src/server/Spawn.luau": "return 1\n"})
+        self.assertEqual(self.checked(*self.passes()).returncode, 0)
+        r = self.assert_refused()
+        self.assertIn("src/ui/Shop.luau", r.stderr)
+        self.verify("ready", *CARD, "--no-media", "data refactor, nothing looks different")
+        self.assertEqual(self.card()["status"], "ready")
+        self.assertEqual(self.card()["no_media"], "data refactor, nothing looks different")
+
+    def test_check_goes_stale_when_a_commit_follows_it(self):
+        self.spawn_card()
+        self.commit({"src/server/Spawn.luau": "return 1\n"})
+        self.assertEqual(self.checked(*self.passes()).returncode, 0)
+        self.commit({"src/server/Other.luau": "return 3\n"})
+        self.assert_refused()
+        self.assert_refused("--no-media", "server-only fix")
+        # Checking the new tip makes it ready again.
+        self.assertEqual(self.checked(*self.passes()).returncode, 0)
+        self.verify("ready", *CARD)
+        self.assertEqual(self.card()["status"], "ready")
+
+    def test_failing_rerun_replaces_an_earlier_pass(self):
+        self.spawn_card()
+        self.commit({"src/server/Spawn.luau": "return 1\n"})
+        self.assertEqual(self.checked(*self.passes()).returncode, 0)
+        self.assertNotEqual(self.checked(*self.fails()).returncode, 0)
+        self.assert_refused()
+        self.assert_refused("--no-media", "server-only fix")
+
+    def test_unspawned_card_needs_no_check(self):
+        self.commit({"src/server/Spawn.luau": "return 1\n"})
+        self.verify("ready", *CARD)
+        self.assertEqual(self.card()["status"], "ready")
+
+    def test_committed_conflict_with_main_is_refused_before_ready(self):
+        # Neither side is spawned: a card that conflicts with main is not reviewable.
+        Path(self.main, "src").mkdir()
+        Path(self.main, "src", "Spawn.luau").write_text("return 'main'\n")
+        self.git(self.main, "add", "-A")
+        self.git(self.main, "commit", "-q", "-m", "main spawn")
+        self.commit({"src/Spawn.luau": "return 'slice'\n"})
+        r = self.verify("ready", *CARD, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("conflict", r.stderr.lower())
+        self.assertIn("src/Spawn.luau", r.stderr)
+        self.assertEqual(self.card()["status"], "working")
+        r = self.verify("ready", *CARD, "--no-media", "server-only fix", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.card()["status"], "working")
+        # Merging main and resolving the conflict makes the card reviewable.
+        subprocess.run(["git", "-C", self.wt, "merge", "main"], env=self.env, capture_output=True)
+        Path(self.wt, "src", "Spawn.luau").write_text("return 'both'\n")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "commit", "-q", "-m", "resolve")
         self.verify("ready", *CARD)
         self.assertEqual(self.card()["status"], "ready")
 

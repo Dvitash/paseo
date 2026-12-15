@@ -83,12 +83,12 @@ available subscriptions for the task. Pick a provider and model in the New slice
 override it, or use `verify spawn --provider PROVIDER --model MODEL`. This doesn't change
 the orchestrator or existing chats. Installations without the OMP slice router use the OMP default.
 
-With Jev installed, `verify ready` puts the card in **Checking** under In progress.
-Jev screens text submissions. A tool-free vision model checks screenshots, video stills
-and anything Jev flags against the request, committed changes and recent check results.
-If it finds a concrete problem, the posting command tells the worker what to fix.
-If the reviewer is unavailable, the card shows **Blocked** until the worker retries.
-Only a pass moves it to **Ready**. Checking and Ready never wake the orchestrator.
+After committing, workers run `verify checked SLICE -- COMMAND [ARGS...]` in the
+slice worktree with the relevant tests or build. A failed rerun or new commit
+invalidates the pass. Compare the result and proof with each requested outcome
+before using `verify ready` or `verify_capture`. **Checking** checks the revision,
+merge conflicts and required media locally. No model reviews the submission.
+Checking and Ready never wake the orchestrator.
 Use **Needs changes** to send a Ready card back yourself.
 
 The Spark launcher needs `cc` to build its Linux signal guard on first use. New OMP sessions

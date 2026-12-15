@@ -237,6 +237,8 @@ class SliceStatus(unittest.TestCase):
         now = datetime.now(timezone.utc)
         owner.write_text(json.dumps({"type": "session", "timestamp": self.iso(now - timedelta(hours=1))}) + "\n")
         self.env["PI_SESSION_FILE"] = str(owner)
+        self.verify("start", "-t", "Lane lamps", cwd=wt)
+        self.verify("checked", "s2", "--", "git", "diff", "--check", "main...HEAD", cwd=wt)
         self.verify("ready", "-t", "Lane lamps", "-c", "Lamps light the lanes", "--test", "Walk the lanes", cwd=wt)
         del self.env["PI_SESSION_FILE"]
         path = Path(self.media, "verify.json")
@@ -276,6 +278,8 @@ class SliceStatus(unittest.TestCase):
         now = datetime.now(timezone.utc)
         owner.write_text(json.dumps({"type": "session", "timestamp": self.iso(now - timedelta(hours=1))}) + "\n")
         self.env["PI_SESSION_FILE"] = str(owner)
+        self.verify("start", "-t", "Map concepts", cwd=wt)
+        self.verify("checked", "s2", "--", "git", "diff", "--check", "main...HEAD", cwd=wt)
         self.verify("ready", "-t", "Map concepts", "-c", "Three map concepts", "--test", "Pick one", cwd=wt)
         del self.env["PI_SESSION_FILE"]
         path = Path(self.media, "verify.json")
