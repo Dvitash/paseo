@@ -35,6 +35,8 @@ use crate::style::{
     SOFT, icon, provider_icon, px, radius_px, space_px, spinner, text_px,
 };
 
+gpui::actions!(paseo, [OpenModelPicker]);
+
 const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /skills";
 const MAX_WIDTH: f32 = 820.;
 const TEXT_SIZE: f32 = 16.;
@@ -1092,6 +1094,19 @@ pub(crate) trait PickerHost: Sized + 'static {
         cx.notify();
     }
 
+    fn toggle_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .menus()
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.menu == Menu::Model)
+        {
+            self.close_picker(window, cx);
+        } else {
+            self.open_picker(Menu::Model, window, cx);
+        }
+    }
+
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menus_mut().picker = None;
         self.menus()
@@ -1944,6 +1959,10 @@ impl Render for Composer {
                 this.complete(false, window, cx)
             }))
             .capture_action(cx.listener(Self::cycle_mode))
+            .on_action(cx.listener(|this, _: &OpenModelPicker, window, cx| {
+                cx.stop_propagation();
+                this.toggle_model_picker(window, cx);
+            }))
             .capture_action(
                 cx.listener(|this, _: &input::Escape, window, cx| this.escape(window, cx)),
             )

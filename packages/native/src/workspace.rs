@@ -80,6 +80,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewWorkspace, Some("!Terminal")),
         KeyBinding::new("ctrl-l", FocusComposer, Some("!Terminal")),
+        KeyBinding::new("alt-p", crate::composer::OpenModelPicker, Some("!Terminal")),
         KeyBinding::new("ctrl-,", Settings, None),
         KeyBinding::new("ctrl-shift-h", History, None),
         KeyBinding::new("ctrl-shift-e", ToggleExplorer, None),
