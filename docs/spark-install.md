@@ -83,6 +83,14 @@ available subscriptions for the task. Pick a provider and model in the New slice
 override it, or use `verify spawn --provider PROVIDER --model MODEL`. This doesn't change
 the orchestrator or existing chats. Installations without the OMP slice router use the OMP default.
 
+With Jev installed, `verify ready` puts the card in **Checking** under In progress.
+Jev screens text submissions. A tool-free vision model checks screenshots, video stills
+and anything Jev flags against the request, committed changes and recent check results.
+If it finds a concrete problem, the posting command tells the worker what to fix.
+If the reviewer is unavailable, the card shows **Blocked** until the worker retries.
+Only a pass moves it to **Ready**. Checking and Ready never wake the orchestrator.
+Use **Needs changes** to send a Ready card back yourself.
+
 The Spark launcher needs `cc` to build its Linux signal guard on first use. New OMP sessions
 block accidental `kill` and `pkill` commands against the agent, its parents and peer agents.
 Use the job handle to stop a child. This is not a sandbox: static binaries and programs that

@@ -39,27 +39,38 @@ function started(...cards: Card[]) {
   return w;
 }
 
+// Status history from the range-gun-racks resubmission on Dec 15.
+test("a submitted card never starts a review turn, even on startup or a later reminder", () => {
+  const id = "range-gun-racks";
+  const submitted = board(card(id, "checking", { updated: "2026-12-15T13:20:03+00:00" }));
+  const ready = board(card(id, "ready", { updated: "2026-12-15T13:20:05+00:00" }));
+  const start = Date.parse("2026-12-15T13:20:03Z");
+  const watch = new Watch();
+  expect(watch.read(submitted, start)).toEqual([]);
+  expect(watch.read(ready, start + 2_000)).toEqual([]);
+  expect(watch.remind(start + 2 * REMIND_MS)).toEqual([]);
+  expect(new Watch().read(ready, start + 2 * REMIND_MS)).toEqual([]);
+});
+
 describe("seen once, never handled", () => {
-  test("a ready card nobody opens is raised again after REMIND_MS, saying how long it waited", () => {
+  test("a blocked card nobody opens is raised again after REMIND_MS, saying how long it waited", () => {
     const w = started(card("a", "working"));
-    const [note] = w.read(board(card("a", "ready")), T0 + MIN);
+    const [note] = w.read(board(card("a", "blocked")), T0 + MIN);
     expect(note).toEqual({
-      text: "a (A) is ready for the user to check.",
+      text: "a (A) is blocked.",
       act: true,
       slice: "a",
-      kind: "ready",
+      kind: "blocked",
     });
     expect(w.remind(T0 + MIN + REMIND_MS - 1)).toEqual([]);
     const [again] = w.remind(T0 + MIN + REMIND_MS);
     expect(again.act).toBe(true);
-    expect(again.text).toContain(
-      "a (A) has waited 5m ready for checking, and nobody has opened it",
-    );
+    expect(again.text).toContain("a (A) has waited 5m blocked, and nobody has opened it");
   });
 
   test("a waiting card that leaves the board stops being reminded", () => {
     const w = started(card("unpushed-main-eff3e08", "working"));
-    w.read(board(card("unpushed-main-eff3e08", "ready")), T0 + MIN);
+    w.read(board(card("unpushed-main-eff3e08", "blocked")), T0 + MIN);
     w.read(board(), T0 + 2 * MIN);
     expect(w.remind(T0 + MIN + 3 * REMIND_MS)).toEqual([]);
   });
@@ -91,32 +102,32 @@ describe("seen once, never handled", () => {
 
   test("a reminder goes out once per interval, not on every poll", () => {
     const w = started(card("a", "working"));
-    w.read(board(card("a", "ready")), T0);
+    w.read(board(card("a", "blocked")), T0);
     const polls = [];
     for (let t = T0; t <= T0 + 2 * REMIND_MS + 10_000; t += 3_000) polls.push(...w.remind(t));
     expect(texts(polls).map((t) => t.split(",")[0])).toEqual([
-      "a (A) has waited 5m ready for checking",
-      "a (A) has waited 10m ready for checking",
+      "a (A) has waited 5m blocked",
+      "a (A) has waited 10m blocked",
     ]);
   });
 
-  test("acted on since the note: no reminder, even while the card stays ready for the user", () => {
+  test("acted on since the note: no reminder, even while the card stays blocked for the user", () => {
     const w = started(card("a", "working"));
-    w.read(board(card("a", "ready")), T0);
+    w.read(board(card("a", "blocked")), T0);
     w.acted("a", T0 + MIN);
     expect(w.remind(T0 + REMIND_MS)).toEqual([]);
     expect(w.remind(T0 + 10 * REMIND_MS)).toEqual([]);
   });
 
-  test("an act before the note does not count, and a card that turns ready again starts over", () => {
+  test("an act before the note does not count, and a card that turns blocked again starts over", () => {
     const w = started(card("a", "working"));
     w.acted("a", T0 - MIN);
-    w.read(board(card("a", "ready")), T0);
+    w.read(board(card("a", "blocked")), T0);
     expect(w.remind(T0 + REMIND_MS)).toHaveLength(1);
     w.acted("a", T0 + REMIND_MS + 1);
-    // Sent back, reworked, ready again: a new note, so a new wait.
+    // Unblocked, working, blocked again: a new note, so a new wait.
     w.read(board(card("a", "working")), T0 + 2 * REMIND_MS);
-    w.read(board(card("a", "ready")), T0 + 3 * REMIND_MS);
+    w.read(board(card("a", "blocked")), T0 + 3 * REMIND_MS);
     expect(w.remind(T0 + 4 * REMIND_MS)).toHaveLength(1);
   });
 });
@@ -138,12 +149,12 @@ describe("stuck approvals", () => {
 });
 
 describe("cards already waiting at the first read", () => {
-  test("one turn-starting note lists every waiting card; working and asking cards are left out", () => {
+  test("one turn-starting note lists every waiting card; working, asking and ready cards are left out", () => {
     const w = new Watch();
     const found = w.read(
       board(
         card("r", "ready", { updated: iso(T0 - 30 * MIN) }),
-        card("b", "blocked", { note: "needs a key" }),
+        card("b", "blocked", { note: "needs a key", updated: iso(T0 - 30 * MIN) }),
         card("f", "failed"),
         card("l", "approved", { landing: { state: "needs-agent", reason: "tests failed" } }),
         card("s", "approved", { stuck: true, stuck_for: 900 }),
@@ -158,8 +169,7 @@ describe("cards already waiting at the first read", () => {
     expect(found[0].act).toBe(true);
     expect(found[0].text.split("\n")).toEqual([
       "Waiting when I started:",
-      "  - r (R): ready for checking, waiting 30m",
-      "  - b (B): blocked: needs a key, waiting 1m",
+      "  - b (B): blocked: needs a key, waiting 30m",
       "  - f (F): failed, waiting 1m",
       "  - l (L): stopped landing: tests failed, waiting 1m",
       "  - s (S): stuck: approved 15m ago and still not in main; landing not started, waiting 1m",
@@ -167,9 +177,7 @@ describe("cards already waiting at the first read", () => {
       "  - x (X): its agent ended its turn 4m ago without posting ready, blocked or failed, and its session sits idle with nothing to wake it, waiting 1m",
     ]);
     // Its wait runs from when the card went up: the reminder says so.
-    expect(texts(w.remind(T0 + REMIND_MS))[0]).toStartWith(
-      "r (R) has waited 35m ready for checking",
-    );
+    expect(texts(w.remind(T0 + REMIND_MS))[0]).toStartWith("b (B) has waited 35m blocked");
   });
 
   test("a card the orchestrator handled before it restarted is listed, starts no turn and gets no reminder", () => {
@@ -203,7 +211,7 @@ describe("cards already waiting at the first read", () => {
         message: { role: "toolResult", toolCallId: "c2", toolName: "hub_message", isError: true },
       },
     ]);
-    const [note] = w.read(board(card("r", "ready", { updated: iso(T0 - 10 * MIN) })), T0);
+    const [note] = w.read(board(card("r", "blocked", { updated: iso(T0 - 10 * MIN) })), T0);
     expect(note.act).toBe(false);
     expect(note.text).toContain("you acted on it since");
     expect(w.remind(T0 + 3 * REMIND_MS)).toEqual([]);
@@ -238,13 +246,13 @@ describe("cards already waiting at the first read", () => {
   test("a slice first seen later raises its own note when it already waits", () => {
     const w = started(card("a", "working"));
     expect(
-      w.read(board(card("a", "working"), card("n", "ready"), card("m", "working")), T0 + MIN),
+      w.read(board(card("a", "working"), card("n", "blocked"), card("m", "working")), T0 + MIN),
     ).toEqual([
       {
-        text: "New on the board and already waiting: n (N): ready for checking, waiting 1m.",
+        text: "New on the board and already waiting: n (N): blocked, waiting 1m.",
         act: true,
         slice: "n",
-        kind: "ready",
+        kind: "blocked",
       },
     ]);
     expect(w.remind(T0 + MIN + REMIND_MS)).toHaveLength(1);
@@ -384,16 +392,16 @@ describe("landed wake gating and batch pruning", () => {
     expect(wake).toEqual({ text: "a (A) landed.", act: true, slice: "a", kind: "landed" });
   });
 
-  test("pruneBatch drops ready/blocked/landing notes resolved before flush", () => {
+  test("pruneBatch drops blocked/failed/landing notes resolved before flush", () => {
     const w = started(card("r", "working"), card("b", "working"), card("k", "working"));
     const batch = w.read(
-      board(card("r", "ready"), card("b", "blocked", { note: "x" }), card("k", "ready")),
+      board(card("r", "failed"), card("b", "blocked", { note: "x" }), card("k", "blocked")),
       T0 + MIN,
     );
-    // Before BATCH_MS elapses, user approves `r` and unblocks `b`; `k` stays ready.
-    const latest = board(card("r", "approved"), card("b", "working"), card("k", "ready"));
+    // Before BATCH_MS elapses, `r` is dropped back to work and `b` unblocks; `k` stays blocked.
+    const latest = board(card("r", "working"), card("b", "working"), card("k", "blocked"));
     const pruned = pruneBatch(batch, latest);
-    expect(texts(pruned)).toEqual(["k (K) is ready for the user to check."]);
+    expect(texts(pruned)).toEqual(["k (K) is blocked."]);
   });
 });
 

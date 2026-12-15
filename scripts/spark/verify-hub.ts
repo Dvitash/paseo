@@ -5,20 +5,23 @@
 // - Before each prompt it adds a fresh `verify hub-digest` of the board to the
 //   context (hidden from the transcript), so the model always sees the board
 //   as it is now.
-// - A watcher posts one note per batch of board changes: a slice ready,
-//   blocked, failed, asking the user a question, approved, landed, stopped
-//   landing, stalled, stopped (its agent ended its turn without posting),
-//   stuck (approved, not in main) or failing to merge main, and a board spawn
-//   that became a slice. A batch with a slice that needs someone, or one that
+// - A watcher posts one note per batch of board changes: a slice blocked,
+//   failed, asking the user a question, approved, landed, stopped landing,
+//   stalled, stopped (its agent ended its turn without posting), stuck
+//   (approved, not in main) or failing to merge main, and a board spawn that
+//   became a slice. A batch with a slice that needs someone, or one that
 //   landed (work may wait on it), starts a turn, so the orchestrator acts on
-//   it without being asked. The first read raises every card already waiting
-//   ("Waiting when I started"), and a card that needs the orchestrator and
-//   that it has not acted on since the note is raised again every REMIND_MS
-//   (hub-watch.ts decides all of it).
+//   it without being asked. A slice checking or ready for the user raises
+//   nothing: the orchestrator coordinates work and never judges or sends it
+//   back. The first read raises every card already waiting ("Waiting when I
+//   started"), and a blocked, failed or stopped-landing card that it has not
+//   acted on since the note is raised again every REMIND_MS (hub-watch.ts
+//   decides all of it).
 // - Tools let it read the board and slices and act through the `verify` CLI
-//   next to this file: message a slice agent, send feedback, answer a pick
-//   the user chose, spawn a slice, approve (which lands), drop, run quick
-//   actions, reopen a closed session.
+//   next to this file: message a slice agent, answer a pick the user chose,
+//   spawn a slice, approve (which lands), drop, run quick actions, reopen a
+//   closed session. verify runs with VERIFY_HUB_COORDINATOR=1 so it reports
+//   every status, checking and ready included.
 // Main session only: subagents it starts get none of this.
 // @ts-nocheck
 
@@ -103,8 +106,16 @@ interface Run {
 
 function run(args: string[], timeout = 30_000): Promise<Run> {
   const { promise, resolve } = Promise.withResolvers<Run>();
-  execFile(VERIFY, args, { timeout, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) =>
-    resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr || err?.message || "") }),
+  execFile(
+    VERIFY,
+    args,
+    {
+      timeout,
+      maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, VERIFY_HUB_COORDINATOR: "1" },
+    },
+    (err, stdout, stderr) =>
+      resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr || err?.message || "") }),
   );
   return promise;
 }
@@ -533,7 +544,6 @@ export default function (pi) {
   const SLICE_WRITES: Record<string, true> = {
     hub_model: true,
     hub_message: true,
-    hub_feedback: true,
     hub_approve: true,
     hub_pick: true,
     hub_drop: true,
@@ -716,7 +726,7 @@ export default function (pi) {
       name: "hub_message",
       label: "Hub message",
       description:
-        "Send a message to a slice's agent without changing its status. Its owner session gets it within seconds (folded into a running turn, or starting one) and relays it to the slice's subagent when one builds it. Use to steer, unblock, answer, or ask for status. To ask a ready slice for changes (new variations, fixes, a different take), use hub_feedback instead, so its card goes back to In progress.",
+        "Steer, unblock or ask a working slice for status. This starts or steers its owner's turn. Checking and Ready cards are closed to orchestrator messages. Only the user can send one back with Needs changes.",
       parameters: z.object({
         slice: z.string().describe("slice id"),
         text: z.string().describe("the message, written to the slice agent"),
@@ -735,31 +745,6 @@ export default function (pi) {
           params.text,
         ]);
         return text(`Queued for ${params.slice}'s agent.\n${out.trim()}`);
-      },
-    });
-
-    register({
-      name: "hub_feedback",
-      label: "Hub feedback",
-      description:
-        "Send changes back on a slice that is ready for checking: the card returns to working and its agent gets the text as the user's requested changes. For a working or blocked slice use hub_message instead.",
-      parameters: z.object({
-        slice: z.string().describe("slice id"),
-        text: z.string().describe("what should change"),
-      }),
-      loadMode: "essential",
-      approval: "write",
-      async execute(_id, params) {
-        const out = await verify([
-          "feedback",
-          "--notify",
-          "--repo",
-          REPO,
-          "--",
-          params.slice,
-          params.text,
-        ]);
-        return text(out.trim() || `Sent ${params.slice} back with feedback.`);
       },
     });
 
@@ -927,7 +912,7 @@ export default function (pi) {
       name: "hub_approve",
       label: "Hub approve",
       description:
-        "Approve a ready slice exactly as the board's Approve button does: its owner session lands it (with every unmerged slice it stacks on) into the integration branch by the repo's land mode. Use it when the user asks you to approve, or when a standing instruction from the user covers this slice and you have checked it (hub_slice, its images and checks).",
+        "Approve a ready slice exactly as the board's Approve button does: its owner session lands it (with every unmerged slice it stacks on) into the integration branch by the repo's land mode. Use it when the user asks you to approve, or when a standing instruction from the user covers this slice.",
       parameters: z.object({
         slice: z.string().describe("slice id"),
         note: z.string().optional().describe("optional note recorded with the approval"),
@@ -989,6 +974,8 @@ export default function (pi) {
         const view = await boardView();
         const s = view?.slices?.find((v) => v.id === params.slice);
         if (!s) throw new Error(`no slice ${params.slice} on the ${REPO} board`);
+        if (s.status === "ready" || s.status === "checking")
+          throw new Error("Leave submitted cards to the user.");
         if (s.paseo_managed || s.recovery)
           throw new Error(
             "Paseo owns this session. Do not retry or replace it; only the user may continue it.",
@@ -1027,7 +1014,7 @@ export default function (pi) {
             lines.length === 1
               ? `Verify board: ${lines[0]}`
               : `Verify board:\n${lines.map((l) => `- ${l}`).join("\n")}`;
-          // A slice that needs someone (ready, blocked, failed, stalled, stopped
+          // A slice that needs someone (blocked, failed, stalled, stopped
           // landing) starts a turn so the orchestrator acts on it unasked, and
           // so does a landing when notes.md has an Open ask waiting on it.
           pi.sendMessage(

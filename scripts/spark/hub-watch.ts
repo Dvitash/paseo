@@ -3,15 +3,16 @@
 // Pure: it takes board reads, the hub's acts and a clock, and returns notes,
 // so tests/hub-watch.test.ts drives it with snapshots and made-up times.
 
-// A card that needs the orchestrator (ready, blocked, failed, stopped landing)
-// and that it has not acted on since the note is raised again this often.
+// A card that needs the orchestrator (blocked, failed, stopped landing) and
+// that it has not acted on since the note is raised again this often. A card
+// that is checking or ready is the user's: it raises nothing and is never
+// reminded. The orchestrator coordinates the work; it does not judge it.
 export const REMIND_MS = 5 * 60_000;
 
 // The hub tools that count as acting on a slice: each names it in `slice`.
 export const ACTS: Record<string, true> = {
   hub_slice: true,
   hub_approve: true,
-  hub_feedback: true,
   hub_message: true,
   hub_pick: true,
   hub_drop: true,
@@ -100,7 +101,6 @@ export interface Snap {
 
 // `act`: the note starts an orchestrator turn.
 export type ChangeKind =
-  | "ready"
   | "blocked"
   | "failed"
   | "landing"
@@ -137,16 +137,18 @@ export function hasOpenAsks(notes: string | undefined): boolean {
   return false;
 }
 
+// A card at the user's checking stage (the judge runs, or it waits for them):
+// nothing on it is the orchestrator's to raise.
+const checking = (c: { status: string }) => c.status === "checking" || c.status === "ready";
+
 // Drops queued notes that are already stale against the latest snapshot `cur`
-// (e.g. a card turned ready, then the user approved it before BATCH_MS elapsed).
+// (e.g. a card turned blocked, then its agent got going again before BATCH_MS elapsed).
 export function pruneBatch(batch: Change[], cur: Snap | undefined): Change[] {
   if (!cur) return batch;
   return batch.filter((c) => {
     if (!c.slice || !c.kind) return true;
     const s = cur.slices.get(c.slice);
     switch (c.kind) {
-      case "ready":
-        return !!s && !s.merged && s.status === "ready";
       case "blocked":
         return !!s && !s.merged && s.status === "blocked";
       case "failed":
@@ -162,9 +164,9 @@ export function pruneBatch(batch: Change[], cur: Snap | undefined): Change[] {
       case "asking":
         return !!s && !s.merged && s.status === "asking";
       case "form":
-        return !!s && !s.merged && !!s.form;
+        return !!s && !s.merged && !!s.form && !checking(s);
       case "sync":
-        return !!s && !s.merged && !!s.sync;
+        return !!s && !s.merged && !!s.sync && !checking(s);
       default:
         return true;
     }
@@ -249,11 +251,11 @@ export function snapshot(view: BoardView | undefined, sync?: Record<string, Sync
 const named = (id: string, c: SliceSnap) => `${id} (${c.title})`;
 
 // What a card waits on the orchestrator for, by priority; none for a card that
-// is the user's (asking, approved and landing) or still at work.
+// is the user's (asking, checking, ready, approved and landing) or still at work.
 function need(c: SliceSnap): string | undefined {
-  if (c.merged) return undefined;
+  if (c.merged || checking(c)) return undefined;
   if (c.landing === "needs-agent") return "landing";
-  if (["ready", "blocked", "failed"].includes(c.status)) return c.status;
+  if (["blocked", "failed"].includes(c.status)) return c.status;
   return undefined;
 }
 
@@ -265,12 +267,12 @@ const stoppedText = (c: SliceSnap) =>
 
 // Why a card first seen in this state waits on someone, or undefined.
 function waiting(c: SliceSnap): string | undefined {
+  if (checking(c)) return undefined;
   const why: string[] = [];
   if (c.landing === "needs-agent" && !c.merged)
     why.push(`stopped landing${c.reason ? `: ${c.reason}` : ""}`);
   if (c.stuck != null) why.push(stuckText(c));
-  if (c.status === "ready") why.push("ready for checking");
-  else if (c.status === "blocked") why.push(`blocked${c.note ? `: ${c.note}` : ""}`);
+  if (c.status === "blocked") why.push(`blocked${c.note ? `: ${c.note}` : ""}`);
   else if (c.status === "failed") why.push(`failed${c.note ? `: ${c.note}` : ""}`);
   if (c.closed) why.push(`session closed: ${c.closed}`);
   else if (c.stopped != null) why.push(stoppedText(c));
@@ -288,20 +290,20 @@ export function changes(prev: Snap, cur: Snap, opts?: ReadOptions): Change[] {
   for (const [sid, sp] of prev.spawns) {
     if (cur.spawns.has(sid) || sp.pane == null) continue;
     const slice = [...cur.slices].find(([, c]) => c.pane === sp.pane);
-    if (slice) note(`Spawn "${sp.title}" started slice ${slice[0]} (${slice[1].title}).`);
+    if (slice && !checking(slice[1]))
+      note(`Spawn "${sp.title}" started slice ${slice[0]} (${slice[1].title}).`);
   }
   const wakeOnLanded = !!opts?.openAsks;
   for (const [id, c] of cur.slices) {
     const p = prev.slices.get(id);
-    if (!p) continue;
+    if (!p || checking(c)) continue;
     const name = named(id, c);
     if ((c.merged && !p.merged) || (c.landing === "landed" && p.landing !== "landed")) {
       note(`${name} landed.`, wakeOnLanded, id, "landed");
     } else if (c.landing === "needs-agent" && p.landing !== "needs-agent") {
       note(`${name} stopped landing${c.reason ? `: ${c.reason}` : ""}.`, true, id, "landing");
     } else if (c.status !== p.status) {
-      if (c.status === "ready") note(`${name} is ready for the user to check.`, true, id, "ready");
-      else if (c.status === "blocked")
+      if (c.status === "blocked")
         note(`${name} is blocked${c.note ? `: ${c.note}` : ""}.`, true, id, "blocked");
       else if (c.status === "failed")
         note(`${name} failed${c.note ? `: ${c.note}` : ""}.`, true, id, "failed");
@@ -335,7 +337,7 @@ export function changes(prev: Snap, cur: Snap, opts?: ReadOptions): Change[] {
       );
     } else if (c.stale && !p.stale)
       note(`${name} has stalled: no activity for a while.`, true, id, "stale");
-    if (c.form && c.form !== p.form) {
+    if (c.form && (c.form !== p.form || checking(p))) {
       note(
         `${name} waits on a question form in its own tab, which the user does not watch: "${c.form}"${c.formMore ? ` (${c.formMore})` : ""}. The board shows it under Needs you, with a button that opens that tab. Tell the user what it asks, now. It reads no hub_message until the form is answered there.`,
         true,
@@ -343,7 +345,7 @@ export function changes(prev: Snap, cur: Snap, opts?: ReadOptions): Change[] {
         "form",
       );
     }
-    if (c.sync && c.sync !== p.sync) {
+    if (c.sync && (c.sync !== p.sync || checking(p))) {
       note(
         `Main did not merge into ${name}: ${c.syncText}. Message only that slice (hub_message) to merge main and fix it.`,
         true,
@@ -444,14 +446,9 @@ export class Watch {
       if (this.handled(id, w) || now - w.last < REMIND_MS) continue;
       w.last = now;
       const c = this.prev?.slices.get(id);
-      const state =
-        w.need === "landing"
-          ? "with its landing stopped"
-          : w.need === "ready"
-            ? "ready for checking"
-            : w.need;
+      const state = w.need === "landing" ? "with its landing stopped" : w.need;
       out.push({
-        text: `${c ? named(id, c) : id} has waited ${ago((now - w.since) / 1000)} ${state}, and nobody has opened it since the note: no hub_slice, hub_message, hub_feedback, hub_approve, hub_pick or hub_drop on it. Handle it now.`,
+        text: `${c ? named(id, c) : id} has waited ${ago((now - w.since) / 1000)} ${state}, and nobody has opened it since the note: no hub_slice, hub_message, hub_approve, hub_pick or hub_drop on it. Handle it now.`,
         act: true,
         slice: id,
         kind: w.need as ChangeKind,

@@ -153,7 +153,7 @@ function boardEvent({ boards, now }, focus) {
   if (!b) return { type: "plugin.board", focus, missing: true };
   const traces = {};
   function sliceTrace(slice) {
-    if (slice.status === "working" && !slice.merged)
+    if (["working", "checking"].includes(slice.status) && !slice.merged)
       return timeline(`slice:${slice.id}`, slice.trace);
   }
   function timeline(key, trace) {
@@ -205,17 +205,20 @@ function boardEvent({ boards, now }, focus) {
       merged: s.merged,
       ready: s.status === "ready",
       working: s.status === "working",
+      checking: s.status === "checking",
       trace: sliceTrace(s),
       ask: oneLine(
         s.ask?.text || s.ask?.body || s.live?.ask?.text || s.live?.ask?.body
       ),
-      activity: s.status === "working" ? activity(s.live) : undefined,
+      activity: ["working", "checking"].includes(s.status)
+        ? activity(s.live)
+        : undefined,
       updated: ago(s.updated_ago),
       diff: s.diff
         ? { add: s.diff.add ?? 0, del: s.diff.del ?? 0, files: s.diff.files ?? 0 }
         : undefined,
       todo:
-        s.status === "working" && s.live?.todo
+        ["working", "checking"].includes(s.status) && s.live?.todo
           ? { done: s.live.todo.done, total: s.live.todo.total }
           : undefined,
       changes: s.status === "ready" ? firstPoint(s.changes) : undefined,

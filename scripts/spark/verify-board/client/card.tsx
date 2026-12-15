@@ -34,6 +34,7 @@ function StatusBadge({ sl }: { sl: Slice }) {
   if (sl.status === "ready") return <Badge label="ready" color={c.statusSuccess} />;
   if (sl.status === "failed") return <Badge label="gave up" color={c.statusDanger} />;
   if (sl.status === "blocked") return <Badge label="blocked" color={c.statusDanger} />;
+  if (sl.status === "checking") return <Badge label="checking" color={c.accent} />;
   if (sl.status === "working")
     return (
       <Badge
@@ -566,7 +567,8 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
   const live = sl.live;
   const todo = live?.todo;
   const pane = slicePane(sl);
-  const stale = Boolean(sl.stale || live?.stale);
+  const judging = sl.status === "checking";
+  const stale = !judging && Boolean(sl.stale || live?.stale);
   const peeking = busy.has(`${b.repo}:peek:${sl.id}`);
   const updated = sl.updated ? Date.parse(sl.updated) / 1000 : NaN;
   const age = Number.isFinite(updated) ? nowS() - updated : aged(sl.updated_ago ?? 0);
@@ -620,7 +622,7 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
           <T size={11.5} color={c.statusDanger}>{`−${sl.diff.del ?? 0}`}</T>
         </Pressable>
       ) : null}
-      {sl.worktree ? (
+      {sl.worktree && !judging ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Peek: one screenshot of its Studio"
@@ -637,7 +639,8 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
     <Card accent={stale ? c.statusDanger : undefined}>
       <View style={{ gap: 4 }}>
         <Row>
-          <Dot state={stale ? "stalled" : live?.busy ? "working" : "idle"} />
+          <Dot state={stale ? "stalled" : live?.busy || judging ? "working" : "idle"} />
+          {judging ? <Badge label="checking" color={c.accent} /> : null}
           <View
             style={{
               flex: 1,

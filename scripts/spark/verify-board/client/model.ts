@@ -39,8 +39,14 @@ export function boardName(b: Board): string {
   return b.name || b.repo;
 }
 
+// A judge reviews the slice before it is Ready: In progress, never actionable, never stalled.
+export function checking(sl: Slice): boolean {
+  return sl.status === "checking" && !sl.merged;
+}
+
 export function attention(sl: Slice): boolean {
   if (sl.merged && sl.status === "approved") return false;
+  if (sl.status === "checking") return false;
   return (
     ["ready", "blocked", "failed", "asking"].includes(sl.status) ||
     Boolean(sl.ask) ||
@@ -73,7 +79,11 @@ export function hubBusy(b: Board): boolean {
 export function gameState(b: Board): GameState {
   if (b.slices.some((sl) => sl.status === "working" && sl.live?.stale)) return "stalled";
   if (attentionCount(b) > 0) return "needs";
-  if (hubBusy(b) || b.slices.some((sl) => sl.live?.busy) || b.spawns.some((sp) => sp.live?.busy))
+  if (
+    hubBusy(b) ||
+    b.slices.some((sl) => sl.live?.busy || checking(sl)) ||
+    b.spawns.some((sp) => sp.live?.busy)
+  )
     return "working";
   return "idle";
 }
@@ -142,6 +152,7 @@ export const SECTION_ORDER: SectionId[] = [
 ];
 
 export function sectionOf(sl: Slice): SectionId {
+  if (sl.status === "checking") return "working";
   if (sl.status === "asking" || sl.ask || sl.live?.ask) return "asks";
   if (sl.status === "blocked" || sl.status === "failed") return "blocked";
   if (sl.status === "approved" && !sl.merged && sl.landing?.state && sl.landing.state !== "landed")
