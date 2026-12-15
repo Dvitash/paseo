@@ -1097,7 +1097,7 @@ impl Chat {
             ""
         };
         let body = (!questions.is_empty()).then(|| self.question_body(questions, busy, cx));
-        let buttons = actions.iter().map(|action| {
+        let buttons = actions.iter().enumerate().map(|(index, action)| {
             let key = request_id.clone();
             let action_id = SharedString::new(field(action, "id"));
             let allow = action["behavior"] == "allow";
@@ -1109,7 +1109,7 @@ impl Chat {
             let unanswered = allow && !questions.is_empty() && submit.is_none();
             let busy = busy || unanswered;
             div()
-                .id(action_id.clone())
+                .id(SharedString::new(format!("permission-action-{index}")))
                 .flex()
                 .items_center()
                 .gap(space_px(8.))
