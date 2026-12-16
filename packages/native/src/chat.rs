@@ -618,6 +618,16 @@ struct Entry {
 }
 
 impl Entry {
+    // Between blocks, prefer the closest row, then the closest table cell.
+    fn nearest(entries: &[Self], p: gpui::Point<Pixels>) -> Option<&Self> {
+        entries.iter().min_by_key(|entry| {
+            let b = entry.layout.bounds();
+            let dy = (p.y - p.y.clamp(b.top(), b.bottom())).abs();
+            let dx = (p.x - p.x.clamp(b.left(), b.right())).abs();
+            (dy, dx)
+        })
+    }
+
     fn hit(&self, mut p: gpui::Point<Pixels>, by: SelectBy) -> Range<Pos> {
         let layout = &self.layout;
         // GPUI treats the exact bottom of a hard line as a wrap past its end.
@@ -672,11 +682,31 @@ struct Select<'a> {
 }
 
 impl Chat {
-    fn begin_selection(&mut self, id: SelId, e: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn begin_selection(&mut self, id: Option<SelId>, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let texts = self.texts.borrow();
-        let Some(entry) = texts.iter().find(|entry| entry.id == id) else {
-            return;
+        let entry = if let Some(id) = id {
+            texts.iter().find(|entry| entry.id == id)
+        } else {
+            // Text handles its own presses before the event reaches the chat.
+            let handled = self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.dragging.is_some());
+            if handled || e.click_count != 1 {
+                return;
+            }
+            let p = e.position;
+            Entry::nearest(&texts, p).filter(|entry| {
+                let b = entry.layout.bounds();
+                (b.left()..=b.right()).contains(&p.x)
+                    && if p.y < b.top() {
+                        texts.iter().any(|t| t.layout.bounds().bottom() <= p.y)
+                    } else {
+                        p.y >= b.bottom() && texts.iter().any(|t| t.layout.bounds().top() >= p.y)
+                    }
+            })
         };
+        let Some(entry) = entry else { return };
         let by = match e.click_count {
             2 => SelectBy::Word,
             3.. => SelectBy::Line,
@@ -781,20 +811,7 @@ impl Chat {
         };
         let Some(by) = sel.dragging else { return };
         let texts = self.texts.borrow();
-        // Between blocks, prefer the closest row, then the closest table cell.
-        let mut nearest = None;
-        for entry in texts.iter() {
-            let b = entry.layout.bounds();
-            let dy = (p.y - p.y.clamp(b.top(), b.bottom())).abs();
-            let dx = (p.x - p.x.clamp(b.left(), b.right())).abs();
-            if nearest.is_none_or(|(distance, _)| (dy, dx) < distance) {
-                nearest = Some(((dy, dx), entry));
-                if dy == px(0.) && dx == px(0.) {
-                    break;
-                }
-            }
-        }
-        if let Some((_, entry)) = nearest {
+        if let Some(entry) = Entry::nearest(&texts, p) {
             let head = entry.hit(p, by);
             if sel.head != head {
                 sel.head = head;
@@ -1736,6 +1753,7 @@ impl Chat {
                     .flex()
                     .flex_col()
                     .gap(space_px(12.))
+                    .cursor_text()
                     .when(card, |el| {
                         el.border_t_1()
                             .border_color(rgb(LINE()))
@@ -2015,6 +2033,10 @@ impl Render for Chat {
             .min_w_0()
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(Self::clear_selection))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e, _, cx| this.begin_selection(None, e, cx)),
+            )
             .on_mouse_down_out(cx.listener(Self::clear_selection))
             .when(dragging, |el| {
                 let drag = cx.listener(Self::drag_selection);
@@ -2218,7 +2240,7 @@ impl RichText {
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e, _, cx| this.begin_selection(id, e, cx)),
+                cx.listener(move |this, e, _, cx| this.begin_selection(Some(id), e, cx)),
             )
             .child(body)
             .child(
