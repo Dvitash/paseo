@@ -6,7 +6,7 @@ mod projects;
 mod spawn;
 mod trace;
 use crate::bridge::Sender;
-use crate::chat::{WorkingDots, duration};
+use crate::chat::{AskView, WorkingDots, duration};
 use crate::composer::{FileInput, ModelCatalog};
 use crate::preview::Viewer;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -111,6 +111,8 @@ pub struct Plugins {
     project_view: Entity<trace::Project>,
     pub(crate) models: std::rc::Rc<ModelCatalog>,
     model_labels: HashMap<String, SharedString>,
+    // Question forms of agents whose cards ask something, keyed by agent id.
+    asks: HashMap<String, Entity<AskView>>,
     quick_choice: Option<String>,
     projects: projects::Overview,
     pub(crate) preferences: Value,
@@ -296,6 +298,7 @@ impl Plugins {
             project_view: trace::Project::new(cx),
             models: Default::default(),
             model_labels: HashMap::new(),
+            asks: HashMap::new(),
             quick_choice: None,
             projects: projects::Overview::new(window, cx),
             preferences: Value::Null,
@@ -361,6 +364,25 @@ impl Plugins {
         if changed {
             cx.notify();
         }
+    }
+
+    /// Agents of the shown board's cards that are asking a question.
+    pub(crate) fn asking_agents(&self) -> Vec<String> {
+        list(&self.board["groups"])
+            .iter()
+            .flat_map(|g| list(&g["slices"]))
+            .filter(|sl| !text(&sl["ask"]).is_empty())
+            .filter_map(|sl| sl["agent"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    pub(crate) fn set_asks(
+        &mut self,
+        asks: HashMap<String, Entity<AskView>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.asks = asks;
+        cx.notify();
     }
 
     pub fn event(&mut self, e: &Value, cx: &mut Context<Self>) {
@@ -1473,6 +1495,13 @@ impl Plugins {
         }
         if let Some(bar) = progress(&sl["todo"]) {
             item = item.child(bar);
+        }
+        if let Some(form) = sl["agent"]
+            .as_str()
+            .and_then(|agent| self.asks.get(agent))
+            .filter(|form| form.read(cx).pending(cx))
+        {
+            item = item.child(form.clone());
         }
         item = self.card_review(item, sl, cx);
         item = self.card_media(item, sl, cx);

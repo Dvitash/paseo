@@ -164,6 +164,7 @@ pub struct Workspace {
     error: Option<String>,
     confirm_archive: Option<String>,
     plugins: Entity<Plugins>,
+    asks: HashMap<String, Entity<crate::chat::AskView>>,
     slice_prompt: Option<Entity<crate::plugins::SlicePrompt>>,
     pub(crate) viewer: Option<Entity<crate::preview::Viewer>>,
     board_visible: bool,
@@ -224,6 +225,7 @@ impl Workspace {
         let explorer = cx.new(|_| Explorer::new(sender.clone()));
         let schedules = cx.new(|cx| Schedules::new(sender.clone(), window, cx));
         cx.observe_in(&plugins, window, |this, plugins, window, cx| {
+            this.sync_asks(window, cx);
             if this.slice_prompt != plugins.read(cx).slice_prompt {
                 this.slice_prompt = plugins.read(cx).slice_prompt.clone();
                 cx.notify();
@@ -313,6 +315,7 @@ impl Workspace {
             error: None,
             confirm_archive: None,
             board_visible: false,
+            asks: HashMap::new(),
             orchestrator_ratio: 0.36,
             sidebar_split: 0.5,
             hub: None,
@@ -591,6 +594,9 @@ impl Workspace {
                         && !matches!(kind, "sent" | "sessions" | "rewound" | "word")
                     {
                         chat.update(cx, |v, cx| v.event(&event, cx));
+                        if kind == "permissions" {
+                            chat.update(cx, |v, cx| v.sync_answer_inputs(window, cx));
+                        }
                     }
                 }
                 if kind != "error" {
@@ -938,6 +944,42 @@ impl Workspace {
         }
     }
 
+    // Cards whose agent asks a question embed that chat's form, so their chats stay
+    // subscribed while the board shows.
+    fn sync_asks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.plugins.read(cx).asking_agents();
+        let mut changed = false;
+        self.asks.retain(|id, _| {
+            let keep = wanted.contains(id);
+            changed |= !keep;
+            keep
+        });
+        for id in wanted {
+            if self.asks.contains_key(&id) {
+                continue;
+            }
+            self.ensure_tab(&id, window, cx);
+            let Some(Tab {
+                page: Page::Conversation(view),
+                ..
+            }) = self.tabs.get(&id)
+            else {
+                continue;
+            };
+            let Some(chat) = view.chat.clone() else {
+                continue;
+            };
+            self.asks
+                .insert(id, cx.new(|cx| crate::chat::AskView::new(chat, cx)));
+            changed = true;
+        }
+        if changed {
+            let asks = self.asks.clone();
+            self.plugins.update(cx, |p, cx| p.set_asks(asks, cx));
+            self.sync_visible();
+        }
+    }
+
     fn new_board_chat(&mut self, cwd: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.serial += 1;
         let id = format!("local:{}", self.serial);
@@ -1007,6 +1049,7 @@ impl Workspace {
             .map(String::as_str)
             .chain(self.docked_agent())
             .chain(self.board_chat.as_deref())
+            .chain(self.asks.keys().filter(|_| board).map(String::as_str))
         {
             if matches!(&self.tabs[id].page, Page::Conversation(view) if view.chat.is_some())
                 && !next.iter().any(|other| other == id)

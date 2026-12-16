@@ -978,7 +978,7 @@ impl Chat {
     }
 
     /// Text fields for questions that take typed answers, rebuilt when a new request shows.
-    fn sync_answer_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sync_answer_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self.requests.first() else {
             return;
         };
@@ -1054,6 +1054,12 @@ impl Chat {
             }
         }
         Some(Value::Object(answers))
+    }
+
+    fn asking(&self) -> Option<&Value> {
+        self.requests
+            .first()
+            .filter(|request| !array(request, "questions").is_empty())
     }
 
     fn permission(&self, request: &Value, cx: &mut Context<Self>) -> Div {
@@ -1781,6 +1787,34 @@ impl Chat {
                     cx.notify();
                 }))
         }))
+    }
+}
+
+/// A chat's pending question form drawn outside the chat, e.g. on a Projects card.
+pub struct AskView {
+    chat: gpui::Entity<Chat>,
+    _watch: gpui::Subscription,
+}
+
+impl AskView {
+    pub fn new(chat: gpui::Entity<Chat>, cx: &mut Context<Self>) -> Self {
+        let _watch = cx.observe(&chat, |_, _, cx| cx.notify());
+        Self { chat, _watch }
+    }
+
+    pub fn pending(&self, cx: &gpui::App) -> bool {
+        self.chat.read(cx).asking().is_some()
+    }
+}
+
+impl Render for AskView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.chat
+            .update(cx, |chat, cx| {
+                let request = chat.asking()?.clone();
+                Some(chat.permission(&request, cx))
+            })
+            .unwrap_or_else(div)
     }
 }
 
