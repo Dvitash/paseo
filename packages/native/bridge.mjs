@@ -808,6 +808,14 @@ async function handle(command) {
     case "configure":
       return configure(command);
     case "sessions": {
+      const ago = (iso) => {
+        const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+        if (!Number.isFinite(s)) return "";
+        for (const [unit, size] of [["y", 31536000], ["mo", 2592000], ["d", 86400], ["h", 3600], ["m", 60]]) {
+          if (s >= size) return `${Math.floor(s / size)}${unit} ago`;
+        }
+        return "just now";
+      };
       const result = await core.fetchRecentProviderSessions({
         cwd: command.cwd,
         providers: [provider],
@@ -816,14 +824,19 @@ async function handle(command) {
       if (result.providerErrors?.length && !result.entries.length) {
         throw new Error(result.providerErrors[0].message);
       }
-      const sessions = result.entries.map((entry) => ({
-        id: entry.providerHandleId,
-        title:
-          entry.title ||
-          entry.firstPromptPreview ||
-          entry.lastPromptPreview ||
-          entry.providerHandleId,
-      }));
+      // Completed subagent transcripts live in `<session>/<Name>.jsonl`; they are not resumable chats.
+      const nested = /[\\/]\d{4}-\d\d-\d\dT[^\\/]*_[0-9a-f-]+[\\/][^\\/]+\.jsonl$/;
+      const sessions = result.entries
+        .filter((entry) => !nested.test(entry.providerHandleId))
+        .map((entry) => ({
+          id: entry.providerHandleId,
+          title:
+            entry.title ||
+            entry.firstPromptPreview ||
+            entry.lastPromptPreview ||
+            entry.providerHandleId,
+          detail: ago(entry.lastActivityAt),
+        }));
       emit({ type: "sessions", id, sessions });
       return;
     }
