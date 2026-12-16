@@ -17,12 +17,12 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     mem,
     ops::Range,
     rc::Rc,
     sync::LazyLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
@@ -577,6 +577,8 @@ struct Selection {
     anchor: Range<Pos>,
     head: Range<Pos>,
     dragging: Option<SelectBy>,
+    last_scroll: Option<Instant>,
+    captured: BTreeMap<SelId, SharedString>,
 }
 
 impl Selection {
@@ -585,6 +587,16 @@ impl Selection {
             self.anchor.start.min(self.head.start),
             self.anchor.end.max(self.head.end),
         )
+    }
+
+    // The list drops offscreen layouts. Keep just the selected text blocks,
+    // in document order, so copying also works after reversing a long drag.
+    fn remember(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            if self.range_in(entry.id, entry.text.len()).is_some() {
+                self.captured.insert(entry.id, entry.text.clone());
+            }
+        }
     }
 
     // The part of text `id` (of `len` bytes) the selection covers.
@@ -671,15 +683,21 @@ impl Chat {
             _ => SelectBy::Character,
         };
         let head = entry.hit(e.position, by);
-        let anchor = match &self.selection {
-            Some(sel) if e.modifiers.shift => sel.anchor.clone(),
-            _ => head.clone(),
-        };
-        self.selection = Some(Selection {
-            anchor,
-            head,
-            dragging: Some(by),
-        });
+        if e.modifiers.shift
+            && let Some(sel) = &mut self.selection
+        {
+            sel.head = head;
+            sel.dragging = Some(by);
+            sel.last_scroll = None;
+        } else {
+            self.selection = Some(Selection {
+                anchor: head.clone(),
+                head,
+                dragging: Some(by),
+                last_scroll: None,
+                captured: BTreeMap::new(),
+            });
+        }
         cx.notify();
     }
 
@@ -689,7 +707,75 @@ impl Chat {
         }
     }
 
-    fn extend_selection(&mut self, p: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+    // The pointer's distance beyond the viewport controls speed, but the
+    // selection itself must stop at the last visible pixel of a tall block.
+    fn selection_y(&self, y: Pixels) -> Pixels {
+        let bounds = self.timeline.list.viewport_bounds();
+        y.min(bounds.bottom() - gpui::px(1.)).max(bounds.top())
+    }
+
+    fn drag_selection(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !e.dragging() {
+            return;
+        }
+        let outside = self.selection_y(e.position.y) != e.position.y;
+        let Some(sel) = &mut self.selection else {
+            return;
+        };
+        if outside {
+            // Start even if the pointer didn't cross a character boundary.
+            if sel.last_scroll.is_none() {
+                cx.notify();
+            }
+        } else {
+            sel.last_scroll = None;
+            self.extend_selection(e.position, cx);
+        }
+    }
+
+    fn scroll_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p = window.mouse_position();
+        let past = p.y - self.selection_y(p.y);
+        if past == px(0.) {
+            return;
+        }
+
+        // Re-hit the newly painted edge even when the pointer hasn't moved.
+        self.extend_selection(p, cx);
+        let Some(sel) = self.selection.as_mut().filter(|s| s.dragging.is_some()) else {
+            return;
+        };
+        if !window.is_window_active() {
+            sel.dragging = None;
+            return;
+        }
+        let list = &self.timeline.list;
+        let offset = -list.scroll_px_offset_for_scrollbar().y;
+        let limit = list.max_offset_for_scrollbar().height;
+        let now = Instant::now();
+        let dt = sel.last_scroll.map_or(1. / 60., |last| {
+            now.duration_since(last).as_secs_f32().min(0.05)
+        });
+        let speed = (px(160.) + past.abs() * 12.).min(px(1500.));
+        let step = speed * dt;
+        let delta = if past < px(0.) {
+            -step.min(offset)
+        } else {
+            step.min((limit - offset).max(px(0.)))
+        };
+        if delta == px(0.) {
+            sel.last_scroll = None;
+            return;
+        }
+        sel.last_scroll = Some(now);
+        sel.remember(&self.texts.borrow());
+        list.scroll_by(delta);
+        self.scrollbar.update(cx, scrollbar::ChatScrollbar::flash);
+        cx.notify();
+    }
+
+    fn extend_selection(&mut self, mut p: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        p.y = self.selection_y(p.y);
         let Some(sel) = &mut self.selection else {
             return;
         };
@@ -723,10 +809,12 @@ impl Chat {
             return;
         };
         sel.dragging = None;
+        sel.last_scroll = None;
+        sel.remember(&self.texts.borrow());
         let mut picked = String::new();
-        for entry in self.texts.borrow().iter() {
-            if let Some(r) = sel.range_in(entry.id, entry.text.len())
-                && let Some(part) = entry.text.get(r)
+        for (&id, text) in &sel.captured {
+            if let Some(r) = sel.range_in(id, text.len())
+                && let Some(part) = text.get(r)
             {
                 if !picked.is_empty() {
                     picked.push('\n');
@@ -1906,6 +1994,13 @@ impl Render for Chat {
             self.measured = layout;
         }
         self.texts.borrow_mut().clear();
+        let dragging = self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.dragging.is_some());
+        if dragging {
+            cx.on_next_frame(window, Self::scroll_selection);
+        }
         let outline = self.outline(cx);
         // Top alignment keeps short chats at the top. While following, lay
         // out backwards from the end on every frame, including viewport-only
@@ -1921,11 +2016,23 @@ impl Render for Chat {
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(Self::clear_selection))
             .on_mouse_down_out(cx.listener(Self::clear_selection))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                if e.dragging() {
-                    this.extend_selection(e.position, cx);
-                }
-            }))
+            .when(dragging, |el| {
+                let drag = cx.listener(Self::drag_selection);
+                el.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                                if phase.capture() {
+                                    drag(e, w, cx);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .text_size(text_px(15.))
