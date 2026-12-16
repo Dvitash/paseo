@@ -335,6 +335,13 @@ impl Plugins {
         board["key"].as_str().map(str::to_owned)
     }
 
+    pub(crate) fn stats_grant_key(&self) -> Option<String> {
+        let stats = list(&self.catalog)
+            .iter()
+            .find(|p| p["id"] == STATS && p["status"] == "running" && p["allowed"] == false)?;
+        stats["key"].as_str().map(str::to_owned)
+    }
+
     pub(crate) fn update_models(
         &mut self,
         agents: &HashMap<String, Value>,

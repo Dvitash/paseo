@@ -424,7 +424,29 @@ impl Workspace {
 
     pub(super) fn meters(&self, cx: &Context<Self>) -> Div {
         if !self.has_meters() {
-            return div();
+            let Some(key) = self.plugins.read(cx).stats_grant_key() else {
+                return div();
+            };
+            return div()
+                .flex_none()
+                .w_full()
+                .border_t_1()
+                .border_color(rgb(LINE()))
+                .child(
+                    div()
+                        .id("machine-stats-access")
+                        .px(space_px(14.))
+                        .py(space_px(8.))
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT()))
+                        .hover(|s| s.bg(rgb(HOVER())))
+                        .child("Allow machine stats and usage on this device")
+                        .on_click(cx.listener(move |s, _, _, _| {
+                            s.sender.send(json!({
+                                "type": "plugin.allow", "key": key, "allow": true
+                            }));
+                        })),
+                );
         }
         let sample = &self.stats["sample"];
         let providers = self.strip_providers();
