@@ -97,6 +97,7 @@ function harness(options = {}) {
       return child;
     },
     play: async () => {},
+    platform: "linux",
     owner: 100,
     isAlive: (pid) => pid === 200,
     ...options,
@@ -145,6 +146,34 @@ test("a later alert about the same chat replaces its banner; a click opens it", 
   signal(`${PATH}.ActionInvoked (uint32 41, 'default')`);
   await setImmediate();
   assert.equal(opened.length, 1);
+  alerts.close();
+});
+
+test("Windows toasts carry agent text as XML text and replace by slot", async () => {
+  configureAlerts({});
+  const toasts = [];
+  let monitors = 0;
+  const alerts = createAlerts({
+    onOpen: () => {},
+    platform: "win32",
+    exec: async (cmd, args, options) => {
+      toasts.push({ cmd, args, ...options.env });
+      return { stdout: "" };
+    },
+    spawn: () => monitors++,
+    play: async () => {},
+  });
+  alerts.deliver({ ...alert("completion", "k1"), body: "<b>Fix</b> & \x1b[1mship" });
+  alerts.deliver(alert("permissions", "k2"));
+  alerts.deliver(alert("completion", "k3", "card:other"));
+  await setImmediate();
+  assert.equal(monitors, 0);
+  assert.match(toasts[0].cmd, /WindowsPowerShell/);
+  assert.ok(toasts[0].args.includes("-EncodedCommand"));
+  assert.match(toasts[0].PASEO_TOAST, /<text>&lt;b&gt;Fix&lt;\/b&gt; &amp; \[1mship<\/text>/);
+  assert.equal(toasts[0].PASEO_TOAST_TAG, toasts[1].PASEO_TOAST_TAG);
+  assert.notEqual(toasts[0].PASEO_TOAST_TAG, toasts[2].PASEO_TOAST_TAG);
+  assert.ok(toasts[0].PASEO_TOAST_TAG.length <= 64);
   alerts.close();
 });
 

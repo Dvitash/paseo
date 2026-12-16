@@ -50,16 +50,18 @@ mpv_sha=9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5
 mkdir -p "$deps"
 if [[ ! -f $deps/node-$node_version-win-x64/node.exe ]]; then
   node_sha=$(curl -fsSL "https://nodejs.org/dist/$node_version/SHASUMS256.txt" | awk -v z="$node_zip" '$2 == z {print $1}')
-  curl -fsSL -o "$deps/$node_zip" "https://nodejs.org/dist/$node_version/$node_zip"
+  [[ -f $deps/$node_zip ]] || curl -fsSL -o "$deps/$node_zip" "https://nodejs.org/dist/$node_version/$node_zip"
   echo "$node_sha  $deps/$node_zip" | sha256sum -c --quiet -
   7z x -y -o"$deps" "$deps/$node_zip" >/dev/null
 fi
 if [[ ! -f $deps/mpv-$mpv_tag/libmpv-2.dll ]]; then
-  curl -fsSL -o "$deps/$mpv_7z" "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$mpv_tag/$mpv_7z"
+  [[ -f $deps/$mpv_7z ]] || curl -fsSL -o "$deps/$mpv_7z" "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$mpv_tag/$mpv_7z"
   echo "$mpv_sha  $deps/$mpv_7z" | sha256sum -c --quiet -
   7z x -y -o"$deps/mpv-$mpv_tag" "$deps/$mpv_7z" libmpv-2.dll >/dev/null
 fi
-CARGO_TARGET_DIR=$HOME/.cache/paseo-windows-cross/target \
+# A Windows target dir of its own: sharing the Linux cross env's would make each
+# target's build scripts rebuild the other's.
+CARGO_TARGET_DIR=$HOME/.cache/paseo-win-target \
   BUNDLE_NODE=$deps/node-$node_version-win-x64/node.exe NODE_LICENSE=$deps/node-$node_version-win-x64/LICENSE \
   BUNDLE_MPV=$deps/mpv-$mpv_tag/libmpv-2.dll \
   "$root/packages/native/build.sh" x86_64-pc-windows-gnu

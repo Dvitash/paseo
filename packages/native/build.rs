@@ -24,7 +24,11 @@ fn main() {
         println!("cargo:rustc-cfg=self_update");
     }
     if os == "windows" {
-        for path in ["windows/paseo.rc", "windows/paseo.manifest", "assets/paseo.ico"] {
+        for path in [
+            "windows/paseo.rc",
+            "windows/paseo.manifest",
+            "assets/paseo.ico",
+        ] {
             println!("cargo:rerun-if-changed={path}");
         }
         embed_resource::compile("windows/paseo.rc", embed_resource::NONE)

@@ -4132,6 +4132,7 @@ dependencies = [
  "alacritty_terminal",
  "async-channel 2.5.0",
  "base64 0.22.1",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-component-assets",

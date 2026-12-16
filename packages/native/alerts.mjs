@@ -1,12 +1,17 @@
 import { execFile, spawn as spawnProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { buildAgentAttentionNotificationPayload } from "../protocol/src/agent-attention-notification.ts";
 
 const run = promisify(execFile);
-const defaultSound = "/usr/share/sounds/freedesktop/stereo/complete.oga";
+const windowsDir = process.env.SystemRoot ?? "C:\\Windows";
+const defaultSound =
+  process.platform === "win32"
+    ? win32.join(windowsDir, "Media", "Windows Notify System Generic.wav")
+    : "/usr/share/sounds/freedesktop/stereo/complete.oga";
 // Each kind mutes on its own; a kind the settings lack stays on.
 export const ALERT_KINDS = ["completion", "blocked", "decisions", "permissions"];
 const allOn = Object.fromEntries(ALERT_KINDS.map((kind) => [kind, true]));
@@ -19,6 +24,14 @@ export function configureAlerts({ sound = true, notifications = true, path = nul
 export async function previewAlert(path) {
   const file = path ?? defaultSound;
   if (!isAbsolute(file)) throw new Error("Alert sound must be a local file.");
+  if (process.platform === "win32") {
+    // Windows has no ffplay. The desktop (bridge.rs) names itself, and plays the file
+    // through its bundled libmpv with the same audio-only limits (video.rs play_sound).
+    const exe = process.env.PASEO_NATIVE_EXE;
+    if (!exe) throw new Error("Alert sounds play through the Paseo desktop.");
+    await run(exe, ["--play-sound", file], { timeout: 15000, windowsHide: true });
+    return;
+  }
   // Cached sounds have no extension. Probe their bytes, but never follow a
   // playlist or network URL embedded in a synced file.
   await run(
@@ -213,6 +226,50 @@ const NOTIFICATIONS = [
 // `gdbus monitor` prints each signal as `PATH: INTERFACE.MEMBER (ARGS)`.
 const SIGNAL =
   /^\/org\/freedesktop\/Notifications: org\.freedesktop\.Notifications\.(ActionInvoked|NotificationClosed) \(uint32 (\d+), /;
+// Windows toasts through the built-in Windows PowerShell 5.1 (WinRT types; pwsh 7 has none).
+// The text travels in the environment, never in the script. Registering the app ID names
+// the banners "Paseo"; a toast with an existing tag replaces that banner.
+const POWERSHELL = win32.join(windowsDir, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const TOAST_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$app = 'Paseo'
+$key = "HKCU:\\Software\\Classes\\AppUserModelId\\$app"
+if (-not (Test-Path $key)) {
+  New-Item $key -Force | Out-Null
+  New-ItemProperty $key -Name DisplayName -Value 'Paseo' -Force | Out-Null
+}
+[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime]
+$notifications = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml($env:PASEO_TOAST)
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+$toast.Tag = $env:PASEO_TOAST_TAG
+$toast.Group = 'paseo'
+$notifications::CreateToastNotifier($app).Show($toast)
+`;
+const POWERSHELL_ARGS = [
+  "-NoProfile",
+  "-NonInteractive",
+  "-ExecutionPolicy",
+  "Bypass",
+  "-EncodedCommand",
+  Buffer.from(TOAST_SCRIPT, "utf16le").toString("base64"),
+];
+// XML 1.0 text: escape markup and drop characters XML cannot carry.
+const xmlText = (text) =>
+  String(text)
+    .toWellFormed()
+    .replace(/[\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+// The alert sound plays on its own (or stays muted), so the toast never chimes.
+const toastXml = (alert) =>
+  `<toast><visual><binding template="ToastGeneric"><text>${xmlText(alert.title)}</text>` +
+  `<text>${xmlText(alert.body)}</text></binding></visual><audio silent="true"/></toast>`;
+// Toast tags hold at most 64 characters; slots can be longer.
+const toastTag = (slot) => createHash("sha256").update(slot).digest("hex").slice(0, 32);
 const DEDUPE_MS = 10 * 60 * 1000;
 const SOUND_GAP_MS = 1500;
 const MAX_TARGETS = 100;
@@ -234,7 +291,7 @@ function report(error) {
 // calls `onOpen` with its target. Targets persist per desktop process (`owner`, the bridge's
 // parent), so after the desktop re-execs itself, or after it exits and another starts, the
 // running instance still opens what an older banner points at. A live instance's banners stay
-// its own.
+// its own. Windows shows toasts instead, which replace by slot but open nothing on click.
 export function createAlerts({
   onOpen,
   stateDir = null,
@@ -244,7 +301,9 @@ export function createAlerts({
   isAlive = processAlive,
   now = Date.now,
   play = previewAlert,
+  platform = process.platform,
 }) {
+  const windows = platform === "win32";
   const targets = new Map();
   const recent = new Map();
   const file = stateDir && join(stateDir, `alerts-${owner}.json`);
@@ -308,7 +367,7 @@ export function createAlerts({
   }
 
   function watch() {
-    if (closed) return;
+    if (closed || windows) return;
     monitor = spawn("gdbus", ["monitor", "--session", ...NOTIFICATIONS], {
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -321,6 +380,14 @@ export function createAlerts({
   }
 
   async function notify(alert) {
+    if (windows) {
+      await exec(POWERSHELL, POWERSHELL_ARGS, {
+        timeout: 15000,
+        windowsHide: true,
+        env: { ...process.env, PASEO_TOAST: toastXml(alert), PASEO_TOAST_TAG: toastTag(alert.slot) },
+      });
+      return;
+    }
     let replaces = 0;
     for (const [id, target] of targets) if (target.slot === alert.slot) replaces = id;
     const { stdout } = await exec(

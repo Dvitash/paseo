@@ -5,8 +5,6 @@ use rustix::{
     process::{Pid, WaitOptions, waitpid},
 };
 use serde::Serialize;
-#[cfg(target_os = "linux")]
-use std::{fs::File, io::Seek, os::unix::process::CommandExt, sync::atomic::Ordering};
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::{
@@ -17,6 +15,8 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+#[cfg(target_os = "linux")]
+use std::{fs::File, io::Seek, os::unix::process::CommandExt, sync::atomic::Ordering};
 
 const HANDOFF: &str = "--resume-update";
 

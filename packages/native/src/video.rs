@@ -454,41 +454,27 @@ impl Player {
         Ok(())
     }
 
-    fn new(format: &CStr) -> VideoResult<Self> {
+    fn create() -> VideoResult<Self> {
         static API: LazyLock<VideoResult<Api>> = LazyLock::new(|| {
-            unsafe { Api::load() }
-                .map_err(|e| format!("Cannot load video player ({LIBMPV}): {e}"))
+            unsafe { Api::load() }.map_err(|e| format!("Cannot load video player ({LIBMPV}): {e}"))
         });
         let api = API.as_ref().map_err(Clone::clone)?;
         let core = unsafe { (api.create)() };
         if core.is_null() {
             return Err("Cannot create mpv video player".into());
         }
-        let mut player = Self {
+        Ok(Self {
             api,
             core,
             render: ptr::null_mut(),
-        };
-        // Force the expected demuxer rather than probing playlists, and disallow
-        // external references even inside the file. HTTPS needs TLS over TCP.
-        for (name, value) in [
-            (c"config", c"no"),
-            (c"autoload-files", c"no"),
-            (c"access-references", c"no"),
-            (c"demuxer", c"lavf"),
-            (c"demuxer-lavf-format", format),
-            (c"stream-lavf-o", c"protocol_whitelist=[https,tls,tcp]"),
-            (c"tls-verify", c"yes"),
-            (c"network-timeout", c"10"),
-            (c"vo", c"libmpv"),
-            (c"vd-lavc-threads", c"4"),
-            (c"keep-open", c"yes"),
-            (c"osd-level", c"0"),
-            (c"sid", c"no"),
-        ] {
-            let rc = unsafe { (api.set_option_string)(core, name.as_ptr(), value.as_ptr()) };
-            player
-                .check(rc)
+        })
+    }
+
+    fn options(&self, options: &[(&CStr, &CStr)]) -> VideoResult<()> {
+        for (name, value) in options {
+            let rc =
+                unsafe { (self.api.set_option_string)(self.core, name.as_ptr(), value.as_ptr()) };
+            self.check(rc)
                 .map_err(|e| format!("{e} ({})", name.to_string_lossy()))?;
         }
         // Built-in scripts vary by mpv version and whether Lua was compiled in.
@@ -505,13 +491,36 @@ impl Player {
             c"load-commands",
             c"load-context-menu",
         ] {
-            let rc = unsafe { (api.set_option_string)(core, name.as_ptr(), c"no".as_ptr()) };
+            let rc =
+                unsafe { (self.api.set_option_string)(self.core, name.as_ptr(), c"no".as_ptr()) };
             if rc != -5 {
                 // MPV_ERROR_OPTION_NOT_FOUND
-                player.check(rc)?;
+                self.check(rc)?;
             }
         }
-        player.check(unsafe { (api.initialize)(core) })?;
+        self.check(unsafe { (self.api.initialize)(self.core) })
+    }
+
+    fn new(format: &CStr) -> VideoResult<Self> {
+        let mut player = Self::create()?;
+        let (api, core) = (player.api, player.core);
+        // Force the expected demuxer rather than probing playlists, and disallow
+        // external references even inside the file. HTTPS needs TLS over TCP.
+        player.options(&[
+            (c"config", c"no"),
+            (c"autoload-files", c"no"),
+            (c"access-references", c"no"),
+            (c"demuxer", c"lavf"),
+            (c"demuxer-lavf-format", format),
+            (c"stream-lavf-o", c"protocol_whitelist=[https,tls,tcp]"),
+            (c"tls-verify", c"yes"),
+            (c"network-timeout", c"10"),
+            (c"vo", c"libmpv"),
+            (c"vd-lavc-threads", c"4"),
+            (c"keep-open", c"yes"),
+            (c"osd-level", c"0"),
+            (c"sid", c"no"),
+        ])?;
         for (name, format) in [
             (c"dwidth", INT64),
             (c"dheight", INT64),
@@ -601,6 +610,50 @@ impl Player {
             pixel[3] = 255;
         }
         Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+    }
+}
+
+/// `paseo-native --play-sound FILE`: one alert sound (alerts.mjs), at most ten seconds.
+/// Like the Linux ffplay call, probe the bytes (cached sounds have no extension) but
+/// only as audio, never following a playlist or a reference inside the file.
+#[cfg(windows)]
+pub fn play_sound(file: &std::ffi::OsStr) -> VideoResult<()> {
+    use std::time::{Duration, Instant};
+    let path = file
+        .to_str()
+        .and_then(|path| CString::new(path).ok())
+        .ok_or("Invalid sound path")?;
+    let player = Player::create()?;
+    player.options(&[
+        (c"config", c"no"),
+        (c"terminal", c"no"),
+        (c"autoload-files", c"no"),
+        (c"access-references", c"no"),
+        (c"demuxer", c"lavf"),
+        (c"demuxer-lavf-o", c"format_whitelist=[wav,mp3,flac,ogg]"),
+        (c"video", c"no"),
+        (c"audio-display", c"no"),
+        (c"vo", c"null"),
+        (c"length", c"10"),
+    ])?;
+    player.command(&[c"loadfile", &path])?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("Alert sound timed out".into());
+        }
+        let event = unsafe { &*(player.api.wait_event)(player.core, left.as_secs_f64()) };
+        match event.id {
+            1 => return Err("Sound player stopped".into()),
+            5 => player.check(event.error)?, // COMMAND_REPLY
+            7 => {
+                // END_FILE
+                let end = unsafe { &*event.data.cast::<EndFile>() };
+                return player.check(end.error);
+            }
+            _ => {}
+        }
     }
 }
 

@@ -22,6 +22,18 @@ use gpui_component::{Root, Theme, ThemeMode};
 use workspace::Workspace;
 
 fn main() {
+    // Windows has no ffplay, so alerts.mjs plays alert sounds through this executable.
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--play-sound")) {
+            if let Err(error) = video::play_sound(&args.next().unwrap_or_default()) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     #[cfg(target_os = "linux")]
     renderer::prepare();
     #[cfg(self_update)]
