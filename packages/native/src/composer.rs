@@ -1,6 +1,10 @@
 mod files;
 mod pills;
 pub(crate) use files::FileInput;
+#[cfg(windows)]
+pub(crate) use files::adopt_pastes;
+#[cfg(self_update)]
+pub(crate) use files::paste_owner;
 pub(crate) use pills::sent_pills;
 use std::collections::HashMap;
 use std::io::{self, Read};

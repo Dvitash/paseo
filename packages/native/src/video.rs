@@ -368,6 +368,12 @@ struct Property {
     data: Handle,
 }
 
+// Windows releases ship libmpv beside the executable, which the loader searches first.
+#[cfg(windows)]
+const LIBMPV: &str = "libmpv-2.dll";
+#[cfg(not(windows))]
+const LIBMPV: &str = "libmpv.so.2";
+
 #[repr(C)]
 struct EndFile {
     reason: c_int,
@@ -386,7 +392,7 @@ macro_rules! mpv_api {
 
         impl Api {
             unsafe fn load() -> std::result::Result<Self, libloading::Error> {
-                let library = unsafe { Library::new("libmpv.so.2")? };
+                let library = unsafe { Library::new(LIBMPV)? };
                 Ok(Self {
                     $($name: unsafe {
                         *library.get::<$signature>(concat!("mpv_", stringify!($name), "\0").as_bytes())?
@@ -451,7 +457,7 @@ impl Player {
     fn new(format: &CStr) -> VideoResult<Self> {
         static API: LazyLock<VideoResult<Api>> = LazyLock::new(|| {
             unsafe { Api::load() }
-                .map_err(|e| format!("Cannot load video player (libmpv.so.2): {e}"))
+                .map_err(|e| format!("Cannot load video player ({LIBMPV}): {e}"))
         });
         let api = API.as_ref().map_err(Clone::clone)?;
         let core = unsafe { (api.create)() };

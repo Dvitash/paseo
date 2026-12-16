@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# RUSTC_WRAPPER for cross-building the Windows desktop on Linux.
+# gpui's build.rs compiles its Direct3D shaders with fxc.exe only when the build
+# host is Windows, so a Linux host leaves OUT_DIR/shaders_bytes.rs missing. Supply
+# the precompiled copy (windows/shaders.ps1) when compiling gpui for Windows, after
+# checking that it was generated from this gpui's HLSL sources.
+set -euo pipefail
+if [[ ${CARGO_PKG_NAME-} == gpui && -n ${OUT_DIR-} && " $* " == *" --target x86_64-pc-windows-"* ]]; then
+  shaders="$(dirname "$(realpath "$0")")/gpui-shaders.rs"
+  hlsl="$CARGO_MANIFEST_DIR/src/platform/windows"
+  for name in shaders.hlsl color_text_raster.hlsl alpha_correction.hlsl; do
+    sum=$(sha256sum "$hlsl/$name" | cut -d' ' -f1)
+    if ! grep -qx "// $name $sum" "$shaders"; then
+      echo "gpui $CARGO_PKG_VERSION $name differs from $shaders; regenerate it with windows/shaders.ps1" >&2
+      exit 1
+    fi
+  done
+  cp "$shaders" "$OUT_DIR/shaders_bytes.rs"
+fi
+exec "$@"

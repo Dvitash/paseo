@@ -4,7 +4,7 @@ mod meters;
 mod navigation;
 mod projects;
 mod queue;
-#[cfg(target_os = "linux")]
+#[cfg(self_update)]
 pub(crate) mod reload;
 mod sidebar;
 mod tracks;
@@ -150,7 +150,7 @@ struct Hub {
 }
 
 pub struct Workspace {
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     reload: reload::Pending,
     sender: Sender,
     focus: FocusHandle,
@@ -296,7 +296,7 @@ impl Workspace {
         })
         .detach();
         Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(self_update)]
             reload: Default::default(),
             sender,
             focus,
@@ -374,7 +374,7 @@ impl Workspace {
                 self.status = string(&event, "message").to_owned();
                 if self.connected {
                     self.error = None;
-                    #[cfg(target_os = "linux")]
+                    #[cfg(self_update)]
                     if std::mem::take(&mut self.reload.reconnecting) {
                         self.sync_visible();
                         if let Some(state) = self.reload.explorer.take()
@@ -390,10 +390,10 @@ impl Workspace {
             }
             "directory" => {
                 self.hostname = string(&event, "hostname").to_owned();
-                #[cfg(target_os = "linux")]
+                #[cfg(self_update)]
                 let ready = event["ready"] == true;
                 self.directory(event, window, cx);
-                #[cfg(target_os = "linux")]
+                #[cfg(self_update)]
                 if ready {
                     self.reload.directory_ready = true;
                     if let Some(top) = self.reload.list.take() {
@@ -619,7 +619,7 @@ impl Workspace {
             "adhoc" => {
                 self.adhoc = event["rows"].take();
                 adhoc::order_rows(&mut self.adhoc, &self.row_order);
-                #[cfg(target_os = "linux")]
+                #[cfg(self_update)]
                 if let Some(offset) = self.reload.adhoc.take() {
                     self.adhoc_scroll.0.borrow().base_handle.set_offset(offset);
                 }
@@ -633,7 +633,7 @@ impl Workspace {
             }
             "plugin.sidebar" => {
                 self.project_strip = event;
-                #[cfg(target_os = "linux")]
+                #[cfg(self_update)]
                 if let Some(offset) = self.reload.projects.take() {
                     self.project_scroll.set_offset(offset);
                 }
@@ -1028,7 +1028,7 @@ impl Workspace {
     // Keep the rendered history for instant switches, but don't send hidden chats' tokens
     // to the UI thread. Reopening a subscription backfills the missed rows.
     fn sync_visible(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(self_update)]
         if self.reload.reconnecting {
             return;
         }

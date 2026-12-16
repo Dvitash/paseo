@@ -659,7 +659,7 @@ impl Plugins {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     pub(crate) fn reload_state(&self) -> Option<Value> {
         if self.has_dialog() || self.slice_prompt.is_some() || self.actions.busy() {
             return None;
@@ -671,7 +671,7 @@ impl Plugins {
         }))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     pub(crate) fn restore_reload(&mut self, state: Value, cx: &mut Context<Self>) {
         let page = match text(&state["page"]) {
             "access" => "access",

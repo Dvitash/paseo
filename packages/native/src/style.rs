@@ -423,6 +423,21 @@ pub(crate) fn ansi(index: usize) -> u32 {
     ANSI[index].load(Relaxed)
 }
 
+// Windows 11 ships Cascadia Mono; Consolas is on every earlier release.
+#[cfg(windows)]
+static SYSTEM_MONO: LazyLock<String> = LazyLock::new(|| {
+    let fonts = std::env::var_os("WINDIR").map_or_else(
+        || PathBuf::from(r"C:\Windows\Fonts"),
+        |dir| PathBuf::from(dir).join("Fonts"),
+    );
+    if fonts.join("CascadiaMono.ttf").is_file() {
+        "Cascadia Mono".into()
+    } else {
+        "Consolas".into()
+    }
+});
+
+#[cfg(not(windows))]
 static SYSTEM_MONO: LazyLock<String> = LazyLock::new(|| {
     std::process::Command::new("fc-match")
         .args(["-f", "%{family[0]}", "monospace"])
@@ -434,8 +449,13 @@ static SYSTEM_MONO: LazyLock<String> = LazyLock::new(|| {
         .unwrap_or_else(|| "monospace".into())
 });
 
+// GPUI resolves this name to the Windows message font (Segoe UI).
+#[cfg(windows)]
+static SYSTEM_UI: LazyLock<String> = LazyLock::new(|| ".SystemUIFont".into());
+
 // Linux Chromium uses the desktop's interface font for system-ui. Fontconfig
 // alone can resolve it to the browser's Arial fallback instead.
+#[cfg(not(windows))]
 static SYSTEM_UI: LazyLock<String> = LazyLock::new(|| {
     std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "font-name"])

@@ -105,13 +105,13 @@ impl Terminal {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     pub(crate) fn reload_scroll(&self) -> Option<usize> {
         (!self.restoring && !self.search.open)
             .then(|| self.term.grid().display_offset().max(self.reload_offset))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     pub(crate) fn restore_scroll(&mut self, offset: usize) {
         self.reload_offset = offset;
     }

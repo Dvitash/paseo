@@ -198,7 +198,7 @@ impl Preview {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(self_update)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Reload {
     cwd: String,
@@ -209,14 +209,14 @@ pub(crate) struct Reload {
     preview: Option<(String, Option<String>, usize, Pixels)>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(self_update)]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TreeState {
     toggled: Vec<String>,
     offset: Point<Pixels>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(self_update)]
 impl Tree {
     fn snapshot(&self) -> TreeState {
         TreeState {
@@ -254,7 +254,7 @@ impl Explorer {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     pub(crate) fn snapshot(&self) -> Option<Reload> {
         if self.cwd.is_empty() {
             return None;
@@ -272,7 +272,7 @@ impl Explorer {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     pub(crate) fn restore(&mut self, cwd: &str, state: Reload, cx: &mut Context<Self>) {
         // A snapshot from the removed Changes tab holds a diff tree and preview; open Files fresh.
         if state.cwd != cwd || !state.files {

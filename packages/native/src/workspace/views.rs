@@ -785,7 +785,7 @@ impl Render for Workspace {
             area = area.child(content);
         }
         let navigate = cx.listener(Self::mouse_navigation);
-        #[cfg(target_os = "linux")]
+        #[cfg(self_update)]
         let last_input = self.reload.last_input.clone();
         div()
             .track_focus(&self.focus)
@@ -795,7 +795,7 @@ impl Render for Workspace {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(self_update)]
                         {
                             let scroll = last_input.clone();
                             window.on_mouse_event(move |_: &ScrollWheelEvent, _, _, _| {

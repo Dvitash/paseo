@@ -1,3 +1,6 @@
+// The desktop is a window, not a console program.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod bridge;
 mod chat;
 mod composer;
@@ -21,7 +24,7 @@ use workspace::Workspace;
 fn main() {
     #[cfg(target_os = "linux")]
     renderer::prepare();
-    #[cfg(target_os = "linux")]
+    #[cfg(self_update)]
     let handoff = workspace::reload::take();
     Application::new()
         .with_assets(style::Assets)
@@ -36,7 +39,7 @@ fn main() {
             style::init(cx);
             workspace::bind_keys(cx);
             let bounds = WindowBounds::centered(size(px(1320.), px(860.)), cx);
-            #[cfg(target_os = "linux")]
+            #[cfg(self_update)]
             let bounds = handoff.as_ref().map_or(bounds, |state| state.bounds());
             cx.open_window(
                 WindowOptions {
@@ -52,7 +55,7 @@ fn main() {
                 |window, cx| {
                     style::configure_motion(window);
                     let view = cx.new(|cx| Workspace::new(window, cx));
-                    #[cfg(target_os = "linux")]
+                    #[cfg(self_update)]
                     view.update(cx, |workspace, cx| {
                         workspace.watch_release(handoff, window, cx)
                     });

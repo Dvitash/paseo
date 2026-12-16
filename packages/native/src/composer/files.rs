@@ -36,8 +36,20 @@ impl Slot {
 
 // exec keeps the PID and skips Drop. Only the private reload handoff can
 // transfer ownership, and only for this process's own temporary basenames.
+// A Windows update starts a new process, which adopts its predecessor's ID.
+static PASTE_OWNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+pub(crate) fn paste_owner() -> u32 {
+    *PASTE_OWNER.get_or_init(std::process::id)
+}
+
+#[cfg(windows)]
+pub(crate) fn adopt_pastes(owner: u32) {
+    let _ = PASTE_OWNER.set(owner);
+}
+
 pub(super) fn paste_prefix() -> String {
-    format!("paste-{}-", std::process::id())
+    format!("paste-{}-", paste_owner())
 }
 
 #[derive(serde::Serialize, Deserialize)]

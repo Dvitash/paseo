@@ -11,6 +11,24 @@ use std::{
 #[cfg(target_os = "linux")]
 pub(crate) static CHILD_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The Node beside the executable (a release bundles one), else Node from PATH.
+/// On Windows the desktop has no console, so keep Node's from opening a window.
+pub(crate) fn node() -> io::Result<Command> {
+    let bundled = env::current_exe()?.with_file_name(format!("node{}", env::consts::EXE_SUFFIX));
+    let mut command = Command::new(if bundled.is_file() {
+        bundled
+    } else {
+        "node".into()
+    });
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(command)
+}
+
 #[derive(Clone)]
 pub struct Sender(mpsc::Sender<Value>);
 
@@ -36,10 +54,8 @@ pub fn connect() -> (Sender, async_channel::Receiver<Value>) {
 
 // Keep the SDK outside the renderer. Only the I/O threads ever wait on a pipe or parse JSON.
 fn run(commands: mpsc::Receiver<Value>, events: &async_channel::Sender<Value>) -> io::Result<()> {
-    let exe = env::current_exe()?;
-    let bundle = exe.with_file_name("bridge.mjs");
-    let node = exe.with_file_name("node");
-    let mut command = Command::new(if node.is_file() { node } else { "node".into() });
+    let bundle = env::current_exe()?.with_file_name("bridge.mjs");
+    let mut command = node()?;
     if bundle.is_file() {
         command.arg(bundle);
     } else {

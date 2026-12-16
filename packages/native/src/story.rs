@@ -346,8 +346,7 @@ fn run(page: Page, input: Receiver<Value>, output: &Sender<Update>) -> io::Resul
             .to_string(),
         Page::Visual(_) => "--visual".to_owned(),
     };
-    let node = env::current_exe()?.with_file_name("node");
-    let mut child = Command::new(if node.is_file() { node } else { "node".into() })
+    let mut child = crate::bridge::node()?
         .args([
             "--input-type=module",
             "--eval",

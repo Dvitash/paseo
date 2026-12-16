@@ -1,17 +1,18 @@
 use super::*;
+#[cfg(target_os = "linux")]
 use rustix::{
     fs::{MemfdFlags, memfd_create},
     process::{Pid, WaitOptions, waitpid},
 };
 use serde::Serialize;
+#[cfg(target_os = "linux")]
+use std::{fs::File, io::Seek, os::unix::process::CommandExt, sync::atomic::Ordering};
 use std::{
     cell::Cell,
-    fs::{self, File},
-    io::{self, BufWriter, Seek, Write},
-    os::unix::process::CommandExt,
+    fs,
+    io::{self, BufWriter, Write},
     process::Command,
     rc::Rc,
-    sync::atomic::Ordering,
     time::Duration,
 };
 
@@ -32,7 +33,12 @@ pub(super) struct Pending {
 // attachment ownership in the bridge's persistent layout or command line.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Handoff {
+    #[cfg(target_os = "linux")]
     bridge_pid: u32,
+    // The process that named the pasted temporary files. exec keeps the PID on
+    // Linux; on Windows the replacement is a new process that adopts them.
+    #[serde(default)]
+    paste_owner: Option<u32>,
     bounds: Bounds<Pixels>,
     maximized: bool,
     fullscreen: bool,
@@ -78,6 +84,7 @@ impl Handoff {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn exec(&self, executable: &Path) -> io::Result<()> {
         let mut file = File::from(memfd_create("paseo-update", MemfdFlags::CLOEXEC)?);
         let mut out = BufWriter::new(&mut file);
@@ -91,8 +98,33 @@ impl Handoff {
         rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
         Err(err)
     }
+
+    // Windows has no exec, and a running executable can be renamed but not
+    // replaced. The release sync renamed the old files aside, so the same path
+    // now starts the new build. Hand it the state in a private temporary file
+    // and exit; the old bridge sees its stdin close and detaches from the daemon.
+    #[cfg(windows)]
+    fn exec(&self, executable: &Path) -> io::Result<()> {
+        let mut file = tempfile::Builder::new()
+            .prefix("paseo-update-")
+            .suffix(".json")
+            .tempfile()?;
+        let mut out = BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut out, self)?;
+        out.flush()?;
+        drop(out);
+        let path = file.into_temp_path();
+        Command::new(executable)
+            .arg(HANDOFF)
+            .arg(path.as_os_str())
+            .spawn()?;
+        // The new process owns and deletes the file.
+        let _ = path.keep();
+        std::process::exit(0)
+    }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn take() -> Option<Handoff> {
     if env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(HANDOFF)) {
         return None;
@@ -108,6 +140,26 @@ pub(crate) fn take() -> Option<Handoff> {
         std::thread::spawn(move || {
             let _ = waitpid(Some(pid), WaitOptions::empty());
         });
+    }
+    Some(state)
+}
+
+#[cfg(windows)]
+pub(crate) fn take() -> Option<Handoff> {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(HANDOFF)) {
+        return None;
+    }
+    let path = PathBuf::from(args.next()?);
+    let result = fs::read(&path)
+        .map_err(|err| err.to_string())
+        .and_then(|data| serde_json::from_slice::<Handoff>(&data).map_err(|err| err.to_string()));
+    let _ = fs::remove_file(&path);
+    let state = result
+        .inspect_err(|err| eprintln!("Could not restore Paseo update: {err}"))
+        .ok()?;
+    if let Some(owner) = state.paste_owner {
+        crate::composer::adopt_pastes(owner);
     }
     Some(state)
 }
@@ -241,7 +293,9 @@ impl Workspace {
         let bounds = window.window_bounds();
         let top = self.list_scroll.logical_scroll_top();
         Some(Handoff {
+            #[cfg(target_os = "linux")]
             bridge_pid: bridge::CHILD_PID.load(Ordering::Relaxed),
+            paste_owner: Some(crate::composer::paste_owner()),
             bounds: bounds.get_bounds(),
             maximized: matches!(bounds, WindowBounds::Maximized(_)),
             fullscreen: matches!(bounds, WindowBounds::Fullscreen(_)),

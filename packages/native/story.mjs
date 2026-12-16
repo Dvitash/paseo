@@ -4,12 +4,31 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
+
+// Chrome, then Edge, which every Windows install has. Both live outside PATH.
+function windowsBrowsers() {
+  const roots = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA];
+  return [
+    ["Google", "Chrome", "Application", "chrome.exe"],
+    ["Chromium", "Application", "chrome.exe"],
+    ["Microsoft", "Edge", "Application", "msedge.exe"],
+  ].flatMap((parts) => roots.filter(Boolean).map((root) => join(root, ...parts)));
+}
 
 function chromium() {
   if (process.env.PASEO_CHROMIUM) return process.env.PASEO_CHROMIUM;
-  const paths = (process.env.PATH || "").split(":").filter(Boolean);
+  if (process.platform === "win32") {
+    for (const path of windowsBrowsers()) {
+      try {
+        accessSync(path, constants.F_OK);
+        return path;
+      } catch {}
+    }
+    throw new Error("Install Chrome or Edge, or set PASEO_CHROMIUM to its executable.");
+  }
+  const paths = (process.env.PATH || "").split(delimiter).filter(Boolean);
   // Avoid Ubuntu's chromium-browser migration wrapper, which edits desktop preferences.
   const names = [
     "chromium",
