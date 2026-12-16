@@ -1,7 +1,6 @@
 use std::{
-    env,
     io::{self, BufRead, BufReader, BufWriter, Write},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Arc,
     thread,
 };

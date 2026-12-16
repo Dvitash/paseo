@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # stage ICON.png publishes a local build. sync [legion|daniel-pc] never starts the client.
+# stage-windows publishes the Windows build in $state/windows/ready. Windows desktops
+# pull it over `ssh spark` (Winarchy paseo/native.ps1) with serve-windows:
+#   serve-windows manifest        prints SHA256SUMS
+#   serve-windows files NAME...   writes a tar of those release files to stdout
 set -euo pipefail
 
 state="$HOME/.local/share/paseo-native-sync"
@@ -10,9 +14,43 @@ files=("$app"/{node,NODE-LICENSE,bridge.mjs,paseo-native,design.json} bin/paseo-
 ssh=(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes
      -o ForwardAgent=no -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2)
 
+windows_files=(paseo-native.exe node.exe NODE-LICENSE bridge.mjs design.json libmpv-2.dll runtime.sha256)
+
 usage() {
-  echo "Usage: $0 stage ICON.png | sync [legion|daniel-pc]" >&2
+  echo "Usage: $0 stage ICON.png | stage-windows | serve-windows manifest|files NAME... | sync [legion|daniel-pc]" >&2
   exit 2
+}
+
+stage_windows() (
+  dist="$native/dist/x86_64-pc-windows-gnu"
+  mkdir -p "$state/windows"
+  next=$(mktemp -d "$state/windows/release.XXXXXXXX")
+  trap 'rm -rf -- "$next"' EXIT
+  for name in "${windows_files[@]}"; do install -m 644 "$dist/$name" "$next/"; done
+  (cd "$next" && sha256sum "${windows_files[@]}" > SHA256SUMS)
+  old=$(readlink "$state/windows/ready" || true)
+  ln -sfn "${next##*/}" "$state/windows/.next"
+  trap - EXIT
+  mv -Tf "$state/windows/.next" "$state/windows/ready"
+  # A pull that started on the old release fails its checksum and retries.
+  if [[ $old =~ ^release\.[[:alnum:]]{8}$ ]]; then rm -rf -- "$state/windows/$old"; fi
+  sha256sum "$state/windows/ready/SHA256SUMS"
+)
+
+serve_windows() {
+  local dir
+  dir=$(realpath "$state/windows/ready") || exit 1
+  case ${1-} in
+    manifest) [[ $# == 1 ]] || usage; cat "$dir/SHA256SUMS" ;;
+    files)
+      shift
+      (($#)) || usage
+      for name in "$@"; do
+        [[ " ${windows_files[*]} " == *" $name "* ]] || { echo "not a release file: $name" >&2; exit 2; }
+      done
+      tar -C "$dir" -cf - -- "$@" ;;
+    *) usage ;;
+  esac
 }
 
 stage() (
@@ -72,10 +110,14 @@ sync_host() {
   # Remember a verified release on Spark, not on the device. Inode, mode, size and
   # nanosecond ctime let us notice local changes without rehashing Node every minute.
   snapshot="stat -c '%i %f %s %z' ${files[*]} && cat $app/runtime.sha256"
-  if ! current=$("${ssh[@]}" -n "$host" "cd .local 2>/dev/null && $snapshot 2>/dev/null || echo incomplete"); then
-    echo "$host: unreachable; will retry on the next tick" >&2
+  # Both desktops also boot Windows, which pulls its own build (stage-windows).
+  # Neither cmd.exe nor PowerShell has printf, so only a Linux shell prints the marker.
+  if ! current=$("${ssh[@]}" -n "$host" "printf 'lin%s\\n' ux; cd .local 2>/dev/null && $snapshot 2>/dev/null || echo incomplete"); then
+    echo "$host: unreachable or not running Linux; will retry on the next tick" >&2
     return 0
   fi
+  if [[ ${current%%$'\n'*} != linux ]]; then return 0; fi
+  current=${current#linux$'\n'}
   if [[ -f $receipt && $(<"$receipt") == "$version $current" ]]; then return 0; fi
 
   # Only the allowlist below the .local root travels. Don't touch parent directory
@@ -91,10 +133,19 @@ sync_host() {
   echo "$host: verified $version"
 }
 
+if [[ ${1-} == serve-windows ]]; then
+  # Read-only and lock-free, so a pull never waits behind a sync.
+  shift
+  serve_windows "$@"
+  exit
+fi
 mkdir -p "$state"
 exec 9>"$state/lock"
 flock 9
 case ${1-} in
+  stage-windows)
+    [[ $# == 1 ]] || usage
+    stage_windows ;;
   stage)
     [[ $# == 2 ]] || usage
     stage "$2" ;;

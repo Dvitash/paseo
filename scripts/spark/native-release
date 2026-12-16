@@ -37,5 +37,32 @@ BUNDLE_NODE=$dist/node NODE_LICENSE=$dist/NODE-LICENSE \
   "$root/packages/native/build.sh" x86_64-unknown-linux-gnu
 if [[ ${1-} == --if-changed ]] && ! clean_release; then exit 0; fi
 "$root/scripts/spark/paseo-native-sync" stage "$state/ready/share/icons/paseo.png"
+"$root/scripts/spark/paseo-native-sync" sync || linux_failed=1
+
+# Windows desktops pull this build themselves (Winarchy paseo/native.ps1).
+# Pinned downloads: Node matches the Linux bundle; libmpv is shinchiro's mpv-dev build.
+deps=$HOME/.cache/paseo-windows-deps
+node_version=v22.24.0
+node_zip=node-$node_version-win-x64.zip
+mpv_tag=20261210
+mpv_7z=mpv-dev-x86_64-20261210-git-afd386480c.7z
+mpv_sha=9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5
+mkdir -p "$deps"
+if [[ ! -f $deps/node-$node_version-win-x64/node.exe ]]; then
+  node_sha=$(curl -fsSL "https://nodejs.org/dist/$node_version/SHASUMS256.txt" | awk -v z="$node_zip" '$2 == z {print $1}')
+  curl -fsSL -o "$deps/$node_zip" "https://nodejs.org/dist/$node_version/$node_zip"
+  echo "$node_sha  $deps/$node_zip" | sha256sum -c --quiet -
+  7z x -y -o"$deps" "$deps/$node_zip" >/dev/null
+fi
+if [[ ! -f $deps/mpv-$mpv_tag/libmpv-2.dll ]]; then
+  curl -fsSL -o "$deps/$mpv_7z" "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$mpv_tag/$mpv_7z"
+  echo "$mpv_sha  $deps/$mpv_7z" | sha256sum -c --quiet -
+  7z x -y -o"$deps/mpv-$mpv_tag" "$deps/$mpv_7z" libmpv-2.dll >/dev/null
+fi
+CARGO_TARGET_DIR=$HOME/.cache/paseo-windows-cross/target \
+  BUNDLE_NODE=$deps/node-$node_version-win-x64/node.exe NODE_LICENSE=$deps/node-$node_version-win-x64/LICENSE \
+  BUNDLE_MPV=$deps/mpv-$mpv_tag/libmpv-2.dll \
+  "$root/packages/native/build.sh" x86_64-pc-windows-gnu
+"$root/scripts/spark/paseo-native-sync" stage-windows
 if clean_release; then printf '%s\n' "$revision" > "$state/built"; fi
-"$root/scripts/spark/paseo-native-sync" sync
+exit "${linux_failed:-0}"

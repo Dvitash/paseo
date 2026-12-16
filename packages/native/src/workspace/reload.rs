@@ -7,6 +7,8 @@ use rustix::{
 use serde::Serialize;
 #[cfg(target_os = "linux")]
 use std::{fs::File, io::Seek, os::unix::process::CommandExt, sync::atomic::Ordering};
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::{
     cell::Cell,
     fs,
