@@ -7237,8 +7237,12 @@ def spawn_slice(args, repo: str, checkout: Path, title: str, prompt: str, files:
     if not SLICE_NAME.match(sid):
         die(f"slice name {sid!r} must be 1-48 of a-z, 0-9, _ and -, starting with a letter or digit")
     with locked(repo, checkout) as board:
-        if find(board, sid):
+        old = find(board, sid)
+        if old and not failed_spawn(old):
             die(f"slice {sid} is on the {repo} board already; pick another name")
+        if old:
+            # A retry of a spawn whose slice_start failed: its card starts over.
+            board["slices"].remove(old)
         s = {"id": sid, "title": title}
         if prompt:
             from ready_evidence import scrub
@@ -7272,6 +7276,12 @@ def spawn_slice(args, repo: str, checkout: Path, title: str, prompt: str, files:
     else:
         print(f"spawned {sid}: {title} ({f'pane {pane}' if pane is not None else 'a Paseo agent'}); the slice is being made"
               + (" there" if pane is not None else ", then its agent starts"))
+
+
+def failed_spawn(s: dict) -> bool:
+    """A `spawn --slice` card whose slice could not be made: no agent ever
+    started for it, so `spawn --slice` with its name may make it again."""
+    return bool(s.get("spawn_failed")) and s.get("status") == "failed" and not s.get("session")
 
 
 def spawned_by(by: str | None, command: list[str]) -> list[str]:
@@ -7459,7 +7469,9 @@ def cmd_spawn_run(args) -> None:
     """The tab command of `spawn --slice`: make the slice with slice_start's
     CLI, then exec omp in its worktree, with the integration checkout's
     session directory and a generated footer on the brief. A failed slice
-    marks the card failed and starts omp in the checkout, told why."""
+    marks the card failed and starts no agent: one in the integration
+    checkout would edit main. The hub hears of the failed card and retries
+    with `spawn --slice` under the same name, or drops it."""
     repo, cwd = ctx(args)
     checkout = repo_main(repo, cwd)
     if not checkout:
@@ -7479,30 +7491,30 @@ def cmd_spawn_run(args) -> None:
         if s and made and s.get("note") == CREATING_NOTE:
             s.pop("note", None)
         elif s and not made:
-            transition(s, "failed", f"slice_start failed: {reason}")
-            s["note"] = f"slice_start failed: {reason}"
+            note = (f"slice_start failed: {reason}. No agent started; hub_spawn with slice `{sid}` "
+                    "retries it once the cause is fixed, or hub_drop drops it.")
+            transition(s, "failed", note)
+            s["note"], s["spawn_failed"] = note, True
+    if not made:
+        if args.brief:
+            Path(args.brief).unlink(missing_ok=True)
+        die(f"slice_start failed: {reason}; no agent started")
     try:
         prompt = Path(args.brief).read_text().strip() if args.brief else ""
     except OSError:
         prompt = ""
     head = f"{prompt}\n\n" if prompt else ""
-    if made:
-        message = f"{head}(Started from the verify board for {repo}.)\n\n{spawn_footer(repo, checkout, report, project)}"
-        preload = preload_look_context(Path(wt), prompt) if prompt else ""
-        if preload:
-            message += f"\n\n{preload}"
-    else:
-        print(f"slice_start failed: {reason}", file=sys.stderr)
-        message = (f"{head}(Started from the verify board for {repo}. `verify spawn` could not make slice `{sid}`: "
-                   f"slice_start failed with {reason}. Fix the cause, then run slice_start for `{sid}` yourself. "
-                   f"This terminal's directory, {checkout}, is the main checkout: never edit or build there.)")
+    message = f"{head}(Started from the verify board for {repo}.)\n\n{spawn_footer(repo, checkout, report, project)}"
+    preload = preload_look_context(Path(wt), prompt) if prompt else ""
+    if preload:
+        message += f"\n\n{preload}"
     sdir = session_dir(str(checkout))
     sdir.mkdir(parents=True, exist_ok=True)
     if backend() == "paseo":
-        spawn_run_paseo(repo, sid, args, Path(wt if made else checkout), sdir, brief_file(repo, message))
+        spawn_run_paseo(repo, sid, args, Path(wt), sdir, brief_file(repo, message))
         return
     stamp_when_open(repo, sid, sdir, os.getpid())
-    os.chdir(wt if made else checkout)
+    os.chdir(wt)
     if args.brief:
         Path(args.brief).unlink(missing_ok=True)
     os.execvp("omp", ["omp", *OMP_QUIET, "--session-dir", str(sdir), *omp_model_args(args), f"@{brief_file(repo, message)}",
@@ -11333,7 +11345,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="attach this file (an image) to the first message, as omp's @PATH (repeatable)")
     p.add_argument("--pane", type=parse_pane, help="the board's pane (a Tern block id, or an hc terminal such as t7): "
                    "the tab opens in its session and the view stays on it")
-    p.add_argument("--slice", help="make this slice first (worktree and card), then start the agent in its worktree")
+    p.add_argument("--slice", help="make this slice first (worktree and card), then start the agent in its worktree; "
+                                   "a card whose slice_start failed is made again")
     p.add_argument("--base", help="(--slice) the ref the slice branches from (default: the main branch)")
     p.add_argument("--studio", action=argparse.BooleanOptionalAction, default=False,
                    help="(--slice) the slice is expected to need Studio; no Studio starts before the agent, which "

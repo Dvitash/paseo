@@ -866,7 +866,9 @@ export default function (pi) {
           .string()
           .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/)
           .optional()
-          .describe("slice name to make first (lowercase, digits, - and _; not on the board yet)"),
+          .describe(
+            "slice name to make first (lowercase, digits, - and _; not on the board yet, or a card whose slice_start failed, to retry it)",
+          ),
         base: z
           .string()
           .optional()

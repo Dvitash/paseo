@@ -698,16 +698,26 @@ class Tabs(Hub):
                         "the omp session that opened in the worktree owns the card")
         self.assertNotIn("note", next(s for s in self.board_file()["slices"] if s["id"] == "rope"))
 
-    def test_spawn_run_marks_the_card_failed_and_starts_omp_in_the_checkout(self):
-        self.fake_slice_tools({"status": "failed", "error": {"code": "branch_exists", "message": "branch rope exists"}})
+    def test_spawn_run_failure_starts_no_agent_in_the_checkout_and_the_spawn_can_be_retried(self):
+        self.fake_slice_tools({"status": "failed", "error": {"code": "worktree_add_failed", "message": "index.lock exists"}})
         self.verify("spawn", "--pane", "5", "--title", "Rope", "--slice", "rope", "--", "Add a rope")
         given = next(argv for _, argv in self.calls() if argv[0] == "new")[-1]
-        self.verify("spawn-run", "--slice", "rope", "--brief", given)
-        omp = json.loads((self.home / "omp-call.json").read_text())
-        self.assertEqual(omp["cwd"], str(self.main))
-        self.assertIn("could not make slice `rope`", Path(omp["argv"][-2].removeprefix("@")).read_text())
+        r = self.verify("spawn-run", "--slice", "rope", "--brief", given, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("worktree_add_failed: index.lock exists", r.stderr)
+        self.assertFalse((self.home / "omp-call.json").exists(), "no agent may start in the integration checkout")
+        self.assertFalse(Path(given).exists())
         card = next(s for s in self.board_file()["slices"] if s["id"] == "rope")
-        self.assertEqual((card["status"], card["note"]), ("failed", "slice_start failed: branch_exists: branch rope exists"))
+        self.assertEqual(card["status"], "failed")
+        self.assertTrue(card["note"].startswith("slice_start failed: worktree_add_failed: index.lock exists. No agent started"))
+        # The hub retries under the same name: the failed card starts over.
+        self.verify("spawn", "--pane", "5", "--title", "Rope again", "--slice", "rope", "--", "Add a rope")
+        cards = [s for s in self.board_file()["slices"] if s["id"] == "rope"]
+        self.assertEqual([(c["title"], c["status"], c["note"]) for c in cards],
+                         [("Rope again", "working", "Creating the slice's worktree.")])
+        self.assertNotIn("spawn_failed", cards[0])
+        # Once it is being made again, the name is taken.
+        self.assertIn("already", self.verify("spawn", "--slice", "rope", "--", "Again", check=False).stderr)
 
     def test_resume_tab_falls_back_to_the_checkout_when_the_worktree_is_gone(self):
         self.verify("start", "rope", "--title", "Rope")
