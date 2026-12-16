@@ -62,6 +62,15 @@ pub fn connect() -> (Sender, async_channel::Receiver<Value>) {
 fn run(commands: mpsc::Receiver<Value>, events: &async_channel::Sender<Value>) -> io::Result<()> {
     let bundle = env::current_exe()?.with_file_name("bridge.mjs");
     let mut command = node()?;
+    // Launchers started before setup can lack the user's daemon URL.
+    #[cfg(windows)]
+    if env::var_os("PASEO_URL").is_none()
+        && let Ok(url) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey("Environment")
+            .and_then(|key| key.get_value::<String, _>("PASEO_URL"))
+    {
+        command.env("PASEO_URL", url);
+    }
     if bundle.is_file() {
         command.arg(bundle);
     } else {

@@ -4146,6 +4146,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "url",
+ "winreg",
 ]
 
 [[package]]
