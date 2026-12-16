@@ -1084,11 +1084,32 @@ class Tabs(Hub):
         self.assertIn("-fix the handle", prompt)
         self.assertEqual(json.loads(self.verify("notify-claim", "--session-file", str(self.session)).stdout), [])
 
+    def test_feedback_on_an_ownerless_card_starts_a_slice_agent_with_the_feedback(self):
+        self.env.update(VERIFY_BACKEND="paseo", PASEO_HOME=str(self.home / ".paseo"),
+                        VERIFY_PASEO=str(self.home / "bin" / "no-live-daemon"))
+        self.ready_for_feedback(session=False)
+        (self.home / "bin" / "no-live-daemon").write_text(
+            '#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n'
+            'args = sys.argv[1:]\n'
+            'if args[:2] == ["workspace", "ls"]: print("[]")\n'
+            'elif args[:2] == ["workspace", "create"]: print(json.dumps({"workspaceId": "ws1"}))\n'
+            'elif args[0] == "run":\n'
+            '    with (Path(os.environ["HOME"]) / "started").open("a") as log: print(json.dumps(args), file=log)\n'
+            '    print(json.dumps({"agentId": "00000000-0000-0000-0000-000000000009"}))\n'
+            'else: sys.exit("unexpected " + " ".join(args))\n')
+        self.verify("feedback", "--notify", "a", "Rename it to Triggerbot", session=False)
+        card = self.board_file()["slices"][0]
+        self.assertEqual((card["status"], card.get("notify")), ("working", None))
+        [args] = [json.loads(line) for line in (self.home / "started").read_text().splitlines()]
+        self.assertIn("verify_slice=a", args)
+        self.assertIn(str(self.main), args)
+        self.assertTrue(any("Rename it to Triggerbot" in a for a in args))
+
     def test_feedback_without_a_session_requires_one_active_slice_owner(self):
         self.paseo_record(1, "spawn")
         self.ready_for_feedback(session=False)
         before = self.board_file()
-        for count in (0, 2):
+        for count in (2,):
             with self.subTest(matches=count):
                 for i in range(count):
                     self.paseo_record(i + 2, "slice", provider="codex" if i else "omp")

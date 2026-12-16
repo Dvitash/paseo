@@ -6070,16 +6070,34 @@ def send_paseo_approval(repo: str, board: dict, card: dict) -> None:
 
 
 def send_paseo_feedback(repo: str, card: dict, text: str | None) -> bool:
-    """Steer the owning chat. False when the slice has no Paseo chat: the
-    caller leaves the feedback for notify-claim's session scan."""
+    """Steer the owning chat. With no Paseo chat on the slice, start one in its
+    worktree with the feedback as its first message, so the feedback is never
+    left for a notify-claim scan nothing runs under Paseo. Dies, sending
+    nothing, when an owner is named or ambiguous but unavailable."""
     sid = card["id"]
     owner = paseo_review_owner(repo, card, required=False)
-    if not owner:
-        return False
     where = f" in {card['worktree']}" if card.get("worktree") else ""
     request = f"I asked for changes to {sid} on the verify board" + (f": {text}" if text else ".")
-    send_paseo(owner, f"{request}\n\nMake the changes{where} and post the slice again with `verify ready` for review.",
-               timeout=20)
+    if owner:
+        send_paseo(owner, f"{request}\n\nMake the changes{where} and post the slice again with `verify ready` for review.",
+                   timeout=20)
+        return True
+    wt = card.get("worktree")
+    integ = ((load(repo) or {}).get("integration") or {}).get("path")
+    if not wt or not os.path.isdir(wt) or not integ:
+        die(f"{sid}: no chat owns this slice and its worktree is gone. Nothing was sent.")
+    if card.get("session") or any(name == sid for name, _, _ in slice_agents(repo)):
+        # An owner is named or several chats could be it: never guess or add
+        # another, and never drop the feedback; say why nothing was sent.
+        paseo_review_owner(repo, card)
+        return False
+    prompt = (f"{request}\n\nNo agent owned this slice, so you take it over. You are in its worktree, {wt}. "
+              f"Make the changes, commit, and post the slice again with `verify ready` for review "
+              f"(`verify ready` makes you its owner).")
+    sdir = session_dir(integ)
+    sdir.mkdir(parents=True, exist_ok=True)
+    paseo_start(Path(wt), card.get("title") or sid, prompt, labels={"role": "slice", "repo": repo, "slice": sid},
+                omp_args=[*OMP_QUIET, "--session-dir", str(sdir)])
     return True
 
 
