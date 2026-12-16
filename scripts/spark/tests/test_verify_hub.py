@@ -628,6 +628,40 @@ class Tabs(Hub):
                     self.assertLess(check, brief.index("verify ready rope"))
                     self.assertNotRegex(brief, r"\bgit\s+(?:add|commit)\b")
 
+    def test_spawn_footer_defaults_to_scoped_check_only_without_a_gate_and_with_protocol(self):
+        verify = load_verify()
+        wt = self.home / "rope"
+        (wt / "tests").mkdir(parents=True)
+        (wt / "tests" / "run.luau").write_text("--[[ check-protocol: 1 ]]\n")
+        base = {"slice": "rope", "worktree": str(wt)}
+
+        def footer(report, project=False, installed=True):
+            with mock.patch.object(verify, "notes_section", return_value=""), \
+                    mock.patch.object(verify, "tool_schemas", return_value=[]), \
+                    mock.patch.object(verify.shutil, "which", return_value="/bin/check" if installed else None):
+                return verify.spawn_footer("demo", self.main, report, project)
+
+        brief = footer(base)
+        for part in ("`verify checked rope --summary -- check --changed`", "-- check --suite NAME`",
+                     "-- check --full`", "Exit 4 means nothing ran", "final full check"):
+            self.assertIn(part, brief)
+        self.assertNotIn("COMMAND [ARGS...]", brief)
+        gated = footer({**base, "check": ["lune", "run", "tools/check"]})
+        self.assertIn("verify checked rope --summary -- lune run tools/check", gated)
+        self.assertNotIn("check --changed", gated)
+        for label, text in (("project", footer(base, project=True)), ("missing", footer(base, installed=False))):
+            with self.subTest(label):
+                self.assertIn("-- COMMAND [ARGS...]", text)
+                self.assertNotIn("check --changed", text)
+        config = wt / "check.toml"
+        config.write_text('[check]\ncommand = ["custom"]\n')
+        self.assertIn("-- COMMAND [ARGS...]", footer(base))
+        config.unlink()
+        (wt / "tests" / "run.luau").write_text("print('no protocol')\n")
+        self.assertIn("-- COMMAND [ARGS...]", footer(base))
+        config.write_text('[check]\ncommand = ["custom"]\nprotocol = true\nsuites = "tests/*.luau"\n')
+        self.assertIn("verify checked rope --summary -- check --changed", footer(base))
+
     def test_spawn_run_makes_the_slice_then_starts_omp_in_its_worktree(self):
         self.fake_slice_tools()
         notes = self.verify("notes").stdout.strip()

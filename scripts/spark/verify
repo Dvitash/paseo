@@ -7317,6 +7317,24 @@ def tool_schemas(project: bool) -> list[str]:
     return lines
 
 
+def supports_check_protocol(root: Path) -> bool:
+    """Match check's worktree adapter. A configured command overrides the Lune runner."""
+    if not shutil.which("check"):
+        return False
+    import tomllib
+    try:
+        for name in ("check.toml", ".check.toml"):
+            config = root / name
+            if config.is_file():
+                entry = tomllib.loads(config.read_text()).get("check", {})
+                if entry.get("command"):
+                    return bool(entry.get("protocol") and entry.get("suites"))
+                break
+        return "check-protocol: 1" in (root / "tests" / "run.luau").read_text(errors="replace")
+    except (OSError, ValueError):
+        return False
+
+
 def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
     """The generated end of a `spawn --slice` brief: where the slice is, how
     to check and post it, the tool schemas and the hub's decisions."""
@@ -7334,13 +7352,25 @@ def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
     out += [line for line in (report.get("brief_header") or "").splitlines() if not line.startswith("Worktree: ")]
     check = report.get("check")
     command = shlex.join(check) if check else "COMMAND [ARGS...]"
+    scoped = not check and not project and supports_check_protocol(Path(wt))
     out.append(f"Commit on branch {branch} with the eval commit API (Python): `d = await commit.draft()`. "
                "Review the selection, include only your slice's changes, then run "
                '`await d.commit("subject", ["- body"])` in eval.')
-    out.append(f"After committing, run `verify checked {sid} --summary -- {command}` in your worktree. "
-               "Use the project's relevant tests or build as COMMAND. Do not pipe it into `tail` or `head`: "
-               "--summary prints the failure lines, time, log path and the check's real exit code. "
-               "A new commit requires a fresh check.")
+    if scoped:
+        out.append(f"After committing, run `verify checked {sid} --summary -- check --changed` in your worktree: "
+                   "it runs the suites your work can reach, so iterate with it. For one suite use "
+                   f"`verify checked {sid} --summary -- check --suite NAME` (the exact suite name), and when the "
+                   f"task needs the full run use `verify checked {sid} --summary -- check --full`. Exit 4 means "
+                   "nothing ran, which is not a pass: name a suite or run --full instead. This default never "
+                   "replaces a gate the task names, a required build, lint or probe, a final full check or a "
+                   "command the user gave: run those too. Do not pipe it into `tail` or `head`: "
+                   "--summary prints the failure lines, time, log path and the check's real exit code. "
+                   "A new commit requires a fresh check.")
+    else:
+        out.append(f"After committing, run `verify checked {sid} --summary -- {command}` in your worktree. "
+                   "Use the project's relevant tests or build as COMMAND. Do not pipe it into `tail` or `head`: "
+                   "--summary prints the failure lines, time, log path and the check's real exit code. "
+                   "A new commit requires a fresh check.")
     out.append("Other slices run at the same time. Before editing a module others may share, and before posting, "
                "run `slice-sync overlap` in your worktree: it lists the files other open slices also edit and "
                "the lines each one changes. Act only on an OVERLAP or a changed shared interface: agree the lines "
