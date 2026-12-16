@@ -1926,7 +1926,7 @@ def cmd_feedback(args) -> None:
             # ready; a second click can't dispatch again once it is working.
             if s.get("status") != "ready" or s.get("merged"):
                 die(f"{args.slice} is no longer ready for review")
-            send_paseo_feedback(repo, s, args.text)
+            direct = send_paseo_feedback(repo, s, args.text)
         if "checked_tip" in s:
             s["checked_tip"] = None
         snapshot_review(repo, s, args.text)
@@ -6032,9 +6032,10 @@ def guard_hub_write(repo: str, card: dict) -> None:
             die(f"{card['id']}: this Paseo agent is stopped or recovering. Leave it to the user.")
 
 
-def paseo_review_owner(repo: str, card: dict, *, approval: bool = False) -> str:
+def paseo_review_owner(repo: str, card: dict, *, approval: bool = False, required: bool = True) -> str | None:
     """Idle OMP sessions aren't reliably visible to notify-claim's process
-    scan, and native providers don't poll it. Steer the owning chat once."""
+    scan, and native providers don't poll it. Steer the owning chat once.
+    Without `required`, a slice with no identifiable chat gives None."""
     sid = card["id"]
     if session := card.get("session"):
         # A spawn can own a slice without a slice label. After a provider
@@ -6044,6 +6045,8 @@ def paseo_review_owner(repo: str, card: dict, *, approval: bool = False) -> str:
         matches = [rec for name, _, rec in slice_agents(repo) if name == sid]
         rec = matches[0] if len(matches) == 1 else None
     if not rec or rec["labels"].get("verify_repo") != repo or rec["labels"].get("verify_role") not in ("slice", "spawn", "resume"):
+        if not required:
+            return None
         die(f"{sid}: couldn't identify a unique Paseo owner. Open the slice's chat.")
     # A user approval can continue a stored chat after the daemon unloaded it.
     allowed = ("idle", "running", "closed") if approval else ("idle", "running")
@@ -6066,13 +6069,18 @@ def send_paseo_approval(repo: str, board: dict, card: dict) -> None:
     card["landing"] = {"state": "handed", "at": int(card["notify_sent_at"])}
 
 
-def send_paseo_feedback(repo: str, card: dict, text: str | None) -> None:
+def send_paseo_feedback(repo: str, card: dict, text: str | None) -> bool:
+    """Steer the owning chat. False when the slice has no Paseo chat: the
+    caller leaves the feedback for notify-claim's session scan."""
     sid = card["id"]
-    owner = paseo_review_owner(repo, card)
+    owner = paseo_review_owner(repo, card, required=False)
+    if not owner:
+        return False
     where = f" in {card['worktree']}" if card.get("worktree") else ""
     request = f"I asked for changes to {sid} on the verify board" + (f": {text}" if text else ".")
     send_paseo(owner, f"{request}\n\nMake the changes{where} and post the slice again with `verify ready` for review.",
                timeout=20)
+    return True
 
 
 def cmd_recovery_events(args) -> None:
