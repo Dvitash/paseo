@@ -3,11 +3,6 @@ use crate::style::{BG, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon};
 use gpui_component::{input, tooltip::Tooltip};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) enum Row {
-    Folder(usize, Status),
-    Agent(usize),
-}
-
 // The desktop app picks a swatch by hashing the project view key, not its display name.
 pub(super) fn badge(key: &str, name: &str) -> Div {
     const COLORS: [u32; 10] = [
@@ -35,7 +30,7 @@ pub(super) fn badge(key: &str, name: &str) -> Div {
         .child(initial)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Status {
     Idle,
     Unread,
@@ -187,58 +182,7 @@ impl Workspace {
                 .map(|entry| entry.0.clone())
                 .unwrap_or_else(|| string(&event, "cwd").to_owned());
         }
-        self.rebuild_sidebar();
         self.filter(cx);
-    }
-
-    fn rebuild_sidebar(&mut self) {
-        let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut folded: HashMap<&str, Status> = HashMap::new();
-        for (ix, id) in self.order.iter().enumerate() {
-            let agent = &self.agents[id];
-            let cwd = string(agent, "cwd");
-            let parent = string(agent, "parentId");
-            if self.collapsed.contains(cwd) {
-                let status = folded.entry(cwd).or_insert(Status::Idle);
-                *status = (*status).max(Status::of(agent));
-            } else if !parent.is_empty()
-                && self
-                    .agents
-                    .get(parent)
-                    .is_some_and(|a| string(a, "cwd") == cwd && string(a, "parentId").is_empty())
-            {
-                children.entry(parent).or_default().push(ix);
-            } else {
-                groups.entry(cwd).or_default().push(ix);
-            }
-        }
-        let mut rows = Vec::with_capacity(self.order.len() + self.folders.len());
-        for (ix, (cwd, _)) in self.folders.iter().enumerate() {
-            rows.push(Row::Folder(
-                ix,
-                folded.get(cwd.as_str()).copied().unwrap_or(Status::Idle),
-            ));
-            for &index in groups.get(cwd.as_str()).into_iter().flatten() {
-                rows.push(Row::Agent(index));
-                if let Some(nested) = children.get(self.order[index].as_str()) {
-                    rows.extend(nested.iter().copied().map(Row::Agent));
-                }
-            }
-        }
-        // Chat reordering or a status push doesn't change any measurements. Only
-        // invalidate the variable-height list when project boundaries move.
-        if rows.len() != self.rows.len()
-            || rows
-                .iter()
-                .zip(&self.rows)
-                .any(|(a, b)| matches!(a, Row::Folder(..)) != matches!(b, Row::Folder(..)))
-        {
-            let top = self.list_scroll.logical_scroll_top();
-            self.list_scroll.reset(rows.len());
-            self.list_scroll.scroll_to(top);
-        }
-        self.rows = rows;
     }
 
     fn project_badge(&self, cwd: &str, name: &str, status: Status, bg: u32) -> Div {
@@ -255,168 +199,6 @@ impl Workspace {
         })
     }
 
-    fn sidebar_row(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
-        let row = h_flex()
-            .id(("directory", ix))
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .gap(space_px(8.))
-            .pl(space_px(8.))
-            .pr(space_px(2.))
-            .rounded(radius_px(8.))
-            .cursor_pointer();
-        let outer = div().w_full().px(space_px(8.));
-        match self.rows[ix] {
-            Row::Folder(index, status) => {
-                let (cwd, name) = &self.folders[index];
-                let folded = self.collapsed.contains(cwd);
-                let path = SharedString::from(cwd.clone());
-                let label = path.clone();
-                let target = path.clone();
-                let menu = path.clone();
-                let right_click = path.clone();
-                let leading = h_flex()
-                    .size(px(16.))
-                    .relative()
-                    .justify_center()
-                    .flex_none()
-                    .when(self.show_badges, |s| {
-                        s.child(
-                            self.project_badge(cwd, name, status, SIDE())
-                                .group_hover("project-row", |style| style.opacity(0.)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(1.))
-                            .left(px(1.))
-                            .size(px(14.))
-                            .when(self.show_badges, |s| {
-                                s.opacity(0.)
-                                    .group_hover("project-row", |style| style.opacity(1.))
-                            })
-                            .child(if folded {
-                                icon("chevron-right", 14.)
-                            } else {
-                                icon("chevron-down", 14.)
-                            }),
-                    );
-                outer
-                    .pb(space_px(4.))
-                    .child(
-                        row.h(px(40.))
-                            .group("project-row")
-                            .text_color(rgb(SOFT()))
-                            .hover(|s| s.bg(rgb(HOVER())))
-                            .tooltip(move |w, c| Tooltip::new(label.clone()).build(w, c))
-                            .child(leading)
-                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                            .child(
-                                h_flex()
-                                    .gap(space_px(2.))
-                                    .flex_none()
-                                    .child(
-                                        control("new-in-folder", "plus", "New workspace").on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.create(
-                                                    target.to_string(),
-                                                    false,
-                                                    false,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        control(
-                                            "project-actions",
-                                            "ellipsis-vertical",
-                                            "Project actions",
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.project_menu(&menu, window, cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, _, w, cx| {
-                                    this.project_menu(&right_click, w, cx)
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.cwd = path.to_string();
-                                if !this.collapsed.remove(path.as_str()) {
-                                    this.collapsed.insert(path.to_string());
-                                }
-                                this.rebuild_sidebar();
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element()
-            }
-            Row::Agent(index) => {
-                let id = &self.order[index];
-                let agent = &self.agents[id];
-                let active = self.nav.active() == Some(id)
-                    && !matches!(self.sidebar_panel, Some("history" | "schedules"));
-                let title = SharedString::from(self.title(id));
-                let key = SharedString::from(id.clone());
-                let menu = key.clone();
-                let right_click = key.clone();
-                let end_of_group = matches!(self.rows.get(ix + 1), None | Some(Row::Folder(..)));
-                outer
-                    .pb(space_px(if end_of_group { 14. } else { 2. }))
-                    .child(
-                        row.h(px(36.))
-                            .when(!string(agent, "parentId").is_empty(), |s| {
-                                s.pl(space_px(24.))
-                            })
-                            .when(active, |s| s.bg(rgb(SELECTED())))
-                            .text_color(rgba(if active { 0xfafafaff } else { 0xfafafac2 }))
-                            .hover(|s| {
-                                s.bg(rgb(if active { SELECTED() } else { HOVER() }))
-                                    .text_color(rgb(FG()))
-                            })
-                            .when(self.show_status, |s| {
-                                s.child(
-                                    h_flex()
-                                        .size(px(16.))
-                                        .flex_none()
-                                        .justify_center()
-                                        .child(Status::of(agent).mark()),
-                                )
-                            })
-                            .child(div().flex_1().min_w_0().truncate().child(title))
-                            .child(
-                                control("chat-actions", "ellipsis-vertical", "Workspace actions")
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        cx.stop_propagation();
-                                        this.chat_menu(&menu, w, cx);
-                                    })),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, _, w, cx| {
-                                    this.chat_menu(&right_click, w, cx)
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                                this.open(&key, click.modifiers().shift, window, cx);
-                            })),
-                    )
-                    .into_any_element()
-            }
-        }
-    }
-
     pub(super) fn sidebar(&self, cx: &Context<Self>) -> Div {
         let shortcut = |action, glyph, title| {
             control(action, glyph, title)
@@ -426,7 +208,6 @@ impl Workspace {
                 })
                 .on_click(cx.listener(move |this, _, w, c| this.sidebar_action(action, w, c)))
         };
-        let projects = self.projects_enabled();
         let nav = [
             ("new-workspace", "plus", "New workspace"),
             // History stays reachable from Search (Ctrl+K) and Ctrl+Shift+H, not a sidebar row.
@@ -479,7 +260,7 @@ impl Workspace {
                             )
                     })),
             )
-            .when(projects, |s| {
+            .child({
                 struct ResizeSplit;
                 let workspace = cx.weak_entity();
                 let min = px(120.);
@@ -505,75 +286,37 @@ impl Workspace {
                             Empty
                         })
                     });
-                s.child(
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .on_drag_move(cx.listener(
-                            move |s, drag: &DragMoveEvent<ResizeSplit>, _, c| {
-                                let height = drag.bounds.size.height;
-                                if height > min * 2. {
-                                    let top = drag.event.position.y - drag.bounds.top();
-                                    s.sidebar_split = top.clamp(min, height - min) / height;
-                                    c.notify();
-                                }
-                            },
-                        ))
-                        .child({
-                            let mut top = self.projects(cx);
-                            top.style().flex_grow = Some(self.sidebar_split);
-                            top
-                        })
-                        .child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .h(px(1.))
-                                .bg(rgb(LINE()))
-                                .child(handle),
-                        )
-                        .child({
-                            let mut bottom = self.terminals(cx);
-                            bottom.style().flex_grow = Some(1. - self.sidebar_split);
-                            bottom
-                        }),
-                )
-            })
-            .when(!projects, |s| {
-                s.child(
-                    h_flex()
-                        .pl(space_px(16.))
-                        .pr(space_px(12.))
-                        .pt(space_px(2.))
-                        .h(px(38.))
-                        .flex_none()
-                        .justify_between()
-                        .text_size(text_px(12.))
-                        .child("Workspaces")
-                        .child(shortcut("display", "sliders-horizontal", "Display options")),
-                )
-                .when(self.rows.is_empty(), |s| {
-                    s.child(
-                        div()
-                            .px(space_px(16.))
-                            .py(space_px(8.))
-                            .child(if self.connected {
-                                "No workspaces yet"
-                            } else {
-                                "Waiting for the daemon"
-                            }),
-                    )
-                })
-                .child(
-                    list(
-                        self.list_scroll.clone(),
-                        cx.processor(|this, ix, _, cx| this.sidebar_row(ix, cx)),
-                    )
-                    .w_full()
-                    .min_w_0()
+                v_flex()
                     .flex_1()
-                    .min_h_0(),
-                )
+                    .min_h_0()
+                    .on_drag_move(
+                        cx.listener(move |s, drag: &DragMoveEvent<ResizeSplit>, _, c| {
+                            let height = drag.bounds.size.height;
+                            if height > min * 2. {
+                                let top = drag.event.position.y - drag.bounds.top();
+                                s.sidebar_split = top.clamp(min, height - min) / height;
+                                c.notify();
+                            }
+                        }),
+                    )
+                    .child({
+                        let mut top = self.projects(cx);
+                        top.style().flex_grow = Some(self.sidebar_split);
+                        top
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h(px(1.))
+                            .bg(rgb(LINE()))
+                            .child(handle),
+                    )
+                    .child({
+                        let mut bottom = self.terminals(cx);
+                        bottom.style().flex_grow = Some(1. - self.sidebar_split);
+                        bottom
+                    })
             })
             .child(self.meters(cx))
             .child(

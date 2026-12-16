@@ -31,7 +31,6 @@ use gpui_component::{
 use navigation::Navigation;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sidebar::Row;
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -180,7 +179,6 @@ pub struct Workspace {
     meters_open: bool,
     board_allowed: bool,
     look_allowed: bool,
-    prefer_projects: bool,
     project_strip: Value,
     project_filter: Option<&'static str>,
     doctor: controls::Doctor,
@@ -199,9 +197,6 @@ pub struct Workspace {
     path: Entity<InputState>,
     path_for_terminal: Option<bool>,
     sidebar_hidden: bool,
-    collapsed: HashSet<String>,
-    rows: Vec<Row>,
-    list_scroll: ListState,
     explorer: Entity<Explorer>,
     explorer_open: bool,
     schedules: Entity<Schedules>,
@@ -261,7 +256,6 @@ impl Workspace {
         cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             InputEvent::Change => {
                 this.filter(cx);
-                this.list_scroll.scroll_to(ListOffset::default());
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => this.search_submit(window, cx),
@@ -328,7 +322,6 @@ impl Workspace {
             meters_open: false,
             board_allowed: false,
             look_allowed: false,
-            prefer_projects: true,
             project_strip: Value::Null,
             project_filter: None,
             doctor: Default::default(),
@@ -345,9 +338,6 @@ impl Workspace {
             models: Value::Null,
             path_for_terminal: None,
             sidebar_hidden: false,
-            collapsed: HashSet::new(),
-            rows: Vec::new(),
-            list_scroll: ListState::new(0, ListAlignment::Top, px(96.)),
             explorer,
             explorer_open: false,
             schedules,
@@ -396,9 +386,6 @@ impl Workspace {
                 #[cfg(self_update)]
                 if ready {
                     self.reload.directory_ready = true;
-                    if let Some(top) = self.reload.list.take() {
-                        self.list_scroll.scroll_to(top);
-                    }
                 }
             }
             "usage" => self.usage = event,
@@ -810,7 +797,6 @@ impl Workspace {
     fn restore_display(&mut self, prefs: &Value, cx: &mut Context<Self>) {
         set_zoom(prefs["zoom"].as_i64().unwrap_or(100), cx);
         self.show_badges = prefs["badges"] != false;
-        self.prefer_projects = prefs["projects"] != false;
         self.show_status = prefs["status"] != false;
         self.sidebar_hidden = prefs["hidden"] == true;
         self.explorer_open = prefs["explorer"] == true;
@@ -912,7 +898,7 @@ impl Workspace {
 
     fn display_settings(&self) -> Value {
         json!({
-            "projects":self.prefer_projects,"badges":self.show_badges,"status":self.show_status,
+            "badges":self.show_badges,"status":self.show_status,
             "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom(),
             "orchestratorRatio":self.orchestrator_ratio,"sidebarSplit":self.sidebar_split,"rowOrder":self.row_order
         })

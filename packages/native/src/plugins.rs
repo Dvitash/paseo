@@ -328,6 +328,13 @@ impl Plugins {
             .any(|p| p["id"] == plugin && yes(&p["allowed"]) && p["status"] == "running")
     }
 
+    pub(crate) fn project_grant_key(&self) -> Option<String> {
+        let board = list(&self.catalog)
+            .iter()
+            .find(|p| p["id"] == BOARD && p["status"] == "running" && p["allowed"] == false)?;
+        board["key"].as_str().map(str::to_owned)
+    }
+
     pub(crate) fn update_models(
         &mut self,
         agents: &HashMap<String, Value>,

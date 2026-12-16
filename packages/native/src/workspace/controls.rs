@@ -130,16 +130,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn chat_menu(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_target = id.to_owned();
-        self.sidebar_action("chat", window, cx);
-    }
-
-    pub(super) fn project_menu(&mut self, cwd: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_target = cwd.to_owned();
-        self.sidebar_action("project", window, cx);
-    }
-
     pub(super) fn sidebar_action(
         &mut self,
         action: &'static str,
@@ -209,33 +199,19 @@ impl Workspace {
     }
 
     fn run_menu_action(&mut self, action: &'static str, w: &mut Window, c: &mut Context<Self>) {
-        let panel = self.sidebar_panel;
         let target = std::mem::take(&mut self.menu_target);
-        let cwd = match panel {
-            Some("project") => target.clone(),
-            Some("chat") => self
-                .agents
-                .get(&target)
-                .map(|a| string(a, "cwd").into())
-                .unwrap_or_else(|| self.cwd.clone()),
-            _ => self.cwd.clone(),
-        };
         self.dismiss(w, c);
         match action {
-            "open" => self.open(&target, false, w, c),
-            "beside" => self.open(&target, true, w, c),
             "archive" => self.confirm_archive = Some(target),
-            "copy" => c.write_to_clipboard(ClipboardItem::new_string(cwd)),
-            "terminal" | "draft" => self.create(cwd, action == "terminal", false, w, c),
+            "copy" => c.write_to_clipboard(ClipboardItem::new_string(self.cwd.clone())),
+            "terminal" | "draft" => {
+                self.create(self.cwd.clone(), action == "terminal", false, w, c)
+            }
             "split" => self.toggle_split(w, c),
             "close" => {
                 if let Some(id) = self.nav.active().map(str::to_owned) {
                     self.close(&id, w, c)
                 }
-            }
-            "project-list" => {
-                self.prefer_projects = !self.prefer_projects;
-                self.remember();
             }
             "refresh" => self.sender.send(json!({"type":"refresh"})),
             "badges" | "status" => {
@@ -687,30 +663,16 @@ impl Workspace {
         }
         let mut items = Vec::new();
         match panel {
-            "chat" | "workspace" | "project" => {
-                items.push(("copy", "copy", "Copy workspace path"));
-                if panel == "chat" {
-                    items.extend([
-                        ("open", "message-circle", "Open workspace"),
-                        ("beside", "columns-2", "Open in split"),
-                    ]);
-                }
-                if panel != "chat" {
-                    items.extend([
-                        ("draft", "plus", "New chat"),
-                        ("terminal", "square-terminal", "New terminal"),
-                    ]);
-                }
-                if panel == "workspace" {
-                    items.extend([
-                        ("import", "import", "Import session"),
-                        ("split", "columns-2", "Toggle split"),
-                        ("close", "x", "Close tab"),
-                    ]);
-                }
-                if panel == "chat"
-                    || (panel == "workspace" && self.agents.contains_key(&self.menu_target))
-                {
+            "workspace" => {
+                items.extend([
+                    ("copy", "copy", "Copy workspace path"),
+                    ("draft", "plus", "New chat"),
+                    ("terminal", "square-terminal", "New terminal"),
+                    ("import", "import", "Import session"),
+                    ("split", "columns-2", "Toggle split"),
+                    ("close", "x", "Close tab"),
+                ]);
+                if self.agents.contains_key(&self.menu_target) {
                     items.push(("archive", "archive", "Archive workspace"));
                 }
             }
@@ -719,17 +681,6 @@ impl Workspace {
                 ("import", "import", "Import session"),
             ]),
             "display" => {
-                if self.board_allowed {
-                    items.push((
-                        "project-list",
-                        if self.prefer_projects {
-                            "check"
-                        } else {
-                            "layout-dashboard"
-                        },
-                        "Projects & Terminals",
-                    ));
-                }
                 items.extend([
                     (
                         "badges",

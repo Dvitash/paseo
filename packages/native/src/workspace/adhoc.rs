@@ -144,7 +144,13 @@ impl Workspace {
                         .px(space_px(16.))
                         .py(space_px(6.))
                         .text_size(text_px(14.))
-                        .child("No agents or terminals"),
+                        .child(if !self.connected {
+                            "Waiting for the daemon"
+                        } else if !self.board_allowed {
+                            "Projects access required"
+                        } else {
+                            "No agents or terminals"
+                        }),
                 )
             })
             .child(

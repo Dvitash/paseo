@@ -751,19 +751,15 @@ impl Render for Workspace {
         let mut area = h_flex().size_full();
         let content = self.content(cx);
         if left || right {
-            let projects = self.projects_enabled();
             let mut layout = h_resizable((
                 "layout",
-                zoom() as usize * 8
-                    + usize::from(projects) * 4
-                    + usize::from(left) * 2
-                    + usize::from(right),
+                zoom() as usize * 4 + usize::from(left) * 2 + usize::from(right),
             ));
             if left {
                 layout = layout.child(
                     resizable_panel()
-                        .size(px(if projects { 392. } else { 320. }))
-                        .size_range(px(if projects { 260. } else { 180. })..px(500.))
+                        .size(px(392.))
+                        .size_range(px(260.)..px(500.))
                         .child(self.sidebar(cx)),
                 );
             }

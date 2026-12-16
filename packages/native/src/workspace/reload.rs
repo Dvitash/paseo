@@ -26,7 +26,6 @@ pub(super) struct Pending {
     pub(super) reconnecting: bool,
     pub(super) directory_ready: bool,
     pub(super) explorer: Option<crate::explorer::Reload>,
-    pub(super) list: Option<ListOffset>,
     pub(super) projects: Option<Point<Pixels>>,
     pub(super) adhoc: Option<Point<Pixels>>,
 }
@@ -54,8 +53,6 @@ pub(crate) struct Handoff {
     display: Value,
     plugins: Value,
     explorer: Option<crate::explorer::Reload>,
-    collapsed: HashSet<String>,
-    list: (usize, Pixels),
     projects: Point<Pixels>,
     adhoc: Point<Pixels>,
 }
@@ -293,7 +290,6 @@ impl Workspace {
             tabs.insert(key, saved);
         }
         let bounds = window.window_bounds();
-        let top = self.list_scroll.logical_scroll_top();
         Some(Handoff {
             #[cfg(target_os = "linux")]
             bridge_pid: bridge::CHILD_PID.load(Ordering::Relaxed),
@@ -311,8 +307,6 @@ impl Workspace {
             display: self.display_settings(),
             plugins,
             explorer: self.explorer.read(cx).snapshot(),
-            collapsed: self.collapsed.clone(),
-            list: (top.item_ix, top.offset_in_item),
             projects: self.project_scroll.offset(),
             adhoc: self.adhoc_scroll.0.borrow().base_handle.offset(),
         })
@@ -321,16 +315,11 @@ impl Workspace {
     fn restore_update(&mut self, state: Handoff, window: &mut Window, cx: &mut Context<Self>) {
         self.reload.reconnecting = true;
         self.reload.explorer = state.explorer;
-        self.reload.list = Some(ListOffset {
-            item_ix: state.list.0,
-            offset_in_item: state.list.1,
-        });
         self.reload.projects = Some(state.projects);
         self.reload.adhoc = Some(state.adhoc);
         self.restore_display(&state.display, cx);
         self.serial = state.serial;
         self.cwd = state.cwd;
-        self.collapsed = state.collapsed;
         self.nav = state.nav;
         self.board_chat = state.board_chat;
         self.new_workspace = state.new_workspace;

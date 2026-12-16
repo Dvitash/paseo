@@ -51,10 +51,6 @@ fn breakdown(p: &Value) -> String {
 }
 
 impl Workspace {
-    pub(super) fn projects_enabled(&self) -> bool {
-        self.board_allowed && self.prefer_projects
-    }
-
     pub(super) fn show_board(
         &mut self,
         page: &'static str,
@@ -113,7 +109,7 @@ impl Workspace {
     }
 
     pub(super) fn step_entry(&mut self, step: isize, w: &mut Window, c: &mut Context<Self>) {
-        if !self.projects_enabled() {
+        if !self.board_allowed {
             c.propagate();
             return;
         }
@@ -161,7 +157,7 @@ impl Workspace {
             .as_array()
             .map_or(0, Vec::len)
             + self.adhoc.as_array().map_or(0, Vec::len);
-        if !self.projects_enabled() || index >= total {
+        if !self.board_allowed || index >= total {
             c.propagate();
             return;
         }
@@ -177,7 +173,7 @@ impl Workspace {
 
     /// Small keycap shown on sidebar rows while Alt is held.
     pub(super) fn entry_hint(&self, ix: usize) -> Option<Div> {
-        (self.alt_held && self.projects_enabled() && ix < 9).then(|| {
+        (self.alt_held && self.board_allowed && ix < 9).then(|| {
             div()
                 .flex_none()
                 .size(px(18.))
@@ -333,17 +329,43 @@ impl Workspace {
             .px(space_px(7.))
             .gap(space_px(2.))
             .when(projects.is_empty(), |s| {
-                s.child(
-                    div()
-                        .px(space_px(11.))
-                        .py(space_px(6.))
-                        .text_size(text_px(13.))
-                        .child(if self.project_strip.is_null() {
-                            "Loading…"
-                        } else {
-                            "No active projects"
-                        }),
-                )
+                let message = div()
+                    .px(space_px(11.))
+                    .py(space_px(6.))
+                    .text_size(text_px(13.));
+                if !self.connected {
+                    return s.child(message.child("Waiting for the daemon"));
+                }
+                if !self.board_allowed {
+                    let key = self.plugins.read(cx).project_grant_key();
+                    let label = if key.is_some() {
+                        "Allow Projects on this device"
+                    } else {
+                        "Check plugin access"
+                    };
+                    return s.child(
+                        message
+                            .id("project-access")
+                            .cursor_pointer()
+                            .text_color(rgb(ACCENT()))
+                            .hover(|s| s.bg(rgb(HOVER())))
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                if let Some(key) = &key {
+                                    s.sender.send(json!({
+                                        "type": "plugin.allow", "key": key, "allow": true
+                                    }));
+                                } else {
+                                    s.show_board("access", None, false, w, c);
+                                }
+                            })),
+                    );
+                }
+                s.child(message.child(if self.project_strip.is_null() {
+                    "Loading…"
+                } else {
+                    "No active projects"
+                }))
             })
             .when_some(
                 filter.filter(|_| rows.is_empty() && !projects.is_empty()),
