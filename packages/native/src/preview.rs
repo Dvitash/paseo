@@ -457,6 +457,17 @@ impl Viewer {
         Self::open(preview, window, cx);
     }
 
+    pub(crate) fn visual(
+        name: SharedString,
+        page: Entity<Story>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> WeakEntity<Self> {
+        let preview =
+            cx.new(|cx| Preview::new_content(name, "Visual".into(), Content::Story(page), cx));
+        Self::open(preview, window, cx)
+    }
+
     pub fn audio(name: SharedString, window: &mut Window, cx: &mut App) -> WeakEntity<Self> {
         let preview = cx.new(|cx| {
             Preview::new_content(

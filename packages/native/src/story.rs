@@ -48,6 +48,11 @@ pub(crate) fn is_story(url: &str) -> bool {
 
 type Update = std::result::Result<Arc<RenderImage>, String>;
 
+enum Page {
+    Story(String),
+    Visual(SharedString),
+}
+
 pub(crate) struct Story {
     commands: Sender<Value>,
     bounds: Bounds<Pixels>,
@@ -57,16 +62,33 @@ pub(crate) struct Story {
     painted: Option<Arc<RenderImage>>,
     window: Option<AnyWindowHandle>,
     error: Option<SharedString>,
+    visual_focus: Option<FocusHandle>,
+    inline: bool,
 }
 
 impl Story {
     pub(crate) fn new(url: String, cx: &mut App) -> Entity<Self> {
+        Self::start(Page::Story(url), cx)
+    }
+
+    pub(crate) fn visual(html: SharedString, cx: &mut App) -> Entity<Self> {
+        Self::start(Page::Visual(html), cx)
+    }
+
+    pub(crate) fn set_inline(&mut self, inline: bool, cx: &mut Context<Self>) {
+        self.inline = inline;
+        cx.notify();
+    }
+
+    fn start(page: Page, cx: &mut App) -> Entity<Self> {
+        let visual = matches!(page, Page::Visual(_));
+        let kind = if visual { "visual" } else { "story" };
         cx.new(move |cx| {
             let (commands, input) = async_channel::unbounded();
             let (output, updates) = async_channel::bounded(1);
-            let worker = thread::Builder::new().name("story".into()).spawn(move || {
-                if let Err(error) = run(&url, input, &output) {
-                    let _ = output.force_send(Err(format!("Cannot open story: {error}")));
+            let worker = thread::Builder::new().name(kind.into()).spawn(move || {
+                if let Err(error) = run(page, input, &output) {
+                    let _ = output.force_send(Err(format!("Cannot open {kind}: {error}")));
                 }
             });
             cx.spawn(async move |this, cx| {
@@ -108,7 +130,9 @@ impl Story {
                 window: None,
                 error: worker
                     .err()
-                    .map(|e| format!("Cannot start story: {e}").into()),
+                    .map(|e| format!("Cannot start {kind}: {e}").into()),
+                visual_focus: visual.then(|| cx.focus_handle()),
+                inline: visual,
             }
         })
     }
@@ -247,11 +271,32 @@ impl Render for Story {
             .inset_0(),
         );
         let Some(frame) = &self.painted else {
-            return panel.child("Opening story…");
+            return panel.child(if self.visual_focus.is_some() {
+                "Opening visual…"
+            } else {
+                "Opening story…"
+            });
         };
+        let inline_focus = self.visual_focus.as_ref().filter(|_| self.inline).cloned();
+        let wheel_focus = inline_focus.clone();
         panel
             .child(img(frame.clone()).size_full().object_fit(ObjectFit::Fill))
-            .on_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, _| {
+            .when_some(inline_focus.as_ref(), |panel, focus| {
+                panel
+                    .track_focus(focus)
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                        this.key_down(e);
+                        cx.stop_propagation();
+                    }))
+                    .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, cx| {
+                        this.key_up(e);
+                        cx.stop_propagation();
+                    }))
+            })
+            .on_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, window, _| {
+                if let Some(focus) = &inline_focus {
+                    focus.focus(window);
+                }
                 this.mouse_button(e.button, true, e.click_count, e.position, e.modifiers);
             }))
             .capture_any_mouse_up(cx.listener(Self::mouse_up))
@@ -276,7 +321,11 @@ impl Render for Story {
                     this.send(json!({"mouse": {"type": "mouseMoved", "x": -1, "y": -1}}));
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, window, cx| {
+                // A visual should not trap the chat's scroll wheel until clicked.
+                if wheel_focus.as_ref().is_some_and(|f| !f.is_focused(window)) {
+                    return;
+                }
                 cx.stop_propagation();
                 let d = e.delta.pixel_delta(gpui::px(32.));
                 this.mouse(
@@ -290,8 +339,13 @@ impl Render for Story {
     }
 }
 
-fn run(url: &str, input: Receiver<Value>, output: &Sender<Update>) -> io::Result<()> {
-    let url = story_url(url).ok_or_else(|| io::Error::other("Invalid story link"))?;
+fn run(page: Page, input: Receiver<Value>, output: &Sender<Update>) -> io::Result<()> {
+    let arg = match &page {
+        Page::Story(raw) => story_url(raw)
+            .ok_or_else(|| io::Error::other("Invalid story link"))?
+            .to_string(),
+        Page::Visual(_) => "--visual".to_owned(),
+    };
     let node = env::current_exe()?.with_file_name("node");
     let mut child = Command::new(if node.is_file() { node } else { "node".into() })
         .args([
@@ -299,7 +353,7 @@ fn run(url: &str, input: Receiver<Value>, output: &Sender<Update>) -> io::Result
             "--eval",
             include_str!("../story.mjs"),
             "--",
-            url.as_str(),
+            &arg,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -308,6 +362,18 @@ fn run(url: &str, input: Receiver<Value>, output: &Sender<Update>) -> io::Result
     let reader = BufReader::new(child.stdout.take().unwrap());
     let commands = input.clone();
     thread::spawn(move || {
+        // Keep the document out of argv and send it before the first layout.
+        if let Page::Visual(html) = page {
+            #[derive(serde::Serialize)]
+            struct Init<'a> {
+                visual: &'a str,
+            }
+            if serde_json::to_writer(&mut writer, &Init { visual: &html }).is_err()
+                || writer.write_all(b"\n").is_err()
+            {
+                return;
+            }
+        }
         while let Ok(command) = commands.recv_blocking() {
             if serde_json::to_writer(&mut writer, &command).is_err()
                 || writer
@@ -332,7 +398,7 @@ fn frames(mut reader: impl BufRead, output: &Sender<Update>) -> io::Result<()> {
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            return Err(io::Error::other("Story helper exited"));
+            return Err(io::Error::other("Preview helper exited"));
         }
         if let Some(error) = line.strip_prefix('!') {
             return Err(io::Error::other(error.trim().to_owned()));

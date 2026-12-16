@@ -167,6 +167,12 @@ The desktop waits for a pause in typing and for sends and dialogs to finish. It 
 on the new build with the same tabs, drafts and scroll positions. The daemon keeps running.
 Drafts transfer in memory only. Closing the app manually still discards unsent text.
 
+Ask an OMP chat for an interactive chart or comparison. Desktop renders completed `visual`
+fences in assistant replies as offline HTML with inline CSS and scripts. Click inside to
+interact, or expand the card for more room. `svg` fences show diagrams. Ordinary `html`
+examples and tool output stay as text. The desktop uses the same Chromium installation as
+story previews. Web and mobile clients show the fenced source.
+
 To retry offline machines automatically, install the user units on Spark once:
 
 ```bash

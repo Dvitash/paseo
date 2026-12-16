@@ -33,6 +33,7 @@ mod patch;
 mod scrollbar;
 mod shell;
 mod tools;
+mod visual;
 
 use crate::style::{
     self, ACCENT as BLUE, ACCENT as GREEN, AMBER, mono, px, radius_px, space_px, text_px,
@@ -1553,6 +1554,7 @@ impl Chat {
         if open && row.document.is_none() {
             let mut doc = match msg.kind.as_str() {
                 "system" => Document::plain(msg.text.clone()),
+                "assistant" => parse_markdown(&msg.text, true),
                 _ => markdown(&msg.text),
             };
             doc.highlight(key.clone(), cx);
@@ -2141,6 +2143,7 @@ enum Block {
     },
     Table(Vec<Vec<RichText>>),
     Images(Vec<SharedString>),
+    Visual(visual::Figure),
     Rule,
 }
 
@@ -2154,6 +2157,7 @@ impl Block {
     ) -> AnyElement {
         match self {
             Self::Images(images) => media.gallery(index, images, cx).into_any_element(),
+            Self::Visual(figure) => figure.card(index),
             Self::Prose {
                 body,
                 heading,
@@ -2418,6 +2422,10 @@ fn diff_spans(text: &str) -> Spans {
 }
 
 fn markdown(text: &str) -> Document {
+    parse_markdown(text, false)
+}
+
+fn parse_markdown(text: &str, allow_visuals: bool) -> Document {
     let mut doc = Document::default();
     let mut line = Inline::default();
     let mut style = HighlightStyle::default();
@@ -2428,8 +2436,8 @@ fn markdown(text: &str) -> Document {
     let mut link = None;
     let mut table = Vec::<Vec<RichText>>::new();
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut events = Parser::new_ext(text, opts);
-    while let Some(event) = events.next() {
+    let mut events = Parser::new_ext(text, opts).into_offset_iter();
+    while let Some((event, span)) = events.next() {
         let flush = |doc: &mut Document, line: &mut Inline| {
             if !line.text.is_empty() {
                 doc.blocks.push(Block::Prose {
@@ -2476,7 +2484,7 @@ fn markdown(text: &str) -> Document {
                 flush(&mut doc, &mut line);
                 // Provider image paragraphs often merge into one assistant message.
                 let mut depth = 1;
-                for token in events.by_ref() {
+                for (token, _) in events.by_ref() {
                     match token {
                         Event::Start(Tag::Image { .. }) => depth += 1,
                         Event::End(TagEnd::Image) => {
@@ -2502,12 +2510,21 @@ fn markdown(text: &str) -> Document {
                     _ => "",
                 };
                 let mut code = String::new();
-                for token in events.by_ref() {
+                for (token, _) in events.by_ref() {
                     match token {
                         Event::Text(t) => code.push_str(&t),
                         Event::End(TagEnd::CodeBlock) => break,
                         _ => {}
                     }
+                }
+                if allow_visuals
+                    && lists.is_empty()
+                    && quote == 0
+                    && let CodeBlockKind::Fenced(info) = &kind
+                    && let Some(figure) = visual::Figure::parse(info, &text[span], &code)
+                {
+                    doc.blocks.push(Block::Visual(figure));
+                    continue;
                 }
                 let label = if language.is_empty() {
                     "Code"

@@ -61,7 +61,9 @@ fi
 if [[ -z "${VERIFY_OMP_ARGS:-}${VERIFY_OMP_FRESH_ARGS:-}" ]]; then
   title_ext="$here/paseo-omp-title.ts"
   if ((rpc && !skip_title)) && [[ -f "$title_ext" ]]; then
-    exec omp --extension "$title_ext" "$@"
+    # RPC omits OMP's terminal-only figure guidance. Keep code examples inert.
+    visual='Paseo desktop: when asked for a visual reply, chart, or interactive comparison, use a top-level ```visual Short title fence containing self-contained HTML with inline CSS and JS. Fit a responsive 360px-high dark panel. No network, file access or external libraries. For static diagrams use a ```svg fence with a viewBox. Close the fence and include a brief text takeaway. Use ```html for code examples.'
+    exec omp --extension "$title_ext" --append-system-prompt "$visual" "$@"
   fi
   exec omp "$@"
 fi
