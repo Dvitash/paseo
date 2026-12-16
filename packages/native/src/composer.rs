@@ -1008,7 +1008,7 @@ impl Composer {
                         Some(Choice::new(
                             item["id"].as_str()?,
                             item["title"].as_str().unwrap_or_default(),
-                            "",
+                            item["detail"].as_str().unwrap_or_default(),
                         ))
                     })
                     .collect();
@@ -1379,6 +1379,7 @@ pub(crate) trait PickerHost: Sized + 'static {
                 el.child(icon("rotate-ccw", 14.).text_color(rgb(SOFT())))
             })
             .child(div().min_w_0().truncate().child(choice.title.clone()))
+            .when(picker.menu == Menu::Resume, |el| el.child(div().flex_1()))
             .when(
                 picker.menu == Menu::Model || !choice.detail.is_empty(),
                 |el| {
