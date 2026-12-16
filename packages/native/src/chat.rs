@@ -3,7 +3,7 @@ use crate::style::{
     ACCENT, BORDER, BUBBLE, FG as INK, HOVER, LINE, PANEL, RED, SELECTED, SOFT as MUTED, icon,
 };
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
+    AnyElement, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
     InteractiveText, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, StrikethroughStyle, StyledText,
     Task, Window, combine_highlights, div, list, prelude::*, relative, rgb, rgba,
@@ -555,30 +555,36 @@ pub struct Chat {
     working: gpui::Entity<WorkingDots>,
     look_allowed: bool,
     selection: Option<Selection>,
-    texts: RefCell<Vec<Entry>>,
+    texts: Rc<RefCell<Vec<Entry>>>,
 }
 
 type SelId = (usize, usize, usize);
 
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Pos {
     id: SelId,
     at: usize,
 }
 
+#[derive(Clone, Copy)]
+enum SelectBy {
+    Character,
+    Word,
+    Line,
+}
+
 struct Selection {
-    anchor: Pos,
-    head: Pos,
-    dragging: bool,
+    anchor: Range<Pos>,
+    head: Range<Pos>,
+    dragging: Option<SelectBy>,
 }
 
 impl Selection {
     fn ordered(&self) -> (Pos, Pos) {
-        if self.anchor <= self.head {
-            (self.anchor, self.head)
-        } else {
-            (self.head, self.anchor)
-        }
+        (
+            self.anchor.start.min(self.head.start),
+            self.anchor.end.max(self.head.end),
+        )
     }
 
     // The part of text `id` (of `len` bytes) the selection covers.
@@ -597,90 +603,139 @@ struct Entry {
     id: SelId,
     layout: gpui::TextLayout,
     text: SharedString,
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Entry {
+    fn hit(&self, mut p: gpui::Point<Pixels>, by: SelectBy) -> Range<Pos> {
+        let layout = &self.layout;
+        // GPUI treats the exact bottom of a hard line as a wrap past its end.
+        // Hit the middle of the visual row, including at integer pixel boundaries.
+        let top = layout.bounds().top();
+        let height = layout.line_height();
+        p.y = top + height * (((p.y - top) / height).floor() + 0.5);
+        let hit = layout.index_for_position(p);
+        let (Ok(at) | Err(at)) = hit;
+        let bytes = match by {
+            SelectBy::Character => {
+                let mut caret = at;
+                // Snap to the nearer edge of the shaped glyph. Hit-test again
+                // rather than stepping a byte into a multi-byte glyph cluster.
+                if hit.is_ok()
+                    && let Some(left) = layout.position_for_index(at)
+                    && let Some(right) = layout.position_for_index(at + 1)
+                {
+                    let x = if left.y == right.y {
+                        left.x
+                    } else {
+                        layout.bounds().left()
+                    };
+                    if p.x - x >= (right.x - x) / 2. {
+                        p.x = right.x;
+                        let (Ok(next) | Err(next)) = layout.index_for_position(p);
+                        caret = next;
+                    }
+                }
+                caret..caret
+            }
+            SelectBy::Word => word_at(&self.text, at),
+            SelectBy::Line => {
+                let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+                let end = self.text[at..]
+                    .find('\n')
+                    .map_or(self.text.len(), |i| at + i + 1);
+                start..end
+            }
+        };
+        let pos = |at| Pos { id: self.id, at };
+        pos(bytes.start)..pos(bytes.end)
+    }
 }
 
 // What a message needs to draw and report selectable text.
 #[derive(Clone, Copy)]
 struct Select<'a> {
     state: Option<&'a Selection>,
-    texts: &'a RefCell<Vec<Entry>>,
+    texts: &'a Rc<RefCell<Vec<Entry>>>,
     row: usize,
 }
 
 impl Chat {
-    // Closest text drawn this frame to the pointer, so a drag can leave
-    // the block it started in.
-    fn text_at(&self, p: gpui::Point<Pixels>) -> Option<Pos> {
+    fn begin_selection(&mut self, id: SelId, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let texts = self.texts.borrow();
-        let gap = |a: Pixels, lo: Pixels, hi: Pixels| {
-            if a < lo {
-                lo - a
-            } else if a > hi {
-                a - hi
-            } else {
-                px(0.)
-            }
+        let Some(entry) = texts.iter().find(|entry| entry.id == id) else {
+            return;
         };
-        let entry = texts
-            .iter()
-            .filter_map(|e| Some((e, e.bounds.get()?)))
-            .min_by(|(_, a), (_, b)| {
-                let key = |r: &Bounds<Pixels>| {
-                    (gap(p.y, r.top(), r.bottom()), gap(p.x, r.left(), r.right()))
-                };
-                key(a)
-                    .partial_cmp(&key(b))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })?;
-        let (Ok(at) | Err(at)) = entry.0.layout.index_for_position(p);
-        Some(Pos {
-            id: entry.0.id,
-            at: at.min(entry.0.text.len()),
-        })
+        let by = match e.click_count {
+            2 => SelectBy::Word,
+            3.. => SelectBy::Line,
+            _ => SelectBy::Character,
+        };
+        let head = entry.hit(e.position, by);
+        let anchor = match &self.selection {
+            Some(sel) if e.modifiers.shift => sel.anchor.clone(),
+            _ => head.clone(),
+        };
+        self.selection = Some(Selection {
+            anchor,
+            head,
+            dragging: Some(by),
+        });
+        cx.notify();
     }
 
-    fn drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if e.pressed_button != Some(MouseButton::Left)
-            || !self.selection.as_ref().is_some_and(|s| s.dragging)
-        {
-            return;
-        }
-        if let Some(head) = self.text_at(e.position)
-            && let Some(sel) = self.selection.as_mut()
-            && sel.head != head
-        {
-            sel.head = head;
+    fn clear_selection(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.button == MouseButton::Left && !e.modifiers.shift && self.selection.take().is_some() {
             cx.notify();
         }
     }
 
-    fn release(&mut self, cx: &mut Context<Self>) {
-        let Some(sel) = self.selection.as_mut().filter(|s| s.dragging) else {
+    fn extend_selection(&mut self, p: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(sel) = &mut self.selection else {
             return;
         };
-        sel.dragging = false;
-        let mut picked = Vec::new();
-        {
-            let mut texts: Vec<_> = self
-                .texts
-                .borrow()
-                .iter()
-                .map(|e| (e.id, e.text.clone()))
-                .collect();
-            texts.sort_by_key(|(id, _)| *id);
-            for (id, text) in texts {
-                if let Some(r) = sel.range_in(id, text.len())
-                    && let Some(part) = text.get(r)
-                {
-                    picked.push(part.to_string());
+        let Some(by) = sel.dragging else { return };
+        let texts = self.texts.borrow();
+        // Between blocks, prefer the closest row, then the closest table cell.
+        let mut nearest = None;
+        for entry in texts.iter() {
+            let b = entry.layout.bounds();
+            let dy = (p.y - p.y.clamp(b.top(), b.bottom())).abs();
+            let dx = (p.x - p.x.clamp(b.left(), b.right())).abs();
+            if nearest.is_none_or(|(distance, _)| (dy, dx) < distance) {
+                nearest = Some(((dy, dx), entry));
+                if dy == px(0.) && dx == px(0.) {
+                    break;
                 }
             }
         }
-        if picked.is_empty() {
-            self.selection = None;
-        } else {
-            let item = ClipboardItem::new_string(picked.join("\n"));
+        if let Some((_, entry)) = nearest {
+            let head = entry.hit(p, by);
+            if sel.head != head {
+                sel.head = head;
+                cx.notify();
+            }
+        }
+    }
+
+    fn release(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(e.position, cx);
+        let Some(sel) = self.selection.as_mut().filter(|s| s.dragging.is_some()) else {
+            return;
+        };
+        sel.dragging = None;
+        let mut picked = String::new();
+        for entry in self.texts.borrow().iter() {
+            if let Some(r) = sel.range_in(entry.id, entry.text.len())
+                && let Some(part) = entry.text.get(r)
+            {
+                if !picked.is_empty() {
+                    picked.push('\n');
+                }
+                picked.push_str(part);
+            }
+        }
+        if !picked.is_empty() {
+            let item = ClipboardItem::new_string(picked);
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             cx.write_to_primary(item.clone());
             cx.write_to_clipboard(item);
@@ -715,7 +770,7 @@ impl Chat {
             working: cx.new(|_| WorkingDots::default()),
             look_allowed: false,
             selection: None,
-            texts: RefCell::new(Vec::new()),
+            texts: Rc::default(),
         }
     }
 
@@ -1864,15 +1919,15 @@ impl Render for Chat {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag(e, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.release(cx)),
-            )
+            .capture_any_mouse_down(cx.listener(Self::clear_selection))
+            .on_mouse_down_out(cx.listener(Self::clear_selection))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if e.dragging() {
+                    this.extend_selection(e.position, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .text_size(text_px(15.))
             .line_height(text_px(23.))
             .text_color(rgb(INK()))
@@ -2045,62 +2100,49 @@ impl RichText {
                 })
                 .into_any_element()
         };
-        let bounds = Rc::new(Cell::new(None));
-        select.texts.borrow_mut().push(Entry {
+        let texts = select.texts.clone();
+        let entry = Entry {
             id,
-            layout: layout.clone(),
+            layout,
             text: self.text.clone(),
-            bounds: bounds.clone(),
-        });
-        let down_text = self.text.clone();
+        };
         div()
             .relative()
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    let (Ok(at) | Err(at)) = layout.index_for_position(e.position);
-                    let (anchor, head) = match e.click_count {
-                        2 => word_at(&down_text, at),
-                        3.. => (0, down_text.len()),
-                        _ => (at, at),
-                    };
-                    this.selection = Some(Selection {
-                        anchor: Pos { id, at: anchor },
-                        head: Pos { id, at: head },
-                        dragging: true,
-                    });
-                    cx.notify();
-                }),
+                cx.listener(move |this, e, _, cx| this.begin_selection(id, e, cx)),
             )
             .child(body)
             .child(
-                gpui::canvas(|_, _, _| (), move |b, _, _, _| bounds.set(Some(b)))
-                    .absolute()
-                    .size_full(),
+                // The virtual list also builds rows for measurement. Only
+                // register painted layouts, in the order they appear on screen.
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, _, _| texts.borrow_mut().push(entry),
+                )
+                .absolute()
+                .inset_0(),
             )
             .into_any_element()
     }
 }
 
-fn word_at(text: &str, at: usize) -> (usize, usize) {
-    let at = at.min(text.len());
+fn word_at(text: &str, at: usize) -> Range<usize> {
+    let Some(first) = text[at..].chars().next() else {
+        return at..at;
+    };
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut start = at;
-    for (i, c) in text[..at].char_indices().rev() {
-        if !word(c) {
-            break;
+    let same = |c: char| {
+        if word(first) {
+            word(c)
+        } else {
+            c == first && c != '\n'
         }
-        start = i;
-    }
-    let mut end = at;
-    for (i, c) in text[at..].char_indices() {
-        if !word(c) {
-            break;
-        }
-        end = at + i + c.len_utf8();
-    }
-    (start, end)
+    };
+    let start = text[..at].trim_end_matches(same).len();
+    let end = text.len() - text[at + first.len_utf8()..].trim_start_matches(same).len();
+    start..end
 }
 
 #[derive(Default)]
