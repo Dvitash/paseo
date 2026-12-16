@@ -461,6 +461,7 @@ impl FileInput {
             .w_full()
             .text_size(text_px(TEXT_SIZE))
             .line_height(text_px(22.))
+            .when(cfg!(windows) && !entries.is_empty(), |d| slot_font(d, cx))
             .when(!disabled, |d| {
                 d.capture_action(cx.listener(Self::paste))
                     .capture_action(cx.listener(Self::backspace))
@@ -491,6 +492,25 @@ impl FileInput {
         })
         .child(editor)
     }
+}
+
+// DirectWrite's fallback only consults system fonts, so the embedded slot
+// glyphs (assets/slots.ttf) render as narrow tofu unless that font leads.
+// It has no letters; text falls back to the interface font.
+fn slot_font(editor: Div, cx: &mut Context<FileInput>) -> Div {
+    use gpui_component::ActiveTheme;
+    let family = cx.theme().font_family.to_string();
+    let family = if family.starts_with('.') {
+        "Segoe UI".to_owned()
+    } else {
+        family
+    };
+    let mut editor = editor.font_family("Paseo Slots");
+    editor
+        .text_style()
+        .get_or_insert_with(Default::default)
+        .font_fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![family]));
+    editor
 }
 
 #[cfg(test)]

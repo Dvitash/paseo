@@ -1454,7 +1454,6 @@ impl Plugins {
         let state = text(&sl["status"]);
         let top = row()
             .child(badge(state))
-            .child(title(text(&sl["title"]).to_owned()).text_size(text_px(16.)))
             .child(div().flex_1())
             .child(hint(text(&sl["updated"]).to_owned()));
         let branch = sl["branch"]
@@ -1475,7 +1474,18 @@ impl Plugins {
             .when(self.highlight.as_deref() == Some(id), |d| {
                 d.border_2().border_color(rgb(BLUE()))
             })
-            .child(col().gap_1().child(top).child(info));
+            .child(
+                col()
+                    .gap_1()
+                    .child(top)
+                    .child(
+                        title(text(&sl["title"]).to_owned())
+                            .text_size(text_px(16.))
+                            .w_full()
+                            .min_w_0(),
+                    )
+                    .child(info),
+            );
         let ready = yes(&sl["ready"]) && !yes(&sl["merged"]);
         let ask = text(&sl["ask"]);
         let reason = text(&sl["reason"]);
