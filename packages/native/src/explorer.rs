@@ -1,7 +1,8 @@
 use crate::{
     bridge::Sender,
     style::{
-        BG, DIM, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon, px, radius_px, space_px, text_px,
+        BG, DIM, FG, HOVER, LINE, SELECTED, SIDE, SOFT, icon, mono, px, radius_px, space_px,
+        text_px,
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -182,7 +183,7 @@ impl Preview {
         h_flex()
             .w_full()
             .items_start()
-            .min_h(px(18.))
+            .min_h(px(19.))
             .px(space_px(8.))
             .gap(space_px(8.))
             .child(
@@ -401,21 +402,22 @@ impl Explorer {
     fn header(&self, cx: &Context<Self>) -> Div {
         h_flex()
             .w_full()
-            .h(px(36.))
+            .h(px(52.))
             .flex_shrink_0()
             .gap(space_px(4.))
-            .px(space_px(4.))
+            .px(space_px(8.))
             .border_b_1()
             .border_color(rgb(LINE()))
+            .text_size(text_px(13.))
             .child(
                 h_flex()
                     .id("files")
                     .h(px(28.))
-                    .w(px(70.))
-                    .gap(space_px(4.))
-                    .pl(space_px(8.))
-                    .rounded(radius_px(6.))
+                    .gap(space_px(6.))
+                    .px(space_px(10.))
+                    .rounded_full()
                     .cursor_pointer()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(FG()))
                     .bg(rgb(SELECTED()))
                     .child(icon("files", 14.))
@@ -431,7 +433,7 @@ impl Explorer {
                     .id("refresh-explorer")
                     .size(px(28.))
                     .justify_center()
-                    .rounded(radius_px(6.))
+                    .rounded_full()
                     .text_color(rgb(DIM()))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
@@ -443,14 +445,14 @@ impl Explorer {
 
     fn tree_row(tree: &Tree, ix: usize, cx: &Context<Self>) -> AnyElement {
         let (depth, entry) = &tree.rows[ix];
-        let row = h_flex()
+        // The row is a rounded capsule inside the list's full-width slot, so hover reads as a
+        // soft pill while the guide lines stay continuous.
+        let slot = h_flex()
             .relative()
             .h(px(32.))
             .w_full()
-            .overflow_hidden()
-            .pl(space_px(12. + 16. * *depth as f32))
-            .pr(space_px(8.))
-            .gap(space_px(8.))
+            .px(space_px(6.))
+            .py(space_px(1.))
             .children((0..*depth).map(|level| {
                 div()
                     .absolute()
@@ -460,10 +462,22 @@ impl Explorer {
                     .w(px(1.))
                     .bg(rgb(LINE()))
             }));
+        let row = h_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(radius_px(8.))
+            .pl(space_px(6. + 16. * *depth as f32))
+            .pr(space_px(8.))
+            .gap(space_px(8.))
+            .text_size(text_px(14.));
         if matches!(entry.kind, Kind::Notice) {
-            return row
-                .text_color(rgb(SOFT()))
-                .child(div().truncate().child(entry.name.clone()))
+            return slot
+                .child(
+                    row.text_color(rgb(SOFT()))
+                        .child(div().truncate().child(entry.name.clone())),
+                )
                 .into_any_element();
         }
         let hint = entry.path.to_string();
@@ -473,21 +487,23 @@ impl Explorer {
             icon("file", 16.)
         };
         let entry = entry.clone();
-        row.id(("tree-row", ix))
-            .cursor_pointer()
-            .text_color(rgb(0xc3c4c4))
-            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
-            .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
-            .child(glyph.text_color(rgb(DIM())))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(entry.name.clone()),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.select(&entry, cx)))
-            .into_any_element()
+        slot.child(
+            row.id(("tree-row", ix))
+                .cursor_pointer()
+                .text_color(rgb(SOFT()))
+                .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
+                .tooltip(move |w, c| Tooltip::new(hint.clone()).build(w, c))
+                .child(glyph.text_color(rgb(DIM())))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(entry.name.clone()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.select(&entry, cx))),
+        )
+        .into_any_element()
     }
 
     fn rows(&self, cx: &Context<Self>) -> AnyElement {
@@ -515,13 +531,14 @@ impl Explorer {
         let path = preview.path.clone();
         let header = h_flex()
             .id("back-to-tree")
-            .h(px(34.))
+            .h(px(40.))
             .w_full()
             .flex_shrink_0()
             .gap(space_px(8.))
             .px(space_px(12.))
             .border_b_1()
             .border_color(rgb(LINE()))
+            .text_size(text_px(13.))
             .text_color(rgb(SOFT()))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
@@ -558,9 +575,9 @@ impl Explorer {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .font_family("monospace")
-                .text_size(text_px(12.))
-                .line_height(text_px(18.)),
+                .font_family(mono())
+                .text_size(text_px(13.))
+                .line_height(text_px(19.)),
             )
         }
     }

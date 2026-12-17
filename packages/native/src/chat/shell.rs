@@ -119,16 +119,18 @@ pub(super) fn summary(msg: &Message) -> (SharedString, bool) {
     (result.into(), true)
 }
 
+// The VS Code shell palettes, picked per theme so tokens keep their contrast.
 fn token(style: &str) -> u32 {
+    let light = crate::style::is_light();
     style
         .split_whitespace()
         .find_map(|s| match s {
-            "comment" => Some(0x71a05c),
-            "kw" => Some(0x569cd6),
-            "var" | "secret" => Some(0x98dbff),
-            "str" | "path" => Some(0xe5946f),
-            "num" => Some(0xa7d48e),
-            "cmd" | "fn" => Some(0xe1dc8d),
+            "comment" => Some(if light { 0x3f7a2a } else { 0x71a05c }),
+            "kw" => Some(if light { 0x0b52c4 } else { 0x569cd6 }),
+            "var" | "secret" => Some(if light { 0x00507a } else { 0x98dbff }),
+            "str" | "path" => Some(if light { 0xa33a12 } else { 0xe5946f }),
+            "num" => Some(if light { 0x0f7a50 } else { 0xa7d48e }),
+            "cmd" | "fn" => Some(if light { 0x7a5a00 } else { 0xe1dc8d }),
             "chip" | "badge" => Some(ACCENT()),
             _ => None,
         })

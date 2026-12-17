@@ -8,7 +8,7 @@ import { build } from "esbuild";
 
 const names = `
   clipboard-check cpu memory-stick activity gpu arrow-down-up
-  pin grid-2x2 list bell volume-2 rotate-ccw
+  pin grid-2x2 list bell volume-2 rotate-ccw moon sun
   plus history search calendar-clock settings-2 sliders-horizontal ellipsis-vertical ellipsis
   folder-plus folder-open folder gauge server circle-help settings inbox keyboard panel-left
   panel-right panel-right-open panel-left-open terminal square-terminal columns-2 layout-dashboard
@@ -30,7 +30,7 @@ for (const name of new Set(names)) {
   const key = name.replace(/(^|-)([a-z0-9])/g, (_, __, c) => c.toUpperCase());
   const icon = lucide[key];
   if (!icon) throw new Error(`Unknown Lucide icon ${name}`);
-  svg.set(name, renderToStaticMarkup(createElement(icon, { strokeWidth: 1.5, color: "black" })));
+  svg.set(name, renderToStaticMarkup(createElement(icon, { strokeWidth: 1.8, color: "black" })));
 }
 for (const name of ["claude", "codex"]) {
   svg.set(name, readFileSync(`../app/assets/icons/${name}.svg`, "utf8").replaceAll("1em", "24"));

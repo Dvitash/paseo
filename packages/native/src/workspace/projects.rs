@@ -3,9 +3,6 @@ use super::*;
 use crate::style::{DANGER, WARNING};
 use gpui_component::tooltip::Tooltip;
 
-const WORKING: u32 = 0xf2c94c;
-const READY: u32 = 0x6cb17b;
-
 /// Card counts the board publishes per project (`counts`), most urgent first. They count
 /// cards, never agents, so hidden slice agents stay out of the sidebar.
 const BUCKETS: [(&str, &str); 4] = [
@@ -19,8 +16,8 @@ fn bucket_color(key: &str) -> u32 {
     match key {
         "asks" => WARNING(),
         "blocked" => DANGER(),
-        "ready" => READY,
-        _ => WORKING,
+        "ready" => SUCCESS(),
+        _ => GOLD(),
     }
 }
 
@@ -239,11 +236,13 @@ impl Workspace {
             .collect();
         let header = h_flex()
             .flex_none()
-            .h(px(36.))
-            .px(space_px(11.))
+            .h(px(40.))
+            .pl(space_px(20.))
+            .pr(space_px(12.))
             .gap(space_px(7.))
-            .text_size(text_px(12.5))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("PROJECTS"))
+            .text_size(text_px(13.))
+            .text_color(rgb(DIM()))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Projects"))
             .when(!projects.is_empty(), |s| {
                 s.child(if filter.is_some() {
                     format!("{}/{}", rows.len(), projects.len())
@@ -284,16 +283,19 @@ impl Workspace {
                 h_flex()
                     .id(("project-filter", i))
                     .flex_none()
-                    .h(px(20.))
-                    .px(space_px(6.))
+                    .h(px(23.))
+                    .px(space_px(8.))
                     .gap(space_px(4.))
                     .rounded_full()
-                    .border_1()
-                    .border_color(rgb(if active { BORDER() } else { SIDE() }))
+                    .bg(rgb(FIELD()))
                     .cursor_pointer()
                     .text_size(text_px(11.5))
-                    .hover(|s| s.bg(rgb(HOVER())))
-                    .when(active, |s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
+                    .hover(|s| s.bg(rgb(SELECTED())))
+                    .when(active, |s| {
+                        s.bg(rgb(SELECTED()))
+                            .text_color(rgb(FG()))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
                     .child(div().size(px(6.)).rounded_full().bg(rgb(bucket_color(key))))
                     .child(format!("{n} {label}"))
                     .tooltip(move |w, c| {
@@ -326,7 +328,7 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.project_scroll)
-            .px(space_px(7.))
+            .px(space_px(10.))
             .gap(space_px(2.))
             .when(projects.is_empty(), |s| {
                 let message = div()
@@ -417,7 +419,7 @@ impl Workspace {
                             .px(space_px(4.))
                             .rounded_full()
                             .bg(rgb(bucket_color(key)))
-                            .text_color(rgb(0xffffff))
+                            .text_color(rgb(BG()))
                             .font_weight(FontWeight::BOLD)
                             .line_height(text_px(16.))
                             .child(format!("?{n}"))
@@ -448,19 +450,19 @@ impl Workspace {
         let color = match status {
             "stalled" => DANGER(),
             "needs" => DANGER(),
-            "working" => WORKING,
-            _ if unread => READY,
+            "working" => GOLD(),
+            _ if unread => SUCCESS(),
             _ => SOFT(),
         };
         let mut row = h_flex()
             .id(("sidebar-project", ix))
             .flex_none()
-            .h(px(32.))
+            .h(px(34.))
             .px(space_px(11.))
-            .gap(space_px(9.))
-            .rounded(radius_px(6.))
+            .gap(space_px(11.))
+            .rounded(radius_px(11.))
             .text_color(rgb(FG()))
-            .text_size(text_px(15.))
+            .text_size(text_px(14.))
             .cursor_pointer()
             .when(!active, |s| s.hover(|s| s.bg(rgb(HOVER()))))
             .when(active, |s| {
@@ -502,7 +504,7 @@ impl Workspace {
                     .px(space_px(4.))
                     .rounded_full()
                     .bg(rgb(color))
-                    .text_color(rgb(0xffffff))
+                    .text_color(rgb(BG()))
                     .font_weight(FontWeight::BOLD)
                     .text_size(text_px(11.))
                     .line_height(text_px(16.))

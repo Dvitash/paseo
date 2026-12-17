@@ -505,7 +505,7 @@ fn slot_font(editor: Div, cx: &mut Context<FileInput>) -> Div {
     } else {
         family
     };
-    let mut editor = editor.font_family("Paseo Slots");
+    let mut editor = editor.font_family(pills::FAMILY);
     editor
         .text_style()
         .get_or_insert_with(Default::default)

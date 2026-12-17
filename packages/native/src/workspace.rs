@@ -795,6 +795,7 @@ impl Workspace {
     }
 
     fn restore_display(&mut self, prefs: &Value, cx: &mut Context<Self>) {
+        set_light(prefs["light"] == true, cx);
         set_zoom(prefs["zoom"].as_i64().unwrap_or(100), cx);
         self.show_badges = prefs["badges"] != false;
         self.show_status = prefs["status"] != false;
@@ -896,8 +897,15 @@ impl Workspace {
         }
     }
 
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        set_light(!is_light(), cx);
+        self.remember();
+        cx.notify();
+    }
+
     fn display_settings(&self) -> Value {
         json!({
+            "light":is_light(),
             "badges":self.show_badges,"status":self.show_status,
             "hidden":self.sidebar_hidden,"explorer":self.explorer_open,"zoom":zoom(),
             "orchestratorRatio":self.orchestrator_ratio,"sidebarSplit":self.sidebar_split,"rowOrder":self.row_order

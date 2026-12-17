@@ -1,62 +1,147 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Content titlebar height; the sidebar header and the Explorer header match it.
+const BAR: f32 = 52.;
 
 fn tool(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .size(px(26.))
+        .group(id)
+        .size(px(30.))
         .flex_none()
         .justify_center()
-        .rounded(radius_px(6.))
+        .rounded(radius_px(8.))
         .cursor_pointer()
-        .text_color(rgb(SOFT()))
-        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
+        .hover(|s| s.bg(rgb(HOVER())))
+        .active(|s| s.bg(rgb(SELECTED())))
         .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
-        .child(icon(glyph, 14.))
+        .child(icon(glyph, 16.).group_hover(id, |s| s.text_color(rgb(FG()))))
 }
 
 fn pill(id: &'static str, glyph: &'static str, title: &'static str) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_none()
-        .gap(space_px(8.))
+        .gap(space_px(6.))
         .h(px(32.))
         .px(space_px(12.))
         .rounded_full()
         .cursor_pointer()
-        .border_1()
-        .border_color(rgb(BORDER()))
-        .text_color(rgb(SOFT()))
-        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
-        .child(icon(glyph, 14.))
+        .bg(rgb(FIELD()))
+        .text_color(rgb(FG()))
+        .text_size(text_px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .hover(|s| s.bg(rgb(SELECTED())))
+        .child(icon(glyph, 14.).text_color(rgb(ACCENT())))
         .child(title)
 }
 
-fn card(glyph: &'static str, title: &'static str, detail: &'static str) -> Stateful<Div> {
-    v_flex()
-        .id(title)
-        .w(px(220.))
-        .h(px(if glyph == "plug" { 132. } else { 140. }))
-        .gap(space_px(4.))
-        .p(space_px(16.))
+/// A keyboard shortcut chip.
+fn kbd(keys: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(space_px(6.))
+        .rounded(radius_px(5.))
+        .border_1()
+        .border_color(rgb(BORDER()))
+        .text_size(text_px(11.5))
+        .line_height(text_px(18.))
+        .text_color(rgb(DIM()))
+        .child(keys)
+}
+
+/// The folder a workspace runs in, as a muted chip beside its title.
+fn place(name: &str) -> Div {
+    h_flex()
+        .min_w_0()
+        .max_w(px(180.))
+        .h(px(24.))
+        .px(space_px(8.))
+        .gap(space_px(5.))
+        .rounded(radius_px(6.))
+        .bg(rgb(FIELD()))
+        .text_size(text_px(12.5))
+        .text_color(rgb(SOFT()))
+        .child(icon("folder", 12.))
+        .child(div().min_w_0().truncate().child(name.to_owned()))
+}
+
+fn section(title: &'static str) -> Div {
+    h_flex()
+        .h(px(28.))
+        .text_size(text_px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(FG()))
+        .child(title)
+}
+
+fn tile(
+    id: &'static str,
+    glyph: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    keys: Option<&'static str>,
+) -> Stateful<Div> {
+    let color = match glyph {
+        "folder-open" => AMBER(),
+        "inbox" => VIOLET(),
+        "square-terminal" => GREEN(),
+        "plug" => CYAN(),
+        _ => ACCENT(),
+    };
+    h_flex()
+        .id(id)
+        .flex_basis(px(240.))
+        .flex_grow()
+        .min_w_0()
+        .h(px(68.))
+        .gap(space_px(12.))
+        .px(space_px(14.))
         .rounded(radius_px(12.))
         .cursor_pointer()
         .bg(rgb(PANEL()))
         .border_1()
         .border_color(rgb(LINE()))
-        .hover(|s| s.bg(rgb(SELECTED())))
-        .line_height(text_px(18.))
+        .hover(|s| s.bg(rgb(HOVER())).border_color(rgb(BORDER())))
+        .active(|s| s.bg(rgb(SELECTED())))
         .child(
-            icon(glyph, 20.)
-                .mb(space_px(8.))
-                .text_color(rgb(if glyph == "folder-open" {
-                    GREEN()
-                } else {
-                    SOFT()
-                })),
+            h_flex()
+                .flex_none()
+                .size(px(36.))
+                .justify_center()
+                .rounded(radius_px(10.))
+                .bg(Hsla::from(rgb(color)).opacity(0.1))
+                .child(icon(glyph, 18.).text_color(rgb(color))),
         )
-        .child(title)
-        .child(div().text_color(rgb(SOFT())).child(detail))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .gap(space_px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(FG()))
+                                .child(title),
+                        )
+                        .children(keys.map(kbd)),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(text_px(12.5))
+                        .line_height(text_px(17.))
+                        .text_color(rgb(SOFT()))
+                        .child(detail),
+                ),
+        )
 }
 
 impl Workspace {
@@ -79,35 +164,81 @@ impl Workspace {
         }
     }
 
-    fn titlebar(&self, cx: &Context<Self>) -> Div {
+    fn titlebar(&self, left: bool, cx: &Context<Self>) -> Div {
         let active = self.nav.active();
         let page = match self.sidebar_panel {
-            Some("history") => Some("History"),
-            Some("schedules") => Some("Schedules"),
+            Some("history") => Some(("history", "History")),
+            Some("schedules") => Some(("calendar-clock", "Schedules")),
             _ => None,
         };
         let plain = page.is_none() && (active.is_none() || active == self.new_workspace.as_deref());
         let bar = h_flex()
             .flex_none()
             .w_full()
-            .h(px(36.))
-            .px(space_px(4.))
+            .h(px(BAR))
+            .px(space_px(10.))
             .gap(space_px(8.))
             .child(
-                tool("sidebar", "panel-left", "Toggle sidebar   Ctrl Shift B")
-                    .on_click(cx.listener(|s, _, _, c| s.toggle_sidebar(c))),
-            );
+                tool(
+                    "sidebar",
+                    if left {
+                        "panel-left"
+                    } else {
+                        "panel-left-open"
+                    },
+                    "Toggle sidebar   Ctrl Shift B",
+                )
+                .on_click(cx.listener(|s, _, _, c| s.toggle_sidebar(c))),
+            )
+            // The sidebar carries the wordmark; keep the brand visible while it is hidden.
+            .when(!left, |s| {
+                s.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(space_px(6.))
+                        .child(icon("butterfly", 18.).text_color(rgb(ACCENT())))
+                        .child(
+                            div()
+                                .text_size(text_px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Paseo"),
+                        ),
+                )
+            });
         if plain {
             return bar;
         }
-        let mut bar = bar.border_b_1().border_color(rgb(LINE()));
-        if let Some(title) = page {
-            return bar.child(title);
+        let bar = bar.border_b_1().border_color(rgb(LINE())).when(!left, |s| {
+            s.child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(18.))
+                    .mx(space_px(4.))
+                    .bg(rgb(LINE())),
+            )
+        });
+        let heading = |glyph: &'static str, title: &'static str| {
+            h_flex()
+                .min_w_0()
+                .gap(space_px(8.))
+                .child(icon(glyph, 16.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text_px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+        };
+        if let Some((glyph, title)) = page {
+            return bar.child(heading(glyph, title));
         }
         let id = active.unwrap();
         if id == BOARD {
             return bar
-                .child("Projects")
+                .child(heading("layout-dashboard", "Projects"))
                 .child(div().flex_1())
                 .child(
                     tool("machine", "gauge", "Machine stats").on_click(
@@ -122,8 +253,8 @@ impl Workspace {
                             s.child(
                                 div()
                                     .absolute()
-                                    .top(px(4.))
-                                    .right(px(4.))
+                                    .top(px(5.))
+                                    .right(px(5.))
                                     .size(px(6.))
                                     .rounded_full()
                                     .bg(rgb(color)),
@@ -136,113 +267,345 @@ impl Workspace {
                 ));
         }
         let tab = &self.tabs[id];
-        bar = bar.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::LIGHT)
-                .child(self.title(id)),
-        );
-        if !tab.cwd.is_empty() {
-            bar = bar.child(
+        let lead = match (self.agents.get(id), &tab.page) {
+            (Some(agent), _) => sidebar::Status::of(agent).mark(),
+            (None, Page::Terminal(_)) => div().flex_none().child(icon("square-terminal", 16.)),
+            (None, _) => div().flex_none().child(icon("message-circle", 16.)),
+        };
+        bar.child(lead)
+            .child(
                 div()
-                    .max_w(px(180.))
+                    .min_w_0()
                     .truncate()
-                    .text_color(rgb(SOFT()))
-                    .child(folder(&tab.cwd).to_owned()),
-            );
-        }
-        bar.child(
-            tool("workspace-menu", "ellipsis", "Workspace actions").on_click(cx.listener(
-                |s, _, w, c| {
-                    s.menu_target = s.nav.active().unwrap_or_default().to_owned();
-                    s.sidebar_action("workspace", w, c);
-                    s.menu_pos = point(s.menu_pos.x - px(12.), px(35.));
-                },
-            )),
-        )
-        .child(div().flex_1())
-        .child(
-            tool("explorer", "panel-right", "Toggle Explorer   Ctrl Shift E")
-                .on_click(cx.listener(|s, _, _, c| s.toggle_explorer(c))),
-        )
+                    .text_size(text_px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title(id)),
+            )
+            .when(!tab.cwd.is_empty(), |s| s.child(place(folder(&tab.cwd))))
+            .child(
+                tool("workspace-menu", "ellipsis", "Workspace actions").on_click(cx.listener(
+                    |s, _, w, c| {
+                        s.menu_target = s.nav.active().unwrap_or_default().to_owned();
+                        s.sidebar_action("workspace", w, c);
+                        // Drop the menu just below the button, whatever the bar height.
+                        s.menu_pos = point(s.menu_pos.x - px(12.), px(BAR / 2. + 19.));
+                    },
+                )),
+            )
+            .child(div().flex_1())
+            .child(
+                tool("explorer", "panel-right", "Toggle Explorer   Ctrl Shift E")
+                    .on_click(cx.listener(|s, _, _, c| s.toggle_explorer(c))),
+            )
     }
 
-    fn welcome(&self, cx: &Context<Self>) -> Div {
+    fn welcome(&self, cx: &Context<Self>) -> Stateful<Div> {
         let links = [
             ("github", "Star", "https://github.com/getpaseo/paseo"),
             ("heart", "Sponsor", "https://github.com/sponsors/boudra"),
             ("discord", "Community", "https://discord.gg/jz8T2uahpH"),
         ];
-        let cards = div()
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let search = h_flex()
+            .id("welcome-search")
+            .w_full()
+            .h(px(46.))
+            .px(space_px(14.))
+            .gap(space_px(10.))
+            .rounded(radius_px(12.))
+            .cursor_pointer()
+            .bg(rgb(FIELD()))
+            .border_1()
+            .border_color(rgb(LINE()))
+            .hover(|s| s.border_color(rgb(BORDER())))
+            .child(icon("search", 16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(DIM()))
+                    .child("Search workspaces, chats and actions…"),
+            )
+            .child(kbd("Ctrl K"))
+            .on_click(cx.listener(|s, _, w, c| s.sidebar_action("search", w, c)));
+        let hero = v_flex()
+            .w_full()
+            .gap(space_px(20.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(space_px(14.))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .size(px(52.))
+                            .justify_center()
+                            .rounded(radius_px(14.))
+                            .bg(rgb(PANEL()))
+                            .border_1()
+                            .border_color(rgb(LINE()))
+                            .shadow_sm()
+                            .child(icon("butterfly", 30.).text_color(rgb(ACCENT()))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text_px(26.))
+                            .line_height(text_px(32.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Welcome to Paseo"),
+                    ),
+            )
+            .child(search);
+        let grid = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .w_full()
-            .max_w(px(452.))
-            .min_h(px(284.))
-            .gap(space_px(12.))
+            .gap(space_px(10.))
             .child(
-                card(
+                tile(
+                    "welcome-new",
+                    "plus",
+                    "New workspace",
+                    "Start an agent in a project",
+                    Some("Ctrl N"),
+                )
+                .on_click(cx.listener(|s, _, w, c| s.sidebar_action("new-workspace", w, c))),
+            )
+            .child(
+                tile(
+                    "welcome-add",
                     "folder-open",
                     "Add a project",
-                    "Open a folder on your machine",
+                    "Open a folder",
+                    None,
                 )
                 .on_click(cx.listener(|s, _, w, c| s.ask_path(false, w, c))),
             )
             .child(
-                card(
+                tile(
+                    "welcome-import",
                     "inbox",
                     "Import session",
-                    "Open a Claude Code, Codex or other session you started in a terminal",
+                    "Resume a terminal chat",
+                    None,
                 )
                 .on_click(cx.listener(|s, _, w, c| s.sidebar_action("import", w, c))),
             )
             .child(
-                card(
+                tile(
+                    "welcome-board",
+                    "layout-dashboard",
+                    "Projects",
+                    "Review work across projects",
+                    Some("Ctrl Shift P"),
+                )
+                .on_click(cx.listener(|s, _, w, c| s.sidebar_action("projects", w, c))),
+            )
+            .child(
+                tile(
+                    "welcome-terminal",
+                    "square-terminal",
+                    "Terminal",
+                    "Open a project shell",
+                    Some("Ctrl Shift T"),
+                )
+                .on_click(cx.listener(|s, _, w, c| s.create(s.cwd.clone(), true, false, w, c))),
+            )
+            .child(
+                tile(
+                    "welcome-providers",
                     "plug",
-                    "Setup providers",
-                    "Configure Claude Code, Codex, and more",
+                    "Providers",
+                    "Configure coding agents",
+                    None,
                 )
                 .on_click(cx.listener(|s, _, w, c| s.sidebar_action("providers", w, c))),
             );
+        let actions = v_flex()
+            .w_full()
+            .gap(space_px(10.))
+            .child(section("Quick actions"))
+            .child(grid);
+        let mut chats = v_flex()
+            .w_full()
+            .p(space_px(8.))
+            .pt(space_px(12.))
+            .rounded(radius_px(14.))
+            .bg(rgb(PANEL()))
+            .border_1()
+            .border_color(rgb(LINE()))
+            .shadow_sm()
+            .child(
+                h_flex()
+                    .px(space_px(10.))
+                    .pb(space_px(4.))
+                    .child(section("Recent chats"))
+                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .id("welcome-history")
+                            .gap(space_px(2.))
+                            .cursor_pointer()
+                            .text_size(text_px(13.))
+                            .text_color(rgb(SOFT()))
+                            .hover(|s| s.text_color(rgb(FG())))
+                            .child("See all")
+                            .child(icon("chevron-right", 14.))
+                            .on_click(cx.listener(|s, _, w, c| s.sidebar_action("history", w, c))),
+                    ),
+            );
+        if self.order.is_empty() {
+            chats = chats.child(
+                v_flex()
+                    .px(space_px(10.))
+                    .py(space_px(14.))
+                    .gap(space_px(2.))
+                    .child("No chats yet")
+                    .child(
+                        div()
+                            .text_size(text_px(13.))
+                            .text_color(rgb(SOFT()))
+                            .child("New workspaces and imported sessions show up here."),
+                    ),
+            );
+        } else {
+            chats = chats.children(
+                // The directory keeps chats most recent first.
+                self.order
+                    .iter()
+                    .take(6)
+                    .enumerate()
+                    .map(|(ix, id)| self.recent_row(ix, id, now, cx)),
+            );
+        }
+        // Two columns when there is room; the recent card drops below the actions on narrow panes.
+        let columns = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_start()
+            .w_full()
+            .gap(space_px(24.))
+            .child(
+                div()
+                    .flex_basis(px(440.))
+                    .flex_grow()
+                    .min_w_0()
+                    .child(crate::style::reveal("welcome-actions", actions)),
+            )
+            .child(
+                div()
+                    .flex_basis(px(300.))
+                    .flex_grow()
+                    .min_w_0()
+                    .child(crate::style::reveal("welcome-recent", chats)),
+            );
+        let footer = h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_center()
+            .gap(space_px(24.))
+            .text_size(text_px(12.5))
+            .children(links.map(|(glyph, title, url)| {
+                h_flex()
+                    .id(title)
+                    .group(title)
+                    .gap(space_px(6.))
+                    .cursor_pointer()
+                    .text_color(rgb(DIM()))
+                    .hover(|s| s.text_color(rgb(FG())))
+                    .child(icon(glyph, 13.).group_hover(title, |s| s.text_color(rgb(FG()))))
+                    .child(title)
+                    .on_click(move |_, _, c| c.open_url(url))
+            }));
+        // Auto margins centre the page when it fits and scroll from the top when it doesn't.
         v_flex()
+            .id("home")
             .size_full()
+            .overflow_y_scroll()
             .items_center()
             .child(
                 v_flex()
-                    .id("home")
                     .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .overflow_y_scroll()
-                    .gap(space_px(80.))
-                    .child(icon("butterfly", 52.).text_color(rgb(FG())))
-                    .child(cards),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(76.))
-                    .pb(space_px(44.))
-                    .gap(space_px(32.))
-                    .children(links.map(|(glyph, title, url)| {
-                        h_flex()
-                            .id(title)
-                            .gap(space_px(8.))
-                            .cursor_pointer()
-                            .text_color(rgb(SOFT()))
-                            .hover(|s| s.text_color(rgb(FG())))
-                            .child(icon(glyph, 14.))
-                            .child(title)
-                            .on_click(move |_, _, c| c.open_url(url))
-                    })),
+                    .max_w(px(1040.))
+                    .my_auto()
+                    .px(space_px(24.))
+                    .pt(space_px(32.))
+                    .pb(space_px(24.))
+                    .gap(space_px(28.))
+                    .child(crate::style::reveal("welcome-hero", hero))
+                    .child(columns)
+                    .child(footer),
             )
     }
 
-    fn new_workspace_form(&self, view: &Conversation, cx: &Context<Self>) -> Div {
+    fn recent_row(&self, ix: usize, id: &str, now: u64, cx: &Context<Self>) -> Stateful<Div> {
+        let agent = &self.agents[id];
+        let cwd = string(agent, "cwd");
+        let name = folder(cwd);
+        let status = sidebar::Status::of(agent);
+        let key = self
+            .project_keys
+            .get(cwd)
+            .map(String::as_str)
+            .unwrap_or(cwd);
+        let target = id.to_owned();
+        let title = SharedString::from(self.title(id));
+        h_flex()
+            .id(("recent", ix))
+            .w_full()
+            .gap(space_px(12.))
+            .px(space_px(10.))
+            .py(space_px(8.))
+            .rounded(radius_px(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER())))
+            .active(|s| s.bg(rgb(SELECTED())))
+            .child(
+                sidebar::badge(key, name)
+                    .size(px(32.))
+                    .rounded(radius_px(9.))
+                    .text_size(text_px(14.))
+                    .line_height(text_px(32.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .relative()
+                    .when(self.show_status && status != sidebar::Status::Idle, |s| {
+                        s.child(status.corner(PANEL()))
+                    }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(text_px(12.5))
+                            .line_height(text_px(17.))
+                            .text_color(rgb(DIM()))
+                            .child(format!("{name} · {}", sidebar::age(now, agent))),
+                    ),
+            )
+            .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+            .on_click(cx.listener(move |s, ev: &ClickEvent, w, c| {
+                s.open(&target, ev.modifiers().shift, w, c)
+            }))
+    }
+
+    fn new_workspace_form(&self, view: &Conversation, cx: &Context<Self>) -> Stateful<Div> {
         let name = folder(&self.cwd);
         let project = self
             .project_keys
@@ -252,45 +615,62 @@ impl Workspace {
         let chooser = |panel: &'static str| {
             h_flex()
                 .id(panel)
-                .cursor_pointer()
-                .gap(space_px(4.))
                 .min_w_0()
-                .text_color(rgb(SOFT()))
-                .hover(|s| s.text_color(rgb(FG())))
+                .h(px(32.))
+                .px(space_px(10.))
+                .gap(space_px(6.))
+                .rounded(radius_px(8.))
+                .cursor_pointer()
+                .bg(rgb(FIELD()))
+                .text_color(rgb(FG()))
+                .hover(|s| s.bg(rgb(SELECTED())))
                 .on_click(cx.listener(move |s, _, w, c| s.sidebar_action(panel, w, c)))
         };
+        let chevron = || icon("chevron-down", 12.).text_color(rgb(DIM()));
+        let heading = v_flex().px(space_px(24.)).mb(space_px(20.)).child(
+            h_flex()
+                .gap(space_px(10.))
+                .child(icon("butterfly", 22.).text_color(rgb(ACCENT())))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text_px(24.))
+                        .line_height(text_px(30.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("New workspace"),
+                ),
+        );
+        // Scrolls on short windows; auto margins keep it centred when it fits.
         v_flex()
+            .id("new-workspace-form")
             .size_full()
+            .overflow_y_scroll()
             .items_center()
-            .justify_center()
-            .pb(space_px(64.))
             .child(
                 v_flex()
                     .w_full()
                     .max_w(px(820.))
-                    .child(
-                        div()
-                            .px(space_px(24.))
-                            .text_size(text_px(20.))
-                            .line_height(text_px(26.))
-                            .mb(space_px(32.))
-                            .child("New workspace"),
-                    )
+                    .my_auto()
+                    .pt(space_px(24.))
+                    .pb(space_px(48.))
+                    .child(crate::style::reveal("new-workspace", heading))
                     .child(
                         h_flex()
                             .px(space_px(24.))
-                            .gap(space_px(24.))
-                            .mb(space_px(24.))
+                            .gap(space_px(8.))
+                            .mb(space_px(16.))
                             .child(
                                 chooser("folders")
                                     .child(sidebar::badge(project, name))
-                                    .child(div().truncate().child(name.to_owned()))
-                                    .child(icon("chevron-down", 12.)),
+                                    .child(div().min_w_0().truncate().child(name.to_owned()))
+                                    .child(chevron()),
                             )
                             .child(
                                 chooser("hosts")
                                     .child(
                                         div()
+                                            .flex_none()
                                             .size(px(16.))
                                             .relative()
                                             .child(icon("server", 16.))
@@ -302,22 +682,22 @@ impl Workspace {
                                                     .size(px(6.))
                                                     .rounded_full()
                                                     .bg(rgb(if self.connected {
-                                                        0x35c264
+                                                        SUCCESS()
                                                     } else {
-                                                        SOFT()
+                                                        DIM()
                                                     })),
                                             ),
                                     )
-                                    .child(div().truncate().child(self.hostname.clone()))
-                                    .child(icon("chevron-down", 12.)),
+                                    .child(div().min_w_0().truncate().child(self.hostname.clone()))
+                                    .child(chevron()),
                             )
                             .child(div().flex_1())
                             .child(
                                 chooser("launch")
                                     .flex_none()
-                                    .child(icon("message-circle", 14.))
+                                    .child(icon("message-circle", 14.).text_color(rgb(ACCENT())))
                                     .child("Chat")
-                                    .child(icon("chevron-down", 12.)),
+                                    .child(chevron()),
                             ),
                     )
                     .child(view.composer.clone())
@@ -334,29 +714,25 @@ impl Workspace {
     fn chat_body(&self, id: &str, view: &Conversation, cx: &Context<Self>) -> Div {
         let body = v_flex().w_full().flex_1().min_h_0().min_w_0();
         let timeline = div().w_full().flex_1().min_h_0();
-        let body = if let Some(chat) = &view.chat {
-            body.child(timeline.child(chat.clone()))
-                .children(self.queue_track(id, &view.tracks.queue, cx))
-                .children(self.composer_tracks(id, &view.tracks, cx))
-        } else {
-            body.child(timeline).child(
-                h_flex()
-                    .w_full()
-                    .px(space_px(16.))
-                    .pb(space_px(10.))
-                    .justify_center()
-                    .child(
-                        h_flex().w_full().max_w(px(820.)).child(
-                            pill("import-session", "import", "Import session")
-                                .text_size(text_px(12.))
-                                .bg(rgb(PANEL()))
-                                .on_click(
-                                    cx.listener(|s, _, w, c| s.sidebar_action("import", w, c)),
-                                ),
-                        ),
-                    ),
-            )
-        };
+        let body =
+            if let Some(chat) = &view.chat {
+                body.child(timeline.child(chat.clone()))
+                    .children(self.queue_track(id, &view.tracks.queue, cx))
+                    .children(self.composer_tracks(id, &view.tracks, cx))
+            } else {
+                body.child(timeline).child(
+                    h_flex()
+                        .w_full()
+                        .px(space_px(16.))
+                        .pb(space_px(10.))
+                        .justify_center()
+                        .child(h_flex().w_full().max_w(px(820.)).child(
+                            pill("import-session", "import", "Import session").on_click(
+                                cx.listener(|s, _, w, c| s.sidebar_action("import", w, c)),
+                            ),
+                        )),
+                )
+            };
         body.child(div().w_full().flex_none().child(view.composer.clone()))
     }
 
@@ -372,7 +748,7 @@ impl Workspace {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
     }
@@ -384,18 +760,12 @@ impl Workspace {
         let header = self
             .chat_header(hub.agent.as_deref(), "Orchestrator".into())
             .w_full()
-            .h(px(40.))
+            .h(px(44.))
             .flex_none()
-            .px(space_px(12.))
+            .px(space_px(14.))
             .border_b_1()
             .border_color(rgb(LINE()))
-            .child(
-                div()
-                    .max_w(relative(0.5))
-                    .truncate()
-                    .text_color(rgb(SOFT()))
-                    .child(folder(&hub.repo).to_owned()),
-            );
+            .child(place(folder(&hub.repo)));
         let mut dock = v_flex()
             .id("orchestrator")
             .size_full()
@@ -499,18 +869,10 @@ impl Workspace {
         let Page::Conversation(view) = &tab.page else {
             unreachable!()
         };
-        let header =
-            self.chat_header(Some(id), self.title(id))
-                .flex_1()
-                .when(!tab.cwd.is_empty(), |s| {
-                    s.child(
-                        div()
-                            .max_w(relative(0.4))
-                            .truncate()
-                            .text_color(rgb(SOFT()))
-                            .child(folder(&tab.cwd).to_owned()),
-                    )
-                });
+        let header = self
+            .chat_header(Some(id), self.title(id))
+            .flex_1()
+            .when(!tab.cwd.is_empty(), |s| s.child(place(folder(&tab.cwd))));
         let viewport = window.viewport_size();
         crate::pip::frame(
             "board-chat",
@@ -558,7 +920,58 @@ impl Workspace {
         cx.stop_propagation();
     }
 
-    fn pane(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+    /// Names each side of a split so the focused one is clear at a glance.
+    fn pane_header(&self, index: usize, id: &str) -> Div {
+        let focused = self.nav.pane == index;
+        let tab = &self.tabs[id];
+        h_flex()
+            .flex_none()
+            .w_full()
+            .h(px(36.))
+            .px(space_px(12.))
+            .gap(space_px(8.))
+            .border_b_1()
+            .border_color(rgb(LINE()))
+            .bg(rgb(if focused { BG() } else { SIDE() }))
+            .text_size(text_px(13.))
+            .when_some(self.agents.get(id), |s, agent| {
+                s.child(sidebar::Status::of(agent).mark())
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(if focused {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if focused { FG() } else { SOFT() }))
+                    .child(self.title(id)),
+            )
+            .when(!tab.cwd.is_empty(), |s| {
+                s.child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(160.))
+                        .truncate()
+                        .text_color(rgb(DIM()))
+                        .child(folder(&tab.cwd).to_owned()),
+                )
+            })
+            .child(div().flex_1())
+            .when(focused, |s| {
+                s.child(
+                    div()
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(ACCENT())),
+                )
+            })
+    }
+
+    fn pane(&self, index: usize, chrome: bool, cx: &Context<Self>) -> Stateful<Div> {
         let id = &self.nav.visible[index];
         let tab = &self.tabs[id];
         let body = v_flex()
@@ -584,38 +997,55 @@ impl Workspace {
                         c.notify();
                     }
                 }),
-            );
-        match &tab.page {
-            Page::Terminal(term) => body.child(term.clone()),
-            Page::Projects => body.child(self.board_view(cx)),
-            Page::Conversation(_) if self.board_chat.as_ref() == Some(id) => body,
+            )
+            .when(chrome, |s| s.child(self.pane_header(index, id)));
+        // Fills what the split header leaves, so full-height pages never lose their bottom edge.
+        let page = v_flex().w_full().flex_1().min_h_0().min_w_0();
+        body.child(match &tab.page {
+            Page::Terminal(term) => page.child(term.clone()),
+            Page::Projects => page.child(self.board_view(cx)),
+            Page::Conversation(_) if self.board_chat.as_ref() == Some(id) => page,
             Page::Conversation(view)
                 if self.new_workspace.as_ref() == Some(id) && self.nav.visible.len() == 1 =>
             {
-                body.child(self.new_workspace_form(view, cx))
+                page.child(self.new_workspace_form(view, cx))
             }
-            Page::Conversation(view) => body.child(self.chat_body(id, view, cx)),
-        }
+            Page::Conversation(view) => page.child(self.chat_body(id, view, cx)),
+        })
     }
 
-    fn content(&self, cx: &Context<Self>) -> Div {
+    /// A full-width notice under the titlebar.
+    fn banner() -> Div {
+        h_flex()
+            .flex_none()
+            .min_h(px(44.))
+            .px(space_px(14.))
+            .py(space_px(6.))
+            .gap(space_px(8.))
+            .bg(rgb(PANEL()))
+            .border_b_1()
+            .border_color(rgb(LINE()))
+            .text_size(text_px(13.))
+    }
+
+    fn content(&self, left: bool, cx: &Context<Self>) -> Div {
         let mut area = v_flex()
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .child(self.titlebar(cx));
+            .child(self.titlebar(left, cx));
         if !self.connected || self.error.is_some() {
+            let error = self.error.is_some();
             area = area.child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .bg(rgb(PANEL()))
-                    .text_color(rgb(if self.error.is_some() {
-                        0xe89090
+                Self::banner()
+                    .text_color(rgb(if error { RED() } else { SOFT() }))
+                    .child(if error {
+                        div()
+                            .flex_none()
+                            .child(icon("circle-alert", 15.).text_color(rgb(RED())))
                     } else {
-                        SOFT()
-                    }))
+                        div().flex_none().child(spinner("connecting", 12., SOFT()))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -635,11 +1065,15 @@ impl Workspace {
         }
         if let Some(terminal) = self.path_for_terminal {
             area = area.child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .bg(rgb(SIDE()))
+                Self::banner()
+                    .child(icon(
+                        if terminal {
+                            "square-terminal"
+                        } else {
+                            "folder-open"
+                        },
+                        15.,
+                    ))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.path)))
                     .child(
                         pill(
@@ -661,16 +1095,14 @@ impl Workspace {
         }
         if let Some(id) = self.confirm_archive.clone() {
             area = area.child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .bg(rgb(SIDE()))
+                Self::banner()
+                    .child(icon("archive", 15.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .text_color(rgb(FG()))
                             .child(format!("Archive {}?", self.title(&id))),
                     )
                     .child(
@@ -696,7 +1128,7 @@ impl Workspace {
         }
         let body = match self.nav.visible.len() {
             0 => self.welcome(cx).into_any_element(),
-            1 => self.pane(0, cx).into_any_element(),
+            1 => self.pane(0, false, cx).into_any_element(),
             // Never mount the same chat and its input twice when a regular
             // split already points at the board's docked agent.
             _ if self
@@ -709,11 +1141,11 @@ impl Workspace {
                     .iter()
                     .position(|key| key == BOARD)
                     .unwrap();
-                self.pane(board, cx).into_any_element()
+                self.pane(board, false, cx).into_any_element()
             }
             _ => h_resizable("panes")
-                .child(resizable_panel().child(self.pane(0, cx)))
-                .child(resizable_panel().child(self.pane(1, cx)))
+                .child(resizable_panel().child(self.pane(0, true, cx)))
+                .child(resizable_panel().child(self.pane(1, true, cx)))
                 .into_any_element(),
         };
         area.child(v_flex().flex_1().min_h_0().w_full().child(body))
@@ -730,12 +1162,13 @@ impl Render for Workspace {
                 .is_some_and(|id| id != BOARD && Some(id) != self.new_workspace.as_deref())
             && !matches!(self.sidebar_panel, Some("history" | "schedules"));
         let docked = self.board_visible && self.hub.is_some();
+        // The sidebar shows once the content keeps its minimum beside it (and the Explorer/dock).
         let min_width = if docked {
-            1140.
+            1060.
         } else if right {
-            970.
+            890.
         } else {
-            720.
+            640.
         };
         let left = !self.sidebar_hidden && width >= px(min_width);
         if self.meters_open
@@ -749,7 +1182,7 @@ impl Render for Workspace {
             self.meters_open = false;
         }
         let mut area = h_flex().size_full();
-        let content = self.content(cx);
+        let content = self.content(left, cx);
         if left || right {
             let mut layout = h_resizable((
                 "layout",
@@ -758,9 +1191,9 @@ impl Render for Workspace {
             if left {
                 layout = layout.child(
                     resizable_panel()
-                        .size(px(392.))
+                        .size(px(308.))
                         .size_range(px(260.)..px(500.))
-                        .child(self.sidebar(cx)),
+                        .child(self.sidebar(window.viewport_size().height < px(620.), cx)),
                 );
             }
             layout = layout.child(

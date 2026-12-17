@@ -207,7 +207,7 @@ impl Patch {
                     .w_full()
                     .min_w_0()
                     .when(matches!(run[0].kind, Kind::Added | Kind::Removed), |el| {
-                        el.bg(gpui::rgba((tone << 8) | 0x20))
+                        el.bg(gpui::rgba((tone << 8) | 0x1c))
                     })
                     .children(
                         run.iter()
@@ -242,7 +242,7 @@ impl Patch {
             .min_w_0()
             .min_h(px(18.))
             .when(self.digits > 0, |el| {
-                el.child(div().flex_none().text_color(rgb(MUTED())).child(format!(
+                el.child(div().flex_none().text_color(rgb(DIM())).child(format!(
                     "{:>width$} ",
                     line.number.map(|n| n.to_string()).unwrap_or_default(),
                     width = self.digits

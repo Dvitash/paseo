@@ -97,13 +97,27 @@ impl Terminal {
                     .selection
                     .is_some_and(|range| range.contains_cell(&indexed, cursor.point, cursor.shape))
                 {
-                    (fg, bg) = (FG(), 0x405950);
+                    (fg, bg) = (
+                        FG(),
+                        if style::is_light() {
+                            0xcde5ff
+                        } else {
+                            0x23476b
+                        },
+                    );
                     flags.remove(Flags::DIM);
                 } else if matches.get(hit).is_some_and(|m| m.contains(&pos)) {
                     (fg, bg) = if hit == self.search.active {
                         (BG(), ACCENT())
                     } else {
-                        (FG(), 0x765621)
+                        (
+                            FG(),
+                            if style::is_light() {
+                                0xffe4a3
+                            } else {
+                                0x765621
+                            },
+                        )
                     };
                     flags.remove(Flags::DIM);
                 }

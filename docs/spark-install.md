@@ -158,6 +158,10 @@ If the user timer is enabled, staging alone makes the release available for the 
 under each machine's `~/.local` before a running desktop picks up the update. It never opens
 a closed app. The launcher uses Spark's tailnet WebSocket endpoint unless `PASEO_URL` is set.
 
+Click the sun or moon beside Help in the sidebar to switch between light and dark mode.
+You can also switch in Settings with `Ctrl+,` when the sidebar is hidden.
+Paseo remembers the choice with your workspace layout on each device.
+
 Edit `packages/native/design.json` on Spark to change the running desktops without a build.
 The path unit syncs it on save. The timer retries missed edits and builds native changes
 after you push them to `origin/main` and the native checkout is clean. Run

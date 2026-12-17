@@ -1,6 +1,5 @@
 use super::*;
 
-// Paseo's dark status colors (distinct from the action and destructive colors).
 use crate::style::{DANGER, SUCCESS, WARNING};
 
 fn percent(share: Option<f64>) -> String {
@@ -76,7 +75,7 @@ fn cell(
     v_flex()
         .flex_none()
         .w(relative(0.2))
-        .min_w(px(60.))
+        .min_w(px(56.))
         .flex_grow()
         .pr(space_px(4.))
         .gap(space_px(2.))
@@ -462,8 +461,8 @@ impl Workspace {
                     .border_t_1()
                     .border_color(rgb(LINE()))
                     .bg(rgb(SIDE()))
-                    .px(space_px(14.))
-                    .py(space_px(10.5))
+                    .px(space_px(12.))
+                    .py(space_px(10.))
                     .gap(space_px(6.))
                     .text_size(text_px(12.))
                     .line_height(text_px(16.))

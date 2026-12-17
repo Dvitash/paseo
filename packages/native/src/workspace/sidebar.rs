@@ -57,15 +57,15 @@ impl Status {
                 .size(px(9.))
                 .rounded_full()
                 .justify_center()
-                .bg(rgb(0xf7796d))
+                .bg(rgb(DANGER()))
                 .text_color(rgb(SIDE()))
                 .text_size(text_px(8.))
                 .line_height(text_px(9.))
                 .child("!"),
-            Self::Running => div().flex_none().child(spinner("running", 12., 0xf2c94c)),
-            Self::Failed => dot.bg(rgb(0xf7796d)),
-            Self::Unread => dot.bg(rgb(0x35c264)),
-            Self::Idle => dot.bg(rgba(0x7175744d)),
+            Self::Running => div().flex_none().child(spinner("running", 12., GOLD())),
+            Self::Failed => dot.bg(rgb(DANGER())),
+            Self::Unread => dot.bg(rgb(SUCCESS())),
+            Self::Idle => dot.bg(rgb(BORDER())),
         }
     }
 
@@ -89,18 +89,45 @@ impl Status {
     }
 }
 
-fn control(id: &'static str, glyph: &'static str, hint: &'static str) -> Stateful<Div> {
+fn control(id: &'static str, hint: &'static str) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .size(px(24.))
+        .size(px(32.))
         .flex_none()
         .justify_center()
-        .rounded(radius_px(6.))
+        .rounded_full()
         .cursor_pointer()
-        .text_color(rgb(SOFT()))
-        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(FG())))
+        .hover(|s| s.bg(rgb(HOVER())))
+        .active(|s| s.bg(rgb(SELECTED())))
         .tooltip(move |w, c| Tooltip::new(hint).build(w, c))
-        .child(icon(glyph, 14.))
+}
+
+fn theme_switch(cx: &Context<Workspace>) -> Stateful<Div> {
+    let (glyph, label, color) = if is_light() {
+        ("moon", "Switch to dark mode", BLUE())
+    } else {
+        ("sun", "Switch to light mode", GOLD())
+    };
+    let mark = icon(glyph, 18.).text_color(rgb(color));
+    let mark = if software_rendering() {
+        mark.into_any_element()
+    } else {
+        mark.with_animation(
+            glyph,
+            Animation::new(std::time::Duration::from_millis(230)).with_easing(ease_out_quint()),
+            |svg, t| {
+                let scale = 0.7 + 0.3 * t;
+                svg.with_transformation(
+                    Transformation::rotate(radians((t - 1.) * 1.1))
+                        .with_scaling(size(scale, scale)),
+                )
+            },
+        )
+        .into_any_element()
+    };
+    control("theme", label)
+        .child(mark)
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
 }
 
 impl Workspace {
@@ -199,19 +226,24 @@ impl Workspace {
         })
     }
 
-    pub(super) fn sidebar(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn sidebar(&self, compact: bool, cx: &Context<Self>) -> Div {
         let shortcut = |action, glyph, title| {
-            control(action, glyph, title)
-                .size(px(28.))
-                .when(self.sidebar_panel == Some(action), |s| {
-                    s.bg(rgb(HOVER())).text_color(rgb(FG()))
-                })
+            let selected = self.sidebar_panel == Some(action);
+            let color = if action == "hosts" && !self.connected {
+                DANGER()
+            } else if selected {
+                FG()
+            } else {
+                SOFT()
+            };
+            control(action, title)
+                .when(selected, |s| s.bg(rgb(SELECTED())))
+                .child(icon(glyph, 17.).text_color(rgb(color)))
                 .on_click(cx.listener(move |this, _, w, c| this.sidebar_action(action, w, c)))
         };
         let nav = [
-            ("new-workspace", "plus", "New workspace"),
-            // History stays reachable from Search (Ctrl+K) and Ctrl+Shift+H, not a sidebar row.
             ("search", "search", "Search"),
+            ("new-workspace", "circle-plus", "New workspace"),
             ("schedules", "calendar-clock", "Schedules"),
             ("projects", "clipboard-check", "Projects"),
         ];
@@ -225,36 +257,87 @@ impl Workspace {
             .border_color(rgb(LINE()))
             .text_color(rgb(SOFT()))
             .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(52.))
+                    .px(space_px(18.))
+                    .gap(space_px(9.))
+                    .border_b_1()
+                    .border_color(rgb(LINE()))
+                    .bg(rgb(BG()))
+                    .child(icon("butterfly", 24.).text_color(rgb(ACCENT())))
+                    .child(
+                        div()
+                            .text_size(text_px(17.))
+                            .text_color(rgb(FG()))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Paseo"),
+                    )
+                    .child(div().flex_1())
+                    .when(self.connected, |s| {
+                        s.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text_px(12.))
+                                .child(self.hostname.clone()),
+                        )
+                        .child(
+                            div()
+                                .size(px(7.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(rgb(SUCCESS())),
+                        )
+                    }),
+            )
+            .child(
                 v_flex()
                     .p(space_px(10.))
-                    .pb(space_px(7.))
                     .gap(space_px(2.))
                     .flex_none()
+                    .when(compact, |s| s.flex_row().justify_around())
                     .border_b_1()
                     .border_color(rgb(LINE()))
                     .children(nav.into_iter().map(|(action, glyph, title)| {
+                        if compact {
+                            return shortcut(action, glyph, title);
+                        }
+                        let search = action == "search";
+                        let active = self.sidebar_panel == Some(action)
+                            || (action == "projects"
+                                && self.board_visible
+                                && self.sidebar_panel.is_none());
+                        let color = if active {
+                            FG()
+                        } else if action == "new-workspace" {
+                            ACCENT()
+                        } else {
+                            SOFT()
+                        };
                         h_flex()
                             .id(action)
                             .group("nav-row")
-                            .h(px(32.))
-                            .px(space_px(8.))
-                            .gap(space_px(9.))
-                            .text_size(text_px(15.75))
-                            .rounded(radius_px(8.))
+                            .h(px(35.))
+                            .px(space_px(11.))
+                            .gap(space_px(11.))
+                            .text_size(text_px(14.))
+                            .rounded(radius_px(11.))
                             .cursor_pointer()
-                            .when(
-                                self.sidebar_panel == Some(action) && action != "search",
-                                |s| s.bg(rgb(HOVER())).text_color(rgb(FG())),
-                            )
-                            .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
-                            .child(icon(glyph, 16.))
-                            .child(title)
-                            .child(div().flex_1())
-                            .child(
-                                shortcut_hint(action)
-                                    .opacity(0.)
-                                    .group_hover("nav-row", |s| s.opacity(1.)),
-                            )
+                            .when(search, |s| s.bg(rgb(FIELD())).mb(space_px(6.)))
+                            .when(active, |s| {
+                                s.bg(rgb(SELECTED()))
+                                    .text_color(rgb(FG()))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!active, |s| {
+                                s.hover(|s| s.bg(rgb(HOVER())).text_color(rgb(FG())))
+                            })
+                            .child(icon(glyph, 18.).text_color(rgb(color)))
+                            .child(div().flex_1().truncate().child(title))
+                            .child(shortcut_hint(action).when(!search, |s| {
+                                s.opacity(0.).group_hover("nav-row", |s| s.opacity(1.))
+                            }))
                             .on_click(
                                 cx.listener(move |this, _, w, c| this.sidebar_action(action, w, c)),
                             )
@@ -321,18 +404,15 @@ impl Workspace {
             .child(self.meters(cx))
             .child(
                 h_flex()
-                    .h(px(41.))
-                    .gap(space_px(4.))
-                    .px(space_px(8.))
+                    .h(px(48.))
+                    .gap(space_px(3.))
+                    .px(space_px(10.))
                     .flex_none()
                     .border_t_1()
                     .border_color(rgb(LINE()))
                     .child(shortcut("add-project", "folder-plus", "Add a project"))
                     .child(shortcut("usage", "gauge", "Usage"))
-                    .child(
-                        shortcut("hosts", "server", "Hosts")
-                            .when(!self.connected, |s| s.text_color(rgb(0xf7796d))),
-                    )
+                    .child(shortcut("hosts", "server", "Hosts"))
                     .child(
                         div()
                             .flex_1()
@@ -341,6 +421,7 @@ impl Workspace {
                             .text_size(text_px(12.))
                             .when(!self.connected, |s| s.child(self.status.clone())),
                     )
+                    .child(theme_switch(cx))
                     .child(shortcut("help", "circle-help", "Help"))
                     .child(shortcut("settings", "settings", "Settings")),
             )
@@ -418,7 +499,7 @@ fn timestamp(agent: &Value) -> u64 {
     agent["updatedMs"].as_u64().unwrap_or(0) / 1000
 }
 
-fn age(now: u64, agent: &Value) -> String {
+pub(super) fn age(now: u64, agent: &Value) -> String {
     let seconds = now.saturating_sub(timestamp(agent));
     match seconds {
         0..60 => "Just now".into(),
@@ -593,7 +674,7 @@ impl Workspace {
             .w_full()
             .cursor_pointer()
             .text_color(rgb(FG()))
-            .when(results.cursor == Some(ix), |s| s.bg(rgb(0x2b2e2d)))
+            .when(results.cursor == Some(ix), |s| s.bg(rgb(HOVER())))
             .on_mouse_move(cx.listener(move |this, _, _, c| {
                 if this.search_results.cursor != Some(ix) {
                     this.search_results.cursor = Some(ix);
@@ -680,8 +761,9 @@ impl Workspace {
                     .child(icon("search", 14.))
             })
             .when(!history, |s| {
-                s.h(px(49.))
-                    .px(space_px(16.))
+                s.h(px(54.))
+                    .px(space_px(18.))
+                    .child(icon("search", 18.))
                     .border_b_1()
                     .border_color(rgb(LINE()))
             })
@@ -717,14 +799,15 @@ impl Workspace {
             .left_0()
             .size_full()
             .occlude()
-            .bg(rgba(0x00000080))
+            .bg(rgba(if is_light() { 0x0e162342 } else { 0x00000080 }))
             .flex()
             .justify_center()
             .items_start()
-            .pt(space_px(48.))
+            .pt(space_px(64.))
             .px(space_px(16.))
             .pb(space_px(16.))
-            .child(
+            .child(reveal(
+                "search-reveal",
                 v_flex()
                     .w_full()
                     .max_w(px(640.))
@@ -736,7 +819,7 @@ impl Workspace {
                     .text_color(rgb(SOFT()))
                     .border_1()
                     .border_color(rgb(LINE()))
-                    .rounded(radius_px(8.))
+                    .rounded(radius_px(18.))
                     .shadow_xl()
                     .on_mouse_down_out(cx.listener(|this, _, w, c| this.dismiss(w, c)))
                     .child(self.search_input(false, cx))
@@ -755,7 +838,9 @@ impl Workspace {
                                     .cursor_pointer()
                                     .rounded_full()
                                     .when(self.search_results.scope == scope, |s| {
-                                        s.bg(rgb(0x434645)).text_color(rgb(FG()))
+                                        s.bg(rgb(SELECTED()))
+                                            .text_color(rgb(FG()))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                     })
                                     .hover(|s| s.text_color(rgb(FG())))
                                     .child(scope)
@@ -769,6 +854,6 @@ impl Workspace {
                             })),
                     )
                     .child(self.result_list(false, cx)),
-            )
+            ))
     }
 }

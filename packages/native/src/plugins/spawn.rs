@@ -181,7 +181,7 @@ impl Render for SlicePrompt {
             .flex_1()
             .min_w_0()
             .gap_2()
-            .child(style::icon(icon, 16.).text_color(rgb(GREEN())))
+            .child(style::icon(icon, 16.).text_color(rgb(ACCENT())))
             .child(title(heading).text_size(text_px(17.)))
             .child(hint(subject).truncate().flex_1());
         let mut panel = col()
@@ -191,10 +191,10 @@ impl Render for SlicePrompt {
             .bg(rgb(style::PANEL()))
             .child(
                 div()
-                    .bg(rgb(style::BG()))
-                    .rounded_md()
+                    .bg(rgb(style::FIELD()))
+                    .rounded(radius_px(12.))
                     .border_1()
-                    .border_color(rgb(style::BUBBLE()))
+                    .border_color(rgb(style::LINE()))
                     .p_3()
                     .on_action(
                         cx.listener(|s, _: &crate::composer::OpenModelPicker, w, c| {
@@ -229,8 +229,9 @@ impl Render for SlicePrompt {
         panel = panel.child(
             h_flex()
                 .border_t_1()
-                .border_color(rgb(style::BORDER()))
+                .border_color(rgb(style::LINE()))
                 .pt_3()
+                .gap_3()
                 .child(
                     hint(match self.kind {
                         PromptKind::Spawn => "Enter to start   ·   Shift+Enter for a new line",
@@ -241,10 +242,11 @@ impl Render for SlicePrompt {
                 .child(
                     div()
                         .id("start-slice")
-                        .rounded_md()
-                        .bg(rgb(style::GREEN()))
-                        .px_3()
-                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(style::FG()))
+                        .text_color(rgb(style::SIDE()))
+                        .px(space_px(16.))
+                        .py(space_px(6.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if self.sending {
                             sending_label
@@ -257,7 +259,7 @@ impl Render for SlicePrompt {
                         })
                         .when(!busy, |d| {
                             d.cursor_pointer()
-                                .hover(|d| d.bg(rgb(0x298b60)))
+                                .hover(|d| d.opacity(0.86))
                                 .on_click(cx.listener(|s, _, _, c| s.submit(c)))
                         }),
                 ),

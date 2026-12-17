@@ -1,6 +1,5 @@
 use super::*;
-use crate::style::{DANGER, WARNING};
-use std::time::Duration;
+use crate::style::{DANGER, SUCCESS, WARNING, is_light, reveal};
 
 /// Spark's `doctor --json` report, fetched only when its panel opens or on "Check again":
 /// nothing polls and nothing notifies.
@@ -49,7 +48,7 @@ impl Doctor {
 
 fn doctor_color(status: &str) -> u32 {
     match status {
-        "ok" => 0x6cb17b,
+        "ok" => SUCCESS(),
         "error" => DANGER(),
         _ => WARNING(),
     }
@@ -67,14 +66,87 @@ fn menu_row(action: &'static str, glyph: &'static str, title: impl IntoElement) 
     h_flex()
         .id(action)
         .w_full()
-        .h(px(28.))
-        .px(space_px(8.))
-        .gap(space_px(8.))
-        .rounded(radius_px(6.))
+        .h(px(32.))
+        .px(space_px(10.))
+        .gap(space_px(10.))
+        .rounded(radius_px(8.))
         .cursor_pointer()
+        .text_size(text_px(14.))
+        .text_color(rgb(FG()))
         .hover(|s| s.bg(rgb(SELECTED())))
-        .child(icon(glyph, 14.).text_color(rgb(SOFT())))
+        .child(icon(glyph, 16.).text_color(rgb(SOFT())))
         .child(title)
+}
+
+/// A small caption that groups the rows beneath it.
+fn section(text: &'static str) -> Div {
+    div()
+        .px(space_px(10.))
+        .pt(space_px(8.))
+        .pb(space_px(2.))
+        .text_size(text_px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(DIM()))
+        .child(text)
+}
+
+fn divider() -> Div {
+    div().h(px(1.)).bg(rgb(LINE())).my(space_px(4.))
+}
+
+fn switch(enabled: bool) -> Div {
+    h_flex()
+        .flex_none()
+        .w(px(32.))
+        .h(px(18.))
+        .p(px(2.))
+        .rounded_full()
+        .bg(rgb(if enabled { ACCENT() } else { BUBBLE() }))
+        .when(enabled, |d| d.justify_end())
+        .child(div().size(px(14.)).rounded_full().bg(rgb(0xffffff)))
+}
+
+fn info_line(text: String) -> AnyElement {
+    div()
+        .px(space_px(10.))
+        .py(space_px(4.))
+        .text_color(rgb(SOFT()))
+        .text_size(text_px(13.))
+        .child(text)
+        .into_any_element()
+}
+
+/// "Keys    Action": the action reads first, the keys sit in a chip.
+fn shortcut_row(text: &str) -> AnyElement {
+    let (keys, label) = text.split_once("    ").unwrap_or(("", text));
+    h_flex()
+        .px(space_px(10.))
+        .h(px(30.))
+        .gap(space_px(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(text_px(14.))
+                .text_color(rgb(FG()))
+                .child(label.to_owned()),
+        )
+        .when(!keys.is_empty(), |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .px(space_px(6.))
+                    .py(space_px(1.))
+                    .rounded(radius_px(6.))
+                    .bg(rgb(FIELD()))
+                    .font_family(crate::style::mono())
+                    .text_size(text_px(12.))
+                    .text_color(rgb(SOFT()))
+                    .child(keys.to_owned()),
+            )
+        })
+        .into_any_element()
 }
 
 impl Workspace {
@@ -232,19 +304,9 @@ impl Workspace {
     }
 
     fn info_rows(&self, panel: &str, mut body: Div) -> Div {
-        let mut line = |text: String| {
-            body.extend([div()
-                .px_2()
-                .py_1()
-                .text_color(rgb(SOFT()))
-                .text_size(text_px(13.))
-                .child(text)
-                .into_any_element()]);
-        };
-        match panel {
-            "hosts" => line(format!("{} · {}", self.hostname, self.status)),
-            "help" => {
-                for text in [
+        if panel == "help" {
+            return body.children(
+                [
                     "Ctrl+N    New workspace",
                     "Ctrl+K    Search",
                     "Ctrl+L    Focus composer",
@@ -259,10 +321,13 @@ impl Workspace {
                     "Ctrl+Shift+P    Projects",
                     "Alt+Up / Down    Previous / next sidebar item",
                     "Alt+W    Close tab",
-                ] {
-                    line(text.into());
-                }
-            }
+                ]
+                .map(shortcut_row),
+            );
+        }
+        let mut line = |text: String| body.extend([info_line(text)]);
+        match panel {
+            "hosts" => line(format!("{} · {}", self.hostname, self.status)),
             "providers" => {
                 let providers = self.models["providers"].as_array().into_iter().flatten();
                 if self.models["providers"]
@@ -320,7 +385,7 @@ impl Workspace {
         let report = &doctor.report;
         let note = |text: String, color: u32| {
             div()
-                .px_2()
+                .px(space_px(10.))
                 .py_1()
                 .text_size(text_px(12.5))
                 .text_color(rgb(color))
@@ -336,12 +401,13 @@ impl Workspace {
         };
         let mut body = v_flex().w_full().child(
             h_flex()
-                .px_2()
-                .py_1()
+                .px(space_px(10.))
+                .py(space_px(6.))
                 .gap_2()
                 .child(
                     div()
                         .flex_1()
+                        .text_size(text_px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(FG()))
                         .child("Developer environment"),
@@ -349,7 +415,7 @@ impl Workspace {
                 .child(
                     div()
                         .text_size(text_px(12.))
-                        .text_color(rgb(SOFT()))
+                        .text_color(rgb(DIM()))
                         .child(status),
                 ),
         );
@@ -377,10 +443,10 @@ impl Workspace {
                 body = body.child(
                     h_flex()
                         .id(("doctor-check", ix))
-                        .px_2()
-                        .h(px(26.))
+                        .px(space_px(10.))
+                        .h(px(28.))
                         .gap_2()
-                        .rounded(radius_px(6.))
+                        .rounded(radius_px(8.))
                         .text_size(text_px(13.))
                         .child(
                             div()
@@ -474,10 +540,11 @@ impl Workspace {
     fn alert_settings(&self, cx: &Context<Self>) -> Div {
         let plugins = self.plugins.read(cx);
         let prefs = &plugins.preferences;
-        let mut body = v_flex().gap_1().p_1().child(
+        let mut body = v_flex().gap_1().child(
             div()
-                .px_2()
-                .py_1()
+                .px(space_px(10.))
+                .py(space_px(6.))
+                .text_size(text_px(14.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Desktop alerts"),
         );
@@ -490,33 +557,19 @@ impl Workspace {
         if !plugins.preference_error.is_empty() {
             body = body.child(
                 div()
-                    .px_2()
-                    .text_color(rgb(0xff9299))
+                    .px(space_px(10.))
+                    .text_color(rgb(DANGER()))
                     .child(plugins.preference_error.clone()),
             );
         }
         if prefs.is_null() {
             return body.child(
                 div()
-                    .px_2()
+                    .px(space_px(10.))
                     .text_color(rgb(SOFT()))
                     .child("Loading settings…"),
             );
         }
-        let switch = |enabled: bool| {
-            h_flex()
-                .w(px(30.))
-                .h(px(17.))
-                .p(space_px(3.))
-                .rounded_full()
-                .bg(rgb(if enabled { ACCENT() } else { BUBBLE() }))
-                .when(enabled, |d| d.justify_end())
-                .child(div().size(px(11.)).rounded_full().bg(rgb(if enabled {
-                    SIDE()
-                } else {
-                    FG()
-                })))
-        };
         for (key, glyph, label) in [
             ("notifications", "bell", "Desktop notification"),
             ("sound", "volume-2", "Play a sound"),
@@ -533,13 +586,7 @@ impl Workspace {
             );
         }
         // Each kind mutes its banner and sound on its own; a kind the plugin lacks stays on.
-        body = body.child(div().h(px(1.)).bg(rgb(BORDER())).my_1()).child(
-            div()
-                .px_2()
-                .text_size(text_px(12.))
-                .text_color(rgb(SOFT()))
-                .child("Alert me when"),
-        );
+        body = body.child(divider()).child(section("Alert me when"));
         for (kind, glyph, label) in [
             (
                 "completion",
@@ -574,12 +621,15 @@ impl Workspace {
                     })),
             );
         }
-        body = body.child(div().h(px(1.)).bg(rgb(BORDER())).my_1()).child(
+        body = body.child(divider()).child(
             h_flex()
-                .px_2()
+                .px(space_px(10.))
+                .pt(space_px(8.))
+                .pb(space_px(2.))
                 .justify_between()
                 .text_size(text_px(12.))
-                .text_color(rgb(SOFT()))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(DIM()))
                 .child("Completion sound")
                 .child("Preview"),
         );
@@ -625,12 +675,12 @@ impl Workspace {
                     h_flex()
                         .id(("preview-sound", ix))
                         .w(px(54.))
-                        .h(px(28.))
+                        .h(px(32.))
                         .justify_center()
-                        .rounded(radius_px(6.))
+                        .rounded(radius_px(8.))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(SELECTED())))
-                        .child(icon("play", 14.).text_color(rgb(FG())))
+                        .child(icon("play", 14.).text_color(rgb(SOFT())))
                         .on_click(cx.listener(move |s, _, _, _| {
                             s.sender.send(
                                 json!({"type":"plugin.preferences","preview":true,"ding":id}),
@@ -642,17 +692,18 @@ impl Workspace {
         }
         body.child(
             div()
-                .px_2()
+                .px(space_px(10.))
+                .pt(space_px(4.))
                 .text_size(text_px(12.))
-                .text_color(rgb(SOFT()))
+                .text_color(rgb(DIM()))
                 .child("WAV, MP3, OGG, Opus or FLAC · up to 512 KB"),
         )
         .child(
             div()
-                .px_2()
+                .px(space_px(10.))
                 .pb_1()
                 .text_size(text_px(12.))
-                .text_color(rgb(SOFT()))
+                .text_color(rgb(DIM()))
                 .child("Settings and sound sync across desktops."),
         )
     }
@@ -722,9 +773,10 @@ impl Workspace {
         let mut content = v_flex().w_full();
         if panel == "display" {
             let mut controls = h_flex()
-                .px_2()
-                .py_1()
-                .gap_1()
+                .h(px(36.))
+                .px(space_px(10.))
+                .gap(space_px(4.))
+                .text_size(text_px(14.))
                 .child(div().flex_1().child("Zoom"));
             for (id, label, target) in [
                 ("smaller", "−".into(), zoom() - 10),
@@ -734,17 +786,30 @@ impl Workspace {
                 controls = controls.child(
                     div()
                         .id(id)
-                        .rounded_md()
-                        .px_2()
-                        .py_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(26.))
+                        .min_w(px(30.))
+                        .px(space_px(8.))
+                        .rounded_full()
                         .cursor_pointer()
-                        .bg(rgb(SELECTED()))
-                        .hover(|s| s.bg(rgb(BUBBLE())))
+                        .bg(rgb(FIELD()))
+                        .hover(|s| s.bg(rgb(SELECTED())))
                         .child(label)
                         .on_click(cx.listener(move |s, _, _, cx| s.change_zoom(target, cx))),
                 );
             }
-            content = content.child(controls);
+            // The menu stays open so the new theme can be judged in place.
+            let dark = !is_light();
+            content = content
+                .child(
+                    menu_row("theme", if dark { "moon" } else { "sun" }, "Dark theme")
+                        .child(div().flex_1())
+                        .child(switch(dark))
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_theme(cx))),
+                )
+                .child(controls);
         } else if panel == "alerts" {
             content = self.alert_settings(cx);
         } else if panel == "doctor" {
@@ -768,7 +833,9 @@ impl Workspace {
                         .hover(|s| s.bg(rgb(SELECTED())))
                         .child(sidebar::badge(key, name))
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                        .when(cwd == &self.cwd, |s| s.child(icon("check", 14.)))
+                        .when(cwd == &self.cwd, |s| {
+                            s.child(icon("check", 14.).text_color(rgb(ACCENT())))
+                        })
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.dismiss(w, c);
                             if let Some(tab) = s.nav.active().and_then(|id| s.tabs.get_mut(id))
@@ -794,24 +861,22 @@ impl Workspace {
             .id("menu")
             .occlude()
             .w(px(match panel {
-                "doctor" => 360.,
-                _ if info => 310.,
-                _ => 220.,
+                "doctor" => 380.,
+                _ if info => 330.,
+                _ => 240.,
             }))
-            .max_h(px(392.))
+            .max_h(px(420.))
             .overflow_y_scroll()
             .bg(rgb(PANEL()))
             .border_1()
             .border_color(rgb(BORDER()))
-            .rounded(radius_px(8.))
-            .p(space_px(4.))
-            .shadow_md()
-            .child(content)
-            .with_animation(
-                panel,
-                Animation::new(Duration::from_millis(100)),
-                |el, t| el.opacity(t),
-            );
+            .rounded(radius_px(12.))
+            .p(space_px(6.))
+            .shadow_lg()
+            .text_size(text_px(14.))
+            .text_color(rgb(FG()))
+            .child(content);
+        let popup = reveal(panel, div().child(popup));
         div()
             .absolute()
             .inset_0()

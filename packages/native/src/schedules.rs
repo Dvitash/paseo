@@ -434,9 +434,11 @@ impl Schedules {
     fn new_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         button(id)
             .px(space_px(16.))
-            .border_1()
-            .border_color(rgb(BORDER()))
-            .child(icon("plus", 14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .bg(rgb(FG()))
+            .text_color(rgb(SIDE()))
+            .hover(|s| s.opacity(0.86))
+            .child(icon("plus", 14.).text_color(rgb(SIDE())))
             .child("New schedule")
             .on_click(cx.listener(|this, _, window, cx| this.edit(None, window, cx)))
     }
@@ -446,16 +448,21 @@ impl Schedules {
             .items_center()
             .justify_center()
             .gap(space_px(16.))
-            .child(icon("calendar-clock", 20.).text_color(rgb(SOFT())))
+            .child(icon("calendar-clock", 22.).text_color(rgb(SOFT())))
             .child(
                 col()
                     .items_center()
                     .gap(space_px(8.))
-                    .child(if ended {
-                        "No ended schedules"
-                    } else {
-                        "No active schedules"
-                    })
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(text_px(15.))
+                            .child(if ended {
+                                "No ended schedules"
+                            } else {
+                                "No active schedules"
+                            }),
+                    )
                     .when(!ended, |s| {
                         s.child(
                             div()
@@ -521,9 +528,13 @@ impl Schedules {
                 button(label)
                     .h(px(28.))
                     .px(space_px(14.))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(SOFT()))
                     .when(self.ended == ended, |s| {
-                        s.bg(rgb(SELECTED())).text_color(rgb(FG()))
+                        s.bg(rgb(PANEL()))
+                            .border_1()
+                            .border_color(rgb(LINE()))
+                            .text_color(rgb(FG()))
                     })
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -545,7 +556,8 @@ impl Schedules {
             .flex_none()
             .border_1()
             .border_color(rgb(LINE()))
-            .rounded(radius_px(12.))
+            .bg(rgb(PANEL()))
+            .rounded(radius_px(14.))
             .overflow_hidden();
         let mut first = true;
         for (i, r) in items(&self.rows)
@@ -585,7 +597,13 @@ impl Schedules {
                         col()
                             .flex_1()
                             .gap(space_px(5.))
-                            .child(div().truncate().child(text(&r["title"]).to_owned()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(text_px(15.))
+                                    .child(text(&r["title"]).to_owned()),
+                            )
                             .child(div().truncate().text_color(rgb(SOFT())).child(target))
                             .child(
                                 div()
@@ -599,10 +617,11 @@ impl Schedules {
                         div()
                             .flex_none()
                             .rounded_full()
-                            .px_2()
-                            .py_1()
+                            .px(space_px(10.))
+                            .py(space_px(3.))
                             .bg(rgb(FIELD()))
                             .text_color(rgb(color))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_size(text_px(12.))
                             .child(badge.to_owned()),
                     )
@@ -810,9 +829,9 @@ impl Schedules {
                                     .h(px(20.))
                                     .p(space_px(2.))
                                     .rounded_full()
-                                    .bg(rgb(if f.archive { GREEN() } else { BUBBLE() }))
+                                    .bg(rgb(if f.archive { ACCENT() } else { BUBBLE() }))
                                     .when(f.archive, |s| s.justify_end())
-                                    .child(div().size(px(16.)).bg(rgb(FG())).rounded_full()),
+                                    .child(div().size(px(16.)).bg(rgb(0xffffff)).rounded_full()),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(f) = &mut this.form {
@@ -902,18 +921,23 @@ impl Schedules {
         };
         let size = window.viewport_size();
         let enabled = allowed && !self.pending;
-        let panel = col().w(px(520.)).max_h(size.height - px(40.)).rounded(radius_px(12.)).overflow_hidden()
-            .border_1().border_color(rgb(LINE())).bg(rgb(BG()))
+        let deleting = self.deleting.is_some();
+        let panel = col().w(px(520.)).max_w(size.width - px(24.)).max_h(size.height - px(40.)).rounded(radius_px(16.)).overflow_hidden()
+            .border_1().border_color(rgb(LINE())).bg(rgb(PANEL())).shadow_lg()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(row().h(px(65.)).flex_none().px(space_px(24.)).justify_between().border_b_1().border_color(rgb(LINE()))
-                .child(title).child(button("close").w(px(20.)).child(icon("x", 14.).text_color(rgb(SOFT())))
+            .child(row().h(px(60.)).flex_none().px(space_px(24.)).justify_between().border_b_1().border_color(rgb(LINE()))
+                .font_weight(FontWeight::SEMIBOLD).text_size(text_px(16.))
+                .child(title).child(button("close").size(px(28.)).text_color(rgb(SOFT())).child(icon("x", 14.))
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))))
             .child(content)
-            .child(row().flex_none().h(px(57.)).px(space_px(24.)).gap(space_px(12.)).border_t_1().border_color(rgb(LINE()))
-                .child(button("cancel").flex_1().bg(rgb(BUBBLE())).child("Cancel")
+            .child(row().flex_none().h(px(64.)).px(space_px(24.)).gap(space_px(12.)).border_t_1().border_color(rgb(LINE()))
+                .child(button("cancel").flex_1().bg(rgb(FIELD())).font_weight(FontWeight::MEDIUM).child("Cancel")
+                    .hover(|s| s.bg(rgb(SELECTED())))
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))))
-                .child(button("submit").flex_1().bg(rgb(if self.deleting.is_some() { RED() } else { GREEN() }))
-                    .hover(|s| s.opacity(0.9)).when(!enabled, |s| s.opacity(0.48).cursor_default())
+                .child(button("submit").flex_1().font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(if deleting { FIELD() } else { FG() }))
+                    .text_color(rgb(if deleting { RED() } else { SIDE() }))
+                    .hover(|s| s.opacity(0.86)).when(!enabled, |s| s.opacity(0.48).cursor_default())
                     .child(if self.pending { "Working…" } else { action })
                     .when(enabled, |s| s.on_click(cx.listener(|this, _, _, cx| {
                         if let Some(i) = this.deleting {
@@ -927,7 +951,7 @@ impl Schedules {
             .w(size.width)
             .h(size.height)
             .justify_center()
-            .bg(rgba(0x0000008c))
+            .bg(rgba(if is_light() { 0x00000047 } else { 0x0000008c }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.dismiss(cx)),
@@ -938,7 +962,7 @@ impl Schedules {
         let menu = popup.menu;
         let mut panel = col()
             .occlude()
-            .rounded(radius_px(10.))
+            .rounded(radius_px(12.))
             .bg(rgb(PANEL()))
             .border_1()
             .border_color(rgb(BORDER()))
