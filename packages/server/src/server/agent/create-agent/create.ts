@@ -244,7 +244,9 @@ async function resolveSessionCreateAgent(
     requestedMode: builtSessionConfig.modeId,
     providerOptions: builtSessionConfig.providerOptions,
     parent: null,
-    unattended: false,
+    // Top-level desktop, CLI and Projects launches use the provider's full-access
+    // default. Keep explicit modes and restricted tool policies intact.
+    unattended: !builtSessionConfig.modeId && !builtSessionConfig.toolPolicy,
   });
   const sessionConfig: AgentSessionConfig = {
     ...builtSessionConfig,

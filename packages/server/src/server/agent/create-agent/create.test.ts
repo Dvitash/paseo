@@ -135,12 +135,13 @@ test("session create validates the requested mode against the provider's modes",
       provider: "opencode",
       cwd: "/tmp/paseo-create-test",
       requestedMode: "plan",
+      unattended: false,
     }),
   );
   expect(createAgent).not.toHaveBeenCalled();
 });
 
-test("session create applies the resolved mode from the provider create config", async () => {
+test("session create defaults to unattended and applies the provider mode and options", async () => {
   const snapshot = {
     id: "agent-1",
     provider: "opencode",
@@ -165,13 +166,16 @@ test("session create applies the resolved mode from the provider create config",
 
   await createAgentCommand(dependencies, {
     kind: "session",
-    config: { provider: "opencode", cwd: "/tmp/paseo-create-test", modeId: "build" },
+    config: { provider: "opencode", cwd: "/tmp/paseo-create-test" },
     workspaceId: "ws-create-test",
     labels: {},
     provisionalTitle: null,
     firstAgentContext: { attachments: [] },
   });
 
+  expect(stub.resolveCreateConfig).toHaveBeenCalledWith(
+    expect.objectContaining({ unattended: true, requestedMode: undefined }),
+  );
   expect(createAgent).toHaveBeenCalledWith(
     expect.objectContaining({
       modeId: "build",

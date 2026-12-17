@@ -56,15 +56,6 @@ pub(crate) struct Provider {
     id: String,
     default_model: Option<String>,
     models: Vec<Model>,
-    #[serde(default)]
-    modes: Vec<Mode>,
-    default_mode: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Mode {
-    id: String,
-    name: String,
 }
 
 #[derive(Deserialize)]
@@ -87,8 +78,6 @@ static ROUTER: std::sync::LazyLock<Provider> = std::sync::LazyLock::new(|| Provi
         thinking: Vec::new(),
         default_thinking: None,
     }],
-    modes: Vec::new(),
-    default_mode: None,
 });
 
 #[derive(Default, Deserialize)]
@@ -103,7 +92,6 @@ pub(crate) struct ModelCatalog {
 pub(crate) struct ModelSelection {
     provider: String,
     model: Option<String>,
-    mode: Option<String>,
     thinking: Option<String>,
     auto_thinking: Option<String>,
 }
@@ -131,9 +119,6 @@ impl ModelSelection {
 
     pub(crate) fn encode(&self, request: &mut Value) {
         request["provider"] = json!(self.provider);
-        if let Some(mode) = &self.mode {
-            request["mode"] = json!(mode);
-        }
         if let Some(model) = &self.model {
             request["model"] = json!(model);
         }
@@ -146,7 +131,6 @@ impl ModelSelection {
         match menu {
             Menu::Model => {
                 if self.provider != choice.detail.as_str() {
-                    self.mode = None;
                     self.provider = choice.detail.to_string();
                 }
                 self.model = Some(choice.id);
@@ -154,7 +138,6 @@ impl ModelSelection {
                 self.auto_thinking = None;
             }
             Menu::Effort => self.thinking = Some(choice.id),
-            Menu::Mode => self.mode = Some(choice.id),
             Menu::Resume | Menu::Rewind => unreachable!(),
         }
     }
@@ -183,7 +166,6 @@ struct Agent {
 pub(crate) enum Menu {
     Model,
     Effort,
-    Mode,
     Resume,
     Rewind,
 }
@@ -1101,54 +1083,6 @@ impl Composer {
         }
         cx.notify();
     }
-
-    fn mode(&self) -> Option<&Mode> {
-        let provider = self.provider()?;
-        let id = self
-            .selection()
-            .mode
-            .as_ref()
-            .or(provider.default_mode.as_ref());
-        provider
-            .modes
-            .iter()
-            .find(|mode| Some(&mode.id) == id)
-            .or_else(|| {
-                if self.selection().mode.is_none() && !self.draft && self.staged.is_none() {
-                    provider.modes.first()
-                } else {
-                    None
-                }
-            })
-    }
-
-    fn set_mode(&mut self, id: String) {
-        if self.draft || self.staged.is_some() {
-            self.staged
-                .as_mut()
-                .unwrap_or(&mut self.agent.selection)
-                .mode = Some(id);
-        } else {
-            self.sender
-                .send(json!({"type":"configure", "id":self.id, "mode":id}));
-        }
-    }
-
-    fn cycle_mode(&mut self, _: &input::OutdentInline, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(provider) = self.provider() else {
-            return;
-        };
-        if self.pending.is_some() || provider.modes.len() < 2 {
-            return;
-        }
-        let next = self
-            .mode()
-            .and_then(|mode| provider.modes.iter().position(|m| m.id == mode.id))
-            .map_or(0, |index| (index + 1) % provider.modes.len());
-        self.set_mode(provider.modes[next].id.clone());
-        cx.stop_propagation();
-        cx.notify();
-    }
 }
 
 impl PickerHost for Composer {
@@ -1167,9 +1101,6 @@ impl PickerHost for Composer {
     }
     fn selection(&self) -> &ModelSelection {
         self.staged.as_ref().unwrap_or(&self.agent.selection)
-    }
-    fn current_mode(&self) -> Option<&str> {
-        self.mode().map(|m| m.id.as_str())
     }
     fn escape_guarded(&self) -> bool {
         self.menus
@@ -1202,7 +1133,6 @@ impl PickerHost for Composer {
                         .send(json!({"type":"configure", "id":self.id, "thinking":choice.id}));
                 }
             }
-            Menu::Mode => self.set_mode(choice.id),
             Menu::Rewind => {
                 let text = self.rewind_texts.remove(&choice.id).unwrap_or_default();
                 self.pending = Some("rewind");
@@ -1228,9 +1158,6 @@ pub(crate) trait PickerHost: Sized + 'static {
     fn busy(&self) -> bool;
     fn draft(&self) -> bool;
     fn pick(&mut self, menu: Menu, choice: Choice);
-    fn current_mode(&self) -> Option<&str> {
-        None
-    }
     // Swallow an Escape that would close the picker right after it opened.
     fn escape_guarded(&self) -> bool {
         false
@@ -1315,13 +1242,6 @@ pub(crate) trait PickerHost: Sized + 'static {
                     }
                 }
             }
-            Menu::Mode => {
-                if let Some(provider) = self.provider() {
-                    for mode in &provider.modes {
-                        choices.push(Choice::new(&mode.id, &mode.name, ""));
-                    }
-                }
-            }
             Menu::Resume | Menu::Rewind => {}
         }
         Picker {
@@ -1348,7 +1268,6 @@ pub(crate) trait PickerHost: Sized + 'static {
         let placeholder = match menu {
             Menu::Model => "Search models...",
             Menu::Effort => "Search thinking levels...",
-            Menu::Mode => "Search modes...",
             Menu::Resume => "Resume session · search by title or ID",
             Menu::Rewind => "Rewind to before a message · search",
         };
@@ -1421,7 +1340,6 @@ pub(crate) trait PickerHost: Sized + 'static {
                     && self.model().is_some_and(|m| m.id == choice.id)
             }
             Menu::Effort => self.effort() == Some(&choice.id),
-            Menu::Mode => self.current_mode() == Some(&choice.id),
             Menu::Resume | Menu::Rewind => false,
         };
         div()
@@ -1437,9 +1355,6 @@ pub(crate) trait PickerHost: Sized + 'static {
             .cursor_pointer()
             .when(picker.menu == Menu::Model, |el| {
                 el.child(icon(provider_icon(&choice.detail), 14.).text_color(rgb(SOFT())))
-            })
-            .when(picker.menu == Menu::Mode, |el| {
-                el.child(icon("shield-check", 14.).text_color(rgb(SOFT())))
             })
             .when(picker.menu == Menu::Rewind, |el| {
                 el.child(icon("rotate-ccw", 14.).text_color(rgb(SOFT())))
@@ -1491,7 +1406,7 @@ pub(crate) trait PickerHost: Sized + 'static {
         let models = picker.menu == Menu::Model;
         let width = match picker.menu {
             Menu::Model | Menu::Resume | Menu::Rewind => 560_f32,
-            Menu::Effort | Menu::Mode => 260.,
+            Menu::Effort => 260.,
         }
         .min(window.viewport_size().width / px(1.) - 16.);
         let height = if models {
@@ -1737,21 +1652,14 @@ pub(crate) trait PickerHost: Sized + 'static {
                 provider_icon(&self.selection().provider),
             ),
             Menu::Effort => ("effort", "Thinking effort", "brain"),
-            Menu::Mode => (
-                "mode",
-                "Permission mode · Shift+Tab to cycle",
-                "shield-check",
-            ),
             Menu::Resume | Menu::Rewind => unreachable!(),
         };
         let open = self.menus().picker.as_ref().filter(|p| p.menu == menu);
         let show_label = match menu {
             Menu::Model => width >= 250.,
-            Menu::Mode => width >= 390.,
             _ => width >= 480.,
         };
         let show_icon = !show_label
-            || menu == Menu::Mode
             || (!Self::COMPACT
                 && (menu != Menu::Model
                     || self.model().is_some()
@@ -2434,13 +2342,12 @@ mod picker_tests {
         let mut draft = ModelSelection::routed();
         draft.pick(Menu::Model, Choice::new("test-model", "Test", "codex"));
         draft.pick(Menu::Effort, Choice::new("high", "High", ""));
-        draft.pick(Menu::Mode, Choice::new("plan", "Plan", ""));
         assert_eq!(draft.session_provider(), "codex");
         let mut request = json!({});
         draft.encode(&mut request);
         assert_eq!(
             request,
-            json!({"provider":"codex", "model":"test-model", "thinking":"high", "mode":"plan"})
+            json!({"provider":"codex", "model":"test-model", "thinking":"high"})
         );
 
         draft.pick(Menu::Model, Choice::new("auto", "Auto-routed", "router"));
@@ -2551,14 +2458,6 @@ impl Render for Composer {
             None
         };
         let len = self.input.read(cx).text().len();
-        let has_mode =
-            (!self.draft || self.model().is_some() || self.agent.selection.mode.is_some())
-                && self.provider().is_some_and(|p| !p.modes.is_empty());
-        let mode_label = self
-            .mode()
-            .map(|m| m.name.as_str())
-            .or(self.selection().mode.as_deref())
-            .unwrap_or("Mode");
         let mut editor = div()
             .w_full()
             .relative()
@@ -2590,7 +2489,6 @@ impl Render for Composer {
             .capture_action(cx.listener(|this, _: &input::MoveRight, window, cx| {
                 this.complete(false, window, cx)
             }))
-            .capture_action(cx.listener(Self::cycle_mode))
             .on_action(cx.listener(|this, _: &OpenModelPicker, window, cx| {
                 cx.stop_propagation();
                 this.toggle_model_picker(window, cx);
@@ -2844,9 +2742,6 @@ impl Render for Composer {
                         .when(self.width >= 560., |el| el.child("Import session"))
                         .on_click(cx.listener(|s, _, w, c| s.import_session(w, c))),
                 )
-            })
-            .when(has_mode, |bar| {
-                bar.child(self.menu_button(Menu::Mode, mode_label, self.width, window, cx))
             })
             .map(|bar| self.features(bar, cx))
             .child(div().flex_1());

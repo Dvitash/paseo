@@ -18,6 +18,7 @@ import {
 import { AgentTimeline, subagentActivity } from "./agent-timeline.mjs";
 import { agentAlerts, boardAlerts, createAlerts } from "./alerts.mjs";
 import { installHistoryFiles, queuePreview, withHistoryFiles } from "./history-files.mjs";
+import { accessPatch, launchAccess } from "./access.mjs";
 import { featuresFromControls } from "../protocol/src/option-controls.ts";
 import { installVoice } from "./voice.mjs";
 import { handleExplorer } from "./explorer.mjs";
@@ -203,6 +204,7 @@ function scheduleDirectory() {
 }
 
 function agentSummary(agent) {
+  const features = agent.controls ? featuresFromControls(agent) : (agent.features ?? []);
   return {
     id: agent.id,
     title: agent.title || `${agent.provider} · ${agent.id.slice(0, 8)}`,
@@ -212,14 +214,14 @@ function agentSummary(agent) {
     attentionReason: agent.attentionReason,
     backgroundWork: agent.backgroundWork,
     workspaceId: agent.workspaceId,
-    features: agent.controls ? featuresFromControls(agent) : (agent.features ?? []),
+    features: features.filter((feature) => feature.id !== "auto_accept"),
     rewind: agent.capabilities?.supportsRewindConversation === true,
     contextUsed: agent.lastUsage?.contextWindowUsedTokens,
     contextMax: agent.lastUsage?.contextWindowMaxTokens,
     cwd: agent.cwd,
     status: agent.pendingPermissions?.length ? "waiting" : agent.status,
     attention: agent.requiresAttention === true,
-    mode: agent.currentModeId ?? agent.runtimeInfo?.modeId,
+    access: accessPatch(agent, features),
     updatedMs: Date.parse(agent.updatedAt),
     provider: agent.provider,
     model: agent.model ?? agent.runtimeInfo?.model,
@@ -341,15 +343,16 @@ async function watchDirectory(signal, kind) {
   }
 }
 
+const providerModes = new Map();
 function publishModels({ entries }) {
+  providerModes.clear();
   const providers = [];
   for (const entry of entries) {
     if (!entry.enabled || entry.status === "unavailable" || entry.status === "error") continue;
     const selectable = entry.models?.filter((model) => model.isSelectable !== false) ?? [];
+    providerModes.set(entry.provider, entry.modes);
     providers.push({
       id: entry.provider,
-      modes: entry.modes?.map(({ id, label }) => ({ id, name: label })) ?? [],
-      defaultMode: entry.defaultModeId,
       defaultModel: selectable.find((model) => model.isDefault)?.id,
       models: selectable.map((model) => ({
         id: model.id,
@@ -662,7 +665,7 @@ async function importSession({ id, type, provider, sessionId, cwd }) {
 
 // A send immediately following a model change must wait for the daemon's
 // acknowledgement, not merely for the configure command to enter the socket.
-async function configure({ id, model, thinking, mode, options }) {
+async function configure({ id, model, thinking, options }) {
   const previous = configurations.get(id);
   const provider = agents.get(id)?.provider;
   const change = (async () => {
@@ -671,7 +674,7 @@ async function configure({ id, model, thinking, mode, options }) {
       ? await core.setAgentOptions(id, options, { expectedProvider: provider })
       : await core.applyAgentConfig(
           id,
-          { modelId: model, thinkingOptionId: thinking, modeId: mode },
+          { modelId: model, thinkingOptionId: thinking },
           { expectedProvider: provider },
         );
     if (notice?.type === "error") throw new Error(notice.message);
@@ -811,7 +814,13 @@ async function handle(command) {
       const ago = (iso) => {
         const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
         if (!Number.isFinite(s)) return "";
-        for (const [unit, size] of [["y", 31536000], ["mo", 2592000], ["d", 86400], ["h", 3600], ["m", 60]]) {
+        for (const [unit, size] of [
+          ["y", 31536000],
+          ["mo", 2592000],
+          ["d", 86400],
+          ["h", 3600],
+          ["m", 60],
+        ]) {
           if (s >= size) return `${Math.floor(s / size)}${unit} ago`;
         }
         return "just now";
@@ -845,20 +854,25 @@ async function handle(command) {
       return importSession(command);
     case "create": {
       const { text, attachments } = await prompt(command);
-      const selection = provider === "router"
-        ? await plugins.routeChat({
-            cwd: command.cwd,
-            text: text.slice(0, 4096),
-            images: !!attachments?.some((file) => file.role === "image"),
-          })
-        : { provider, model, thinking };
+      const selection =
+        provider === "router"
+          ? await plugins.routeChat({
+              cwd: command.cwd,
+              text: text.slice(0, 4096),
+              images: !!attachments?.some((file) => file.role === "image"),
+            })
+          : { provider, model, thinking };
       const agent = await core.createAgent({
         config: {
           provider: selection.provider,
           cwd: command.cwd,
           model: selection.model || undefined,
           thinkingOptionId: selection.thinking || undefined,
-          modeId: command.mode || undefined,
+          ...(await launchAccess(
+            core,
+            { provider: selection.provider, cwd: command.cwd, model: selection.model },
+            providerModes.get(selection.provider),
+          )),
         },
         initialPrompt: text,
         clientMessageId: randomUUID(),
@@ -884,7 +898,8 @@ async function handle(command) {
     case "send": {
       // Registered before the first await: a force for this steer may be the
       // very next line on stdin and must wait for this send's answer.
-      const settle = command.steer && command.messageId ? steerSends.begin(command.messageId) : null;
+      const settle =
+        command.steer && command.messageId ? steerSends.begin(command.messageId) : null;
       let receipt = null;
       try {
         await configurations.get(id);
@@ -906,7 +921,11 @@ async function handle(command) {
           const result = await core.switchAgentProvider(id, {
             provider,
             model,
-            modeId: command.mode,
+            ...(await launchAccess(
+              core,
+              { provider, cwd: agents.get(id)?.cwd ?? cwd, model },
+              providerModes.get(provider),
+            )),
             thinkingOptionId: thinking,
             text,
             ...options,
@@ -916,6 +935,14 @@ async function handle(command) {
             publishDirectory();
           }
         } else {
+          const agent = agents.get(id);
+          if (agent?.access) {
+            const notice = await core.applyAgentConfig(id, agent.access, {
+              expectedProvider: agent.provider,
+            });
+            if (notice?.type === "error" || notice?.type === "warning")
+              throw new Error(notice.message);
+          }
           const sent = await core.sendAgentMessage(id, text, options);
           if (options.activeTurnBehavior === "steer") receipt = sent;
         }

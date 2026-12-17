@@ -107,7 +107,6 @@ struct Form {
     provider: String,
     model: String,
     thinking: String,
-    mode: String,
     archive: bool,
     worktree: bool,
     options: Value,
@@ -152,7 +151,7 @@ impl Form {
             "name":self.name.read(cx).value().trim(), "prompt":self.prompt.read(cx).value().trim(),
             "maxRuns":self.limit(cx), "expression":self.cron.read(cx).value().trim(),
             "original":self.original["expression"], "timezone":self.original["timezone"],
-            "cwd":self.cwd, "model":self.model, "provider":self.provider, "modeId":self.mode,
+            "cwd":self.cwd, "model":self.model, "provider":self.provider,
             "thinking":self.thinking, "archive":self.archive, "lifecycle":self.options["lifecycle"],
             "isolation":if self.worktree { "worktree" } else { "local" }})
     }
@@ -184,7 +183,6 @@ enum Menu {
     Project,
     Model,
     Thinking,
-    Mode,
     Isolation,
     Cadence,
     Actions(usize),
@@ -365,7 +363,6 @@ impl Schedules {
             provider: text(&config["provider"]).to_owned(),
             model: text(&config["model"]).to_owned(),
             thinking: text(&config["thinkingOptionId"]).to_owned(),
-            mode: text(&config["modeId"]).to_owned(),
             archive: config["archiveOnFinish"] != false,
             worktree: config["isolation"] == "worktree",
             options: Value::Null,
@@ -655,14 +652,7 @@ impl Schedules {
                 let provider = &f.catalog(&self.providers)[index];
                 let model = &provider["models"][sub];
                 let selection = Form::selection(provider, model);
-                if f.provider != selection.0 {
-                    f.mode.clear();
-                }
                 (f.provider, f.model, f.thinking) = selection;
-            }
-            Menu::Mode => {
-                let provider = named(f.catalog(&self.providers), &f.provider);
-                f.mode = text(&provider["modes"][index]["id"]).to_owned();
             }
             Menu::Thinking => {
                 let provider = named(f.catalog(&self.providers), &f.provider);
@@ -764,20 +754,6 @@ impl Schedules {
                         "Thinking",
                         f.thinking.clone(),
                         "Select thinking",
-                        cx,
-                    ));
-                }
-                if !items(&provider["modes"]).is_empty() {
-                    let mode = named(&provider["modes"], &f.mode);
-                    let label = mode["label"]
-                        .as_str()
-                        .or_else(|| mode["name"].as_str())
-                        .unwrap_or(&f.mode);
-                    body = body.child(self.select(
-                        Menu::Mode,
-                        "Mode",
-                        label.to_owned(),
-                        "Default mode",
                         cx,
                     ));
                 }
@@ -1049,15 +1025,6 @@ impl Schedules {
                 let model = named(&provider["models"], &f.model);
                 for (i, t) in items(&model["thinking"]).iter().enumerate() {
                     option(i, 0, text(t).to_owned(), text(t) == f.thinking);
-                }
-            }
-            Menu::Mode => {
-                for (i, m) in items(&provider["modes"]).iter().enumerate() {
-                    let label = m["label"]
-                        .as_str()
-                        .or_else(|| m["name"].as_str())
-                        .unwrap_or(text(&m["id"]));
-                    option(i, 0, label.to_owned(), m["id"] == f.mode);
                 }
             }
             Menu::Isolation => {

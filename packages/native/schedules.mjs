@@ -85,7 +85,6 @@ async function options(core, cwd) {
     .filter((entry) => entry.enabled && !["unavailable", "error"].includes(entry.status))
     .map((entry) => ({
       id: entry.provider,
-      modes: entry.modes?.map(({ id, label }) => ({ id, label })),
       defaultModel: entry.models?.find((m) => m.isDefault && m.isSelectable !== false)?.id,
       models: entry.models
         ?.filter((m) => m.isSelectable !== false)
@@ -108,7 +107,7 @@ function cron(command) {
 }
 
 function save(core, command) {
-  const { id, heartbeat, name, prompt, maxRuns, provider, model, modeId, thinking, cwd } = command;
+  const { id, heartbeat, name, prompt, maxRuns, provider, model, thinking, cwd } = command;
   const cadence = command.expression === command.original ? undefined : cron(command);
   if (cadence) {
     const error = validateCron(cadence.expression);
@@ -119,7 +118,8 @@ function save(core, command) {
     provider,
     cwd,
     model: model || (id ? null : undefined),
-    modeId: modeId || (id ? null : undefined),
+    // The schedule service resolves unattended access for the selected provider.
+    modeId: id ? null : undefined,
     thinkingOptionId: thinking || (id ? null : undefined),
     ...(command.lifecycle
       ? { archiveOnFinish: command.archive, isolation: command.isolation }
