@@ -349,6 +349,14 @@ async fn read_paste(cx: &mut gpui::AsyncWindowContext) -> io::Result<Option<Past
     {
         return Ok(Some(data));
     }
+    #[cfg(windows)]
+    if let Some(paths) = cx
+        .background_executor()
+        .spawn(async { windows_clipboard_files() })
+        .await?
+    {
+        return Ok(Some(Paste::Files(paths)));
+    }
     let entries = cx.update(|_, cx| cx.read_from_clipboard()).ok().flatten();
     let mut text = None;
     for entry in entries.into_iter().flat_map(|item| item.into_entries()) {
@@ -376,6 +384,58 @@ impl Paste {
             None => Self::Text(text),
         }
     }
+}
+
+// GPUI flattens CF_HDROP into one string of concatenated paths, so a file copied
+// in Explorer or ShareX would paste as its path. Read the file list itself.
+#[cfg(windows)]
+fn windows_clipboard_files() -> io::Result<Option<Vec<PathBuf>>> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+    use std::ptr::null_mut;
+
+    const CF_HDROP: u32 = 15;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn OpenClipboard(owner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn DragQueryFileW(drop: *mut c_void, index: u32, file: *mut u16, len: u32) -> u32;
+    }
+
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
+        return Ok(None);
+    }
+    // The app that just wrote the clipboard may still hold it open.
+    let mut tries = 0;
+    while unsafe { OpenClipboard(null_mut()) } == 0 {
+        tries += 1;
+        if tries == 10 {
+            return Err(io::Error::last_os_error());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let hdrop = unsafe { GetClipboardData(CF_HDROP) };
+    let mut paths = Vec::new();
+    if !hdrop.is_null() {
+        let count = unsafe { DragQueryFileW(hdrop, u32::MAX, null_mut(), 0) };
+        for index in 0..count {
+            let len = unsafe { DragQueryFileW(hdrop, index, null_mut(), 0) };
+            let mut name = vec![0u16; len as usize + 1];
+            let copied =
+                unsafe { DragQueryFileW(hdrop, index, name.as_mut_ptr(), name.len() as u32) };
+            if copied > 0 {
+                name.truncate(copied as usize);
+                paths.push(PathBuf::from(OsString::from_wide(&name)));
+            }
+        }
+    }
+    unsafe { CloseClipboard() };
+    Ok((!paths.is_empty()).then_some(paths))
 }
 
 // GPUI's Wayland reader prefers the text representation over the image, and
