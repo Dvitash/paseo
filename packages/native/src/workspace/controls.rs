@@ -138,9 +138,6 @@ impl Workspace {
     ) {
         self.dismiss(window, cx);
         self.menu_pos = window.mouse_position();
-        if matches!(action, "schedules" | "history") {
-            self.sender.send(json!({"type":"voice.hide"}));
-        }
         match action {
             "new-workspace" => {
                 self.create(self.cwd.clone(), false, false, window, cx);

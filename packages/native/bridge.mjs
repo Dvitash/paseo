@@ -20,7 +20,6 @@ import { agentAlerts, boardAlerts, createAlerts } from "./alerts.mjs";
 import { installHistoryFiles, queuePreview, withHistoryFiles } from "./history-files.mjs";
 import { accessPatch, launchAccess } from "./access.mjs";
 import { featuresFromControls } from "../protocol/src/option-controls.ts";
-import { installVoice } from "./voice.mjs";
 import { handleExplorer } from "./explorer.mjs";
 import { handleSchedules } from "./schedules.mjs";
 import { install as installTerminal } from "./terminal.mjs";
@@ -116,11 +115,6 @@ const alerts = createAlerts({
 const cardAlerts = boardAlerts();
 const plugins = installPlugins(emit, core, upload, (boards) => {
   for (const alert of cardAlerts(boards)) alerts.deliver(alert);
-});
-let voiceId;
-const voice = installVoice(core, (event) => {
-  if (event.state === "idle" && voiceId === event.id) voiceId = undefined;
-  emit(event);
 });
 const chats = new Map();
 const configurations = new Map();
@@ -698,19 +692,7 @@ async function handle(command) {
   }
   if (type === "layout") {
     layout = command;
-    if (
-      voiceId &&
-      command.boardChat !== voiceId &&
-      !command.watching?.includes(voiceId) &&
-      !command.visible.includes(voiceId)
-    )
-      voice.close();
     return saveLayout();
-  }
-  if (type.startsWith("voice.")) {
-    if (type === "voice.hide") return voice.close();
-    if (type === "voice.start" || type === "voice.enable") voiceId = id;
-    return voice.handle(command);
   }
   if (type.startsWith("plugin.")) return plugins.handle(command);
   if (type.startsWith("explorer.")) return handleExplorer(core, command, emit);
@@ -963,7 +945,6 @@ core.subscribeConnectionStatus(({ status, reason }) => {
     workspacesReady = false;
     directorySource?.abort();
     trackFeed = null;
-    voice.close();
   }
   if (status === "idle" || closing) return;
   emit({ type: "status", connected, message: reason || status });
@@ -993,7 +974,6 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   input.close();
-  voice.close();
   alerts.close();
   directorySource?.abort();
   clearTimeout(directoryTimer);

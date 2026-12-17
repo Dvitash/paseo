@@ -560,7 +560,6 @@ pub struct Composer {
     width: f32,
     pending: Option<&'static str>,
     notice: Option<SharedString>,
-    audio: String,
     staged: Option<ModelSelection>,
     browsing: bool,
     composing: bool,
@@ -795,7 +794,6 @@ impl Composer {
             width: MAX_WIDTH,
             pending: None,
             notice: None,
-            audio: "idle".into(),
             staged: None,
             browsing: false,
             composing: false,
@@ -822,7 +820,6 @@ impl Composer {
             && self.chat.is_some()
             && self.pending.is_none()
             && !self.menus.is_open()
-            && self.audio == "idle"
             && self.context.is_none()
             && !self.composing
             && self.input.read(cx).text().len() == 0;
@@ -868,7 +865,6 @@ impl Composer {
     pub(crate) fn reload_state(&self, cx: &App) -> Option<Value> {
         let files = self.files.read(cx);
         if self.pending.is_some()
-            || self.audio != "idle"
             || self.browsing
             || self.composing
             || self.menus.is_open()
@@ -965,14 +961,6 @@ impl Composer {
 
     pub fn event(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         match event["type"].as_str() {
-            Some("voice.state") => {
-                self.audio = event["state"].as_str().unwrap_or("idle").to_owned();
-                if let Some(text) = event["text"].as_str().filter(|s| !s.is_empty()) {
-                    self.input
-                        .update(cx, |input, cx| input.replace(text.to_owned(), window, cx));
-                }
-                self.notice = event["error"].as_str().map(|s| s.to_owned().into());
-            }
             Some("agent") => {
                 let Ok(agent) = Agent::deserialize(event) else {
                     return;
@@ -1761,7 +1749,6 @@ impl Composer {
 
     fn ready(&self, cx: &App) -> bool {
         self.pending.is_none()
-            && self.audio == "idle"
             && !self.files.read(cx).staging()
             && (self.context.is_some()
                 || self
@@ -1787,10 +1774,9 @@ impl Composer {
                 .any(|c| !c.is_whitespace())
     }
 
-    // The empty Enter is a control press, not a message: it needs no
-    // unfinished dictation or attachment staging.
+    // Wait for staged attachments before treating an empty Enter as a control press.
     fn blank_press(&self, cx: &App) -> bool {
-        self.audio == "idle" && !self.files.read(cx).staging() && self.blank(cx)
+        !self.files.read(cx).staging() && self.blank(cx)
     }
 
     // Whether an empty Enter would force a waiting steer now (for the send button).
@@ -2118,30 +2104,6 @@ impl Composer {
             );
         }
         bar
-    }
-
-    fn audio_button(
-        &self,
-        command: &'static str,
-        glyph: &'static str,
-        hint: &'static str,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let active = self.audio != "idle";
-        control(command, hint)
-            .w(px(28.))
-            .flex_none()
-            .px_0()
-            .when(active, |el| el.bg(rgb(GREEN())))
-            .child(icon(glyph, 18.).text_color(rgb(FG())))
-            .on_click(cx.listener(move |s, _, _, c| {
-                if matches!(command, "voice.start" | "voice.enable") {
-                    s.notice = None;
-                    s.audio = "processing".into();
-                }
-                s.sender.send(json!({"type":command,"id":s.id}));
-                c.notify();
-            }))
     }
 
     fn context_meter(&self) -> Stateful<Div> {
@@ -2689,7 +2651,7 @@ impl Render for Composer {
                 }),
             )
             .child(editor);
-        let row = h_flex()
+        let mut row = h_flex()
             .w_full()
             .items_end()
             .gap(space_px(7.))
@@ -2779,33 +2741,6 @@ impl Render for Composer {
             bar = bar.child(self.context_meter());
         }
         bar = self.model_buttons(bar, self.width, window, cx);
-        let mut row = match self.audio.as_str() {
-            "voice" => row.child(self.audio_button(
-                "voice.disable",
-                "audio-lines",
-                "Disable voice mode",
-                cx,
-            )),
-            "recording" => row
-                .child(self.audio_button("voice.cancel", "x", "Cancel dictation", cx))
-                .child(self.audio_button("voice.finish", "check", "Finish dictation", cx)),
-            "processing" => {
-                row.child(self.audio_button("voice.cancel", "x", "Cancel transcription", cx))
-            }
-            _ => row
-                .child(self.audio_button("voice.start", "mic", "Start dictation", cx))
-                .when(
-                    !self.draft && !ready && !running && self.pending.is_none(),
-                    |b| {
-                        b.child(self.audio_button(
-                            "voice.enable",
-                            "audio-lines",
-                            "Enable voice mode",
-                            cx,
-                        ))
-                    },
-                ),
-        };
         if running {
             row = row.child(
                 div()

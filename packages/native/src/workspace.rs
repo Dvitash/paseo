@@ -430,16 +430,6 @@ impl Workspace {
                 }
                 return;
             }
-            "voice.state" => {
-                if let Some(Tab {
-                    page: Page::Conversation(v),
-                    ..
-                }) = self.tabs.get(id)
-                {
-                    v.composer.update(cx, |v, cx| v.event(&event, window, cx));
-                }
-                return;
-            }
             "forkDraft" => {
                 let Some(agent) = self.agents.get(id).cloned() else {
                     return;
