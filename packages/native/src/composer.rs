@@ -3034,7 +3034,7 @@ impl Render for Composer {
             .w_full()
             .min_w_0()
             .px(space_px(16.))
-            .pb(space_px(4.))
+            .pb(space_px(16.))
             .child(
                 v_flex()
                     .w_full()
