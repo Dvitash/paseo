@@ -318,7 +318,9 @@ async function start() {
   browser.stderr.setEncoding("utf8").on("data", (s) => {
     diagnostics = (diagnostics + s).slice(-600);
   });
-  browser.on("exit", () => close(`Chromium exited. ${diagnostics.trim()}`));
+  browser.on("exit", (code, signal) =>
+    close(`Chromium exited (${signal ?? `code ${code}`}). ${diagnostics.trim()}`)
+  );
   const pipeError = (error) =>
     close(`Chromium: ${error.message}. ${diagnostics.trim()}`);
   browser.stdio[3].on("error", pipeError);

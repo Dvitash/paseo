@@ -27,9 +27,13 @@ pub(crate) fn node() -> io::Result<Command> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut command = command;
+        // Windows can start Paseo under a compatibility shim (PCA's
+        // DetectorsAppHealth). Children inherit it, and Edge then exits at
+        // once with code 0, so story previews fail. Keep it to Paseo.
         command
             .creation_flags(CREATE_NO_WINDOW)
-            .env("PASEO_NATIVE_EXE", &exe);
+            .env("PASEO_NATIVE_EXE", &exe)
+            .env_remove("__COMPAT_LAYER");
         command
     };
     Ok(command)
