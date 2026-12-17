@@ -329,6 +329,19 @@ orchestrator runs, `restyle` does nothing, and `verify open -- COMMAND` and
 
   verify open --title Build -- make build
   verify send t7 "Make the button green"
+
+T3 Code (verify_t3.py beside this script) runs agents as T3 threads, panes
+`t3:<threadId>`. VERIFY_BACKEND=t3, or a command run by a T3 agent
+(T3CODE_THREAD_ID), makes `spawn` (always a slice) and `hub --dock`,
+`--restart` and `--side --dock` start T3 threads (Codex unless --provider,
+or T3_VERIFY_PROVIDER/T3_VERIFY_MODEL, say otherwise); backend() and the
+board stay as they are. A card with a `t3` owner (the thread that last ran
+start or ready on it) gets its feedback, approval, messages and pick answers
+in that thread. `verify t3 overlay` prints every repo's T3 owners with live
+status; `verify t3 stop t3:<id>` is the user's stop:
+
+  verify --repo game send t3:mcp:0d6c... "Check the shop too"
+  verify t3 overlay --json
 """
 
 from __future__ import annotations
@@ -1921,7 +1934,9 @@ def cmd_feedback(args) -> None:
         if s.get("status") == "checking":
             die(f"{args.slice}: not ready for feedback")
         direct = args.notify and backend() == "paseo"
-        if direct:
+        if args.notify and s.get("t3"):
+            t3x().feedback(repo, s, args.text)
+        elif direct:
             # Serialize with other board actions. A failed send leaves the card
             # ready; a second click can't dispatch again once it is working.
             if s.get("status") != "ready" or s.get("merged"):
@@ -1936,7 +1951,7 @@ def cmd_feedback(args) -> None:
         if videos is not None:
             s["videos"] = videos
         transition(s, "working", args.text)
-        if args.notify and not direct:
+        if args.notify and not direct and not s.get("t3"):
             mark_notify(s, "feedback", args.text)
     print(f"{args.slice}: back to working")
 
@@ -1963,7 +1978,9 @@ def cmd_approve(args) -> None:
         target = None
         if args.notify and pending_landing(s):
             target = landing_target(board)
-            if not target and backend() == "paseo":
+            if not target and s.get("t3"):
+                t3x().approval(repo, board, s)
+            elif not target and backend() == "paseo":
                 send_paseo_approval(repo, board, s)
     if target:
         checkout, _, _ = target
@@ -1996,7 +2013,8 @@ def cmd_notify_claim(args) -> None:
     kinds = {k.strip() for k in args.kinds.split(",") if k.strip()}
 
     def wanted(s: dict) -> bool:
-        return s.get("notify") == "pending" and (s.get("notify_kind") or "approve") in kinds
+        # A T3 thread's card is delivered to that thread alone (verify_t3).
+        return s.get("notify") == "pending" and (s.get("notify_kind") or "approve") in kinds and not s.get("t3")
 
     if not board or not any(wanted(s) for s in board["slices"]):
         print("[]")
@@ -2057,6 +2075,9 @@ def cmd_notify_claim(args) -> None:
 
 
 def cmd_whoami(args) -> None:
+    if os.environ.get("T3CODE_THREAD_ID") and (tid := t3x().own_thread()):
+        print(f"{t3x().pane(tid)} (via T3CODE_THREAD_ID)")
+        return
     cur = current_session()
     if not cur:
         die("not running under an omp session")
@@ -2355,12 +2376,17 @@ def cmd_land_pending(args) -> None:
     repo, cwd = ctx(args)
     board = load(repo)
     target = landing_target(board) if board else None
-    if board and not target and backend() == "paseo":
+    if board and not target and (backend() == "paseo" or any(s.get("t3") for s in board["slices"])):
         for card in sorted(filter(pending_landing, board["slices"]), key=lambda s: approved_at(s) or ""):
+            if not card.get("t3") and backend() != "paseo":
+                continue
             with locked(repo, cwd) as current:
                 s = find(current, card["id"])
                 if s and pending_landing(s) and landing_key(s) == landing_key(card):
-                    send_paseo_approval(repo, current, s)
+                    if s.get("t3"):
+                        t3x().approval(repo, current, s)
+                    else:
+                        send_paseo_approval(repo, current, s)
         return
     if not target:
         die("landing requires an integration checkout with land.toml, Bun and land-approved.ts")
@@ -2458,6 +2484,11 @@ def record_landing(repo: str, cwd: Path, sid: str, r: dict) -> None:
                 reason = str(r.get("reason") or "the lander could not land it")[:600]
                 s["landing"] = {"state": "needs-agent", "at": at, "reason": reason, "lander": lander}
                 s["notify"], s["notify_kind"] = "pending", "approve"
+                if s.get("t3"):
+                    # No notify-claim serves a T3 thread: hand it the lander's report now. Should
+                    # that fail, the card keeps the pending approval for the hub's notice.
+                    with contextlib.suppress(SystemExit):
+                        t3x().approval(repo, board, s, lander)
             r["recorded"] = True
     if landed:
         # A landed slice is retired, as after `verify merged`: its owner tab
@@ -2711,7 +2742,10 @@ def cmd_pick_answer(args) -> None:
         s["note"] = summary
         transition(s, "working", summary)
         s["history"][-1]["answer"] = answer
-        mark_notify(s, "message", text)
+        if s.get("t3"):
+            t3x().deliver(repo, s, text)
+        else:
+            mark_notify(s, "message", text)
     if args.json:
         print(json.dumps({"ok": True, "slice": args.slice, "text": text}))
     else:
@@ -3576,6 +3610,8 @@ def stamp_session(board: dict, s: dict, force: bool) -> None:
     feedback go back to it. Only sessions of the integration checkout count.
     An agent a second orchestrator spawned (VERIFY_SPAWNED_BY, set in its tab
     by `spawn --by`) also tags the card with that orchestrator's session."""
+    if t3x().stamp(board, s, force):
+        return
     by = os.environ.get("VERIFY_SPAWNED_BY")
     if by and not s.get("by"):
         s["by"] = by
@@ -5919,6 +5955,26 @@ def backend() -> str:
     return "herdr" if hc_running() else "tern"
 
 
+class _Here:
+    """This module's globals as attributes, read live (so tests' patches hold)."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def t3x():
+    """verify_t3, the T3 Code backend beside this script, bound to this module."""
+    here = str(Path(os.path.realpath(__file__)).parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import verify_t3
+    verify_t3.V = _Here()
+    return verify_t3
+
+
 def backend_field() -> dict:
     """`board --json`'s top-level "backend": given only under Herdr and
     Paseo, so the Tern board's schema stays as it was."""
@@ -6026,6 +6082,7 @@ def recovery_pending(rec: dict) -> bool:
 
 def guard_hub_write(repo: str, card: dict) -> None:
     protect_submission(card)
+    t3x().guard_hub_write(repo, card)
     if os.environ.get("VERIFY_HUB") and (rec := paseo_owner(repo, card)):
         stopped = card.get("status") == "working" and rec.get("lastStatus") in ("closed", "idle", "error")
         if rec.get("archivedAt") or recovery_pending(rec) or stopped:
@@ -6641,6 +6698,10 @@ def cmd_send(args) -> None:
         die("the text is empty")
     if os.environ.get("VERIFY_HUB"):
         die("Use hub_message with a slice ID, not direct pane input.")
+    if isinstance(args.pane, str) and args.pane.startswith("t3:"):
+        p = t3x().send_pane(args.pane, args.text)
+        print(json.dumps({"ok": True, "pane": p}) if args.json else f"sent to {p}")
+        return
     if is_agent_id(args.pane):
         send_paseo(args.pane, args.text)
     elif backend() != "tern":
@@ -6797,6 +6858,15 @@ def cmd_msg(args) -> None:
     card = find(board, args.slice) if board else None
     if card:
         guard_hub_write(repo, card)
+    if card and card.get("t3"):
+        with locked(repo, cwd) as board:
+            s = existing(board, args.slice)
+            if s.get("notify") == "pending" and (s.get("notify_kind") or "approve") == "approve":
+                die(f"{args.slice} has an approval waiting for its owner; message it after that")
+            t3x().deliver(repo, s, text)
+        p = t3x().pane(s["t3"])
+        print(json.dumps({"ok": True, "slice": args.slice, "pane": p}) if args.json else f"sent to {p}")
+        return
     if card and (rec := native_slice(repo, args.slice, card.get("session"))):
         if card.get("notify") == "pending" and (card.get("notify_kind") or "approve") == "approve":
             die(f"{args.slice} has an approval waiting for its owner session; message it after that")
@@ -7180,6 +7250,9 @@ def cmd_spawn(args) -> None:
         die("the prompt is empty")
     title = (" ".join((args.title or "").split()) or clip(" ".join(prompt.split()[:6]).rstrip(".,;:!?"), 40)
              or "New slice")
+    if t3x().mode():
+        t3x().spawn(args, repo, checkout, title, prompt, files)
+        return
     if backend() == "paseo":
         # Already-loaded hubs can fill all three non-nullable tool fields with the
         # same placeholder. Never strip an individual ID: e.g. "auto" is a real effort.
@@ -7258,7 +7331,7 @@ def spawn_slice(args, repo: str, checkout: Path, title: str, prompt: str, files:
     run = spawned_by(s.get("by"), self_command("spawn-run", "--repo", repo, "--slice", sid, *opts,
                                                *(["--brief", str(brief_file(repo, prompt))] if prompt else [])))
     try:
-        if backend() == "paseo":
+        if backend() == "paseo" or t3x().mode():
             # The agent's cwd is the worktree slice_start makes, so it starts once that is made: spawn-run
             # makes it in the background and then starts the agent (its log beside the briefs).
             log = board_path(repo).parent / "spawn-logs" / f"{sid}.log"
@@ -7274,7 +7347,7 @@ def spawn_slice(args, repo: str, checkout: Path, title: str, prompt: str, files:
     if args.json:
         print(json.dumps({"ok": True, "id": sid, "slice": sid, "pane": pane}))
     else:
-        print(f"spawned {sid}: {title} ({f'pane {pane}' if pane is not None else 'a Paseo agent'}); the slice is being made"
+        print(f"spawned {sid}: {title} ({f'pane {pane}' if pane is not None else 'a background agent'}); the slice is being made"
               + (" there" if pane is not None else ", then its agent starts"))
 
 
@@ -7503,6 +7576,9 @@ def cmd_spawn_run(args) -> None:
         prompt = Path(args.brief).read_text().strip() if args.brief else ""
     except OSError:
         prompt = ""
+    if t3x().mode():
+        t3x().spawn_run(repo, sid, args, Path(wt), report, prompt)
+        return
     head = f"{prompt}\n\n" if prompt else ""
     message = f"{head}(Started from the verify board for {repo}.)\n\n{spawn_footer(repo, checkout, report, project)}"
     preload = preload_look_context(Path(wt), prompt) if prompt else ""
@@ -8079,6 +8155,10 @@ def cmd_hub(args) -> None:
     checkout = repo_main(repo, cwd)
     if not checkout:
         die(f"can't find the integration checkout of {repo}")
+    if t3x().mode() and (args.dock or args.restart):
+        r = t3x().hub(args, repo, checkout)
+        print(json.dumps(r) if args.json else f"orchestrator for {repo}: {r.get('pane') or 'none running'}")
+        return
     if args.restart:
         hub_restart(repo, checkout, args)
         return
@@ -8457,7 +8537,8 @@ def cmd_hub_tend(args) -> None:
     started, closed = [], []
     retired = close_retired() if backend() != "tern" else []
     dropped = {"dropped": drop_slice_workspaces()} if backend() == "paseo" else {}
-    work = {repo: open_work(repo) for repo in hub_repos()}
+    # A T3 orchestrator's repo is T3's: never start, close or nudge a hub there.
+    work = {repo: open_work(repo) for repo in hub_repos() if not t3x().claimed(repo)}
     with hubs_locked():
         if backend() != "tern":
             listed = live_panes()
@@ -9451,9 +9532,11 @@ def cmd_hub_digest(args) -> None:
     if not view:
         print(f"{repo}: no verify board yet.")
         return
-    print("\n".join(digest_lines(view, os.path.realpath(args.me) if args.me else None)))
+    print("\n".join([*digest_lines(view, os.path.realpath(args.me) if args.me else None), *t3x().digest_lines(repo)]))
     print("Checking and Ready belong to the worker and user. Do not review these cards or message their workers.")
-    if backend() == "paseo":
+    if t3x().mode() or t3x().claimed(repo):
+        print(t3x().digest_hint(repo))
+    elif backend() == "paseo":
         print("Paseo: omit provider, model and thinking in hub_spawn to let the slice router choose. "
               "Only override on explicit request for this task. Use hub_models for choices and hub_model for live settings.")
 
@@ -11607,6 +11690,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help='print {"ok": true, "pane": ..., "terminal": ..., "backend": ...}')
     p.set_defaults(fn=cmd_open)
 
+    p = sub.add_parser("t3", help="the T3 Code backend: `t3 overlay` (every repo's T3 owners with live status, JSON), "
+                       "`t3 state` (this repo's t3.json), `t3 stop t3:ID` (the user's stop)")
+    tsub = p.add_subparsers(dest="t3_cmd", required=True)
+    tsub.add_parser("overlay", parents=[repo_only], help="JSON: {repos: {R: {hub, sides, slices}}} (all repos unless --repo)") \
+        .add_argument("--json", action="store_true", help="(always JSON)")
+    tsub.add_parser("state", parents=[repo_only], help="this repo's T3 registry, _media/t3.json") \
+        .add_argument("--json", action="store_true", help="(always JSON)")
+    q = tsub.add_parser("stop", parents=[repo_only], help="the user's stop: interrupt the thread, and send it nothing "
+                        "automatic until the user does")
+    q.add_argument("pane", help="t3:<threadId>")
+    q.add_argument("--json", action="store_true")
+    p.set_defaults(fn=lambda a: t3x().cmd(a))
+
     p = sub.add_parser("send", help="paste TEXT into a pane's program and press Enter (hc send under Herdr, "
                        "tern send under Tern)")
     p.add_argument("pane", type=parse_pane, help="the pane: a Tern block id, or an hc terminal such as t7")
@@ -11654,8 +11750,11 @@ def main() -> None:
             args.text = extra[0]
         else:
             ap.error(f"unrecognized arguments: {' '.join(extra)}")
+    if os.environ.get("T3CODE_THREAD_ID"):
+        t3x().adopt_env()
     try:
         args.fn(args)
+        t3x().log_act(args)
     finally:
         if args.poke:
             poke_watch(args.repo)

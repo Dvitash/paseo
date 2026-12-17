@@ -1,0 +1,14 @@
+[Unit]
+Description=Verify board watcher for T3 orchestrator threads (t3-hubs.ts)
+After=network-online.target
+
+[Service]
+Environment=HOME=/home/dvitash
+Environment=PATH=/home/dvitash/.local/bin:/home/dvitash/.local/opt/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=VERIFY_BACKEND=t3
+ExecStart=/home/dvitash/.local/bin/bun /home/dvitash/Projects/paseo-own/scripts/spark/t3-hubs.ts
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

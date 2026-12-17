@@ -163,13 +163,19 @@ function mediaPaths(event: BoardsEvent): Set<string> {
         add(shot.path);
         add(shot.thumb);
       }
-      for (const video of s.videos) add(video.poster);
+      for (const video of s.videos) {
+        add(video.poster);
+        add(video.path);
+      }
       for (const clip of s.audio) add(clip.path);
       for (const shot of s.review?.previous?.shots ?? []) {
         add(shot.path);
         add(shot.thumb);
       }
-      for (const video of s.review?.previous?.videos ?? []) add(video.poster);
+      for (const video of s.review?.previous?.videos ?? []) {
+        add(video.poster);
+        add(video.path);
+      }
       for (const option of s.pick?.options ?? []) {
         add(option.image);
         add(option.thumb);
