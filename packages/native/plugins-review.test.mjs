@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reviewOf, sliceCounts } from "./plugins.mjs";
 import { SliceSchema } from "../../scripts/spark/verify-board/shared/board.ts";
+import {
+  attention,
+  gameState,
+  resumePane,
+  sectionOf,
+} from "../../scripts/spark/verify-board/client/model.ts";
 
 const board = (slices, extra = {}) => ({
   hub: { live: null, sides: [] },
@@ -84,4 +90,30 @@ test("counts put each open card in one bucket and add hub and spawn asks", () =>
     ),
   );
   assert.deepEqual(counts, { working: 2, ready: 1, blocked: 2, asks: 3 });
+});
+
+test("a working card verify flags as needing attention waits on Resume, not as work", () => {
+  const stopped = SliceSchema.parse({
+    id: "shop",
+    status: "working",
+    needs_attention: true,
+    owner_pane: "t7",
+    live: { stale: true },
+  });
+  assert.equal(sectionOf(stopped), "attention");
+  assert.equal(attention(stopped), true);
+  assert.equal(resumePane(stopped), "t7");
+  const b = board([stopped]);
+  assert.equal(gameState(b), "needs");
+  assert.deepEqual(sliceCounts(b), { working: 0, ready: 0, blocked: 1, asks: 0 });
+
+  // Without a pane there is nothing to resume; once Ready the flag no longer applies.
+  assert.equal(resumePane(SliceSchema.parse({ ...stopped, owner_pane: "" })), null);
+  const ready = SliceSchema.parse({ ...stopped, status: "ready" });
+  assert.equal(sectionOf(ready), "ready");
+  assert.equal(resumePane(ready), null);
+  // A board that never sends the flag keeps the card in progress.
+  const legacy = SliceSchema.parse({ id: "shop", status: "working", owner_pane: "t7" });
+  assert.equal(legacy.needs_attention, false);
+  assert.equal(sectionOf(legacy), "working");
 });

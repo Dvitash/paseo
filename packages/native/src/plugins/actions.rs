@@ -37,6 +37,7 @@ impl Action {
             "feedback" => "Feedback",
             "pick-answer" => "Answer",
             "chat" => "Message",
+            "resume-slice" => "Resume",
             "spawn" => "New slice",
             "spawn-done" => "Mark done",
             "hub-restart" => "Orchestrator restart",
@@ -57,6 +58,7 @@ impl Action {
                 | "feedback"
                 | "pick-answer"
                 | "chat"
+                | "resume-slice"
                 | "spawn"
                 | "spawn-done"
                 | "hub-restart"

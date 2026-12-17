@@ -178,6 +178,8 @@ export const SliceSchema = z.object({
   updated_ago: num,
   stuck: truthy,
   stuck_for: num,
+  // verify found the slice's agent stopped without posting Ready or a blocker.
+  needs_attention: truthy,
   stale: truthy,
   stacked_on: strs,
   closed: opt(z.object({ reason: str, ago: num })),

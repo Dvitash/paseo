@@ -15,8 +15,10 @@ import {
   hubPane,
   isAgent,
   LANDING,
+  needsResume,
   oneLine,
   plainText,
+  resumePane,
   short,
   slicePane,
 } from "./model";
@@ -33,6 +35,7 @@ function StatusBadge({ sl }: { sl: Slice }) {
   if (sl.status === "failed") return <Badge label="gave up" color={c.statusDanger} />;
   if (sl.status === "blocked") return <Badge label="blocked" color={c.statusDanger} />;
   if (sl.status === "checking") return <Badge label="checking" color={c.accent} />;
+  if (needsResume(sl)) return <Badge label="needs attention" color={c.statusWarning} />;
   if (sl.status === "working")
     return (
       <Badge
@@ -41,6 +44,23 @@ function StatusBadge({ sl }: { sl: Slice }) {
       />
     );
   return <Badge label={sl.merged ? "merged" : sl.status} color={c.foregroundMuted} />;
+}
+
+// Resume for a slice whose agent stopped without posting Ready or a blocker: verify nudges its
+// agent to finish verification and post Ready, or report the blocker.
+function ResumeBtn({ b, sl }: { b: Board; sl: Slice }) {
+  const { act, busy } = useBoard();
+  const pane = resumePane(sl);
+  if (!pane) return null;
+  return (
+    <Btn
+      small
+      primary
+      label="Resume"
+      busy={busy.has(`${b.repo}:resume-slice:${sl.id}`)}
+      onPress={() => void act(b.repo, { op: "resume-slice", id: sl.id, pane }, "Resume sent")}
+    />
+  );
 }
 
 export function AskRow({ title, ask, onAnswer }: { title: string; ask: Ask; onAnswer(): void }) {
@@ -419,7 +439,7 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
   const accent =
     sl.status === "ready"
       ? theme.colors.statusSuccess
-      : ask
+      : ask || needsResume(sl)
         ? theme.colors.statusWarning
         : undefined;
   const approveLabel = sl.stacked_on.length
@@ -536,6 +556,7 @@ export function SliceCard({ b, sl }: { b: Board; sl: Slice }) {
               />
             </>
           ) : null}
+          <ResumeBtn b={b} sl={sl} />
           {sl.status === "working" && sl.worktree ? (
             <Btn
               small
@@ -584,7 +605,8 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
   const todo = live?.todo;
   const pane = slicePane(sl);
   const judging = sl.status === "checking";
-  const stale = !judging && Boolean(sl.stale || live?.stale);
+  const resume = needsResume(sl);
+  const stale = !judging && !resume && Boolean(sl.stale || live?.stale);
   const peeking = busy.has(`${b.repo}:peek:${sl.id}`);
   const updated = sl.updated ? Date.parse(sl.updated) / 1000 : NaN;
   const age = Number.isFinite(updated) ? nowS() - updated : aged(sl.updated_ago ?? 0);
@@ -641,11 +663,16 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
     </>
   );
   return (
-    <Card accent={stale ? c.statusDanger : undefined}>
+    <Card accent={stale ? c.statusDanger : resume ? c.statusWarning : undefined}>
       <View style={{ gap: 4 }}>
         <Row>
-          <Dot state={stale ? "stalled" : live?.busy || judging ? "working" : "idle"} />
+          <Dot
+            state={
+              resume ? "needs" : stale ? "stalled" : live?.busy || judging ? "working" : "idle"
+            }
+          />
           {judging ? <Badge label="checking" color={c.accent} /> : null}
+          {resume ? <Badge label="needs attention" color={c.statusWarning} /> : null}
           <View
             style={{
               flex: 1,
@@ -703,6 +730,7 @@ export function WorkingCard({ b, sl }: { b: Board; sl: Slice }) {
       ) : null}
       <Lanes trace={sl.trace} />
       <Row wrap>
+        <ResumeBtn b={b} sl={sl} />
         {isAgent(pane) ? null : (
           <Btn
             small

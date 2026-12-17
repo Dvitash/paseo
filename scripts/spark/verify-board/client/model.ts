@@ -44,11 +44,22 @@ export function checking(sl: Slice): boolean {
   return sl.status === "checking" && !sl.merged;
 }
 
+// A working slice whose agent stopped without posting Ready or a blocker: it waits on Resume.
+export function needsResume(sl: Slice): boolean {
+  return sl.needs_attention && sl.status === "working" && !sl.merged;
+}
+
+// The pane Resume messages, only for a card that needs it.
+export function resumePane(sl: Slice): string | null {
+  return needsResume(sl) && sl.owner_pane ? sl.owner_pane : null;
+}
+
 export function attention(sl: Slice): boolean {
   if (sl.merged && sl.status === "approved") return false;
   if (sl.status === "checking") return false;
   return (
     ["ready", "blocked", "failed", "asking"].includes(sl.status) ||
+    needsResume(sl) ||
     Boolean(sl.ask) ||
     Boolean(sl.live?.ask)
   );
@@ -77,7 +88,8 @@ export function hubBusy(b: Board): boolean {
 }
 
 export function gameState(b: Board): GameState {
-  if (b.slices.some((sl) => sl.status === "working" && sl.live?.stale)) return "stalled";
+  if (b.slices.some((sl) => sl.status === "working" && sl.live?.stale && !needsResume(sl)))
+    return "stalled";
   if (attentionCount(b) > 0) return "needs";
   if (
     hubBusy(b) ||
@@ -100,10 +112,12 @@ export function waitsOn(b: Board): string {
   if (ask?.text) return `Asks: ${oneLine(ask.text, 120)}`;
   const count = (status: string) =>
     b.slices.filter((sl) => sl.status === status && !sl.merged).length;
+  const resume = b.slices.filter(needsResume).length;
   const parts = [
     count("ready") && `${count("ready")} ready`,
     count("blocked") && `${count("blocked")} blocked`,
     count("failed") && `${count("failed")} failed`,
+    resume && `${resume} ${resume === 1 ? "needs" : "need"} attention`,
     (b.slices.some((sl) => sl.ask || sl.live?.ask || sl.status === "asking") ||
       b.spawns.some((sp) => sp.live?.ask)) &&
       "an agent asks",
@@ -121,6 +135,7 @@ export function doing(b: Board): string {
 
 export type SectionId =
   | "asks"
+  | "attention"
   | "blocked"
   | "landing"
   | "ready"
@@ -131,6 +146,7 @@ export type SectionId =
 
 export const SECTION_TITLES: Record<SectionId, string> = {
   asks: "Asks you",
+  attention: "Needs attention",
   blocked: "Blocked or gave up",
   landing: "Landing",
   ready: "Ready to check",
@@ -142,6 +158,7 @@ export const SECTION_TITLES: Record<SectionId, string> = {
 
 export const SECTION_ORDER: SectionId[] = [
   "asks",
+  "attention",
   "blocked",
   "landing",
   "ready",
@@ -158,6 +175,7 @@ export function sectionOf(sl: Slice): SectionId {
   if (sl.status === "approved" && !sl.merged && sl.landing?.state && sl.landing.state !== "landed")
     return "landing";
   if (sl.status === "ready") return "ready";
+  if (needsResume(sl)) return "attention";
   if (sl.status === "working") return "working";
   if (sl.status === "approved") return sl.merged ? "merged" : "approved";
   return "other";

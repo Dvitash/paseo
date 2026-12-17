@@ -155,7 +155,7 @@ fn tone(status: &str) -> u32 {
         "working" | "running" | "landing" => BLUE(),
         "checking" => 0xc4abed,
         "approved" | "landed" | "ready" | "success" => GREEN(),
-        "needs" | "asking" | "blocked" => AMBER(),
+        "needs" | "asking" | "blocked" | "needs attention" => AMBER(),
         "stalled" | "failed" | "error" => RED(),
         _ => MUTED(),
     }
@@ -1458,7 +1458,11 @@ impl Plugins {
 
     fn slice(&self, sl: &Value, cx: &Context<Self>) -> Div {
         let id = text(&sl["id"]);
-        let state = text(&sl["status"]);
+        let state = if yes(&sl["needsAttention"]) {
+            "needs attention"
+        } else {
+            text(&sl["status"])
+        };
         let top = row()
             .child(badge(state))
             .child(div().flex_1())
@@ -1589,6 +1593,21 @@ impl Plugins {
             buttons = buttons.child(button(cx, "Peek", move |s, _, _| {
                 s.act(json!({"op":"peek", "id":id}));
             }));
+        }
+        // verify asks the stopped agent to finish verification and post Ready, or report the blocker.
+        if !busy && let Some(pane) = sl["resumePane"].as_str().filter(|p| !p.is_empty()) {
+            let resume = json!({"op":"resume-slice", "id":id, "pane":pane});
+            buttons = buttons.child(div().flex_1()).child(
+                button(cx, "Resume", move |s, _, _| {
+                    s.act(resume.clone());
+                })
+                .px_3()
+                .font_weight(FontWeight::SEMIBOLD)
+                .bg(rgb(AMBER()))
+                .text_color(rgb(style::BG()))
+                .hover(|d| d.opacity(0.85))
+                .child(style::icon("play", 15.).text_color(rgb(style::BG()))),
+            );
         }
         // Approve stays hidden while an earlier request on this card is unsettled,
         // so an approval whose outcome is unknown is never sent twice.

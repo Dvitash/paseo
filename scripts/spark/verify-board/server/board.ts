@@ -125,12 +125,14 @@ export async function act({ repo, action }: RpcInput<typeof boardAct>) {
       return { pane: null, message: await verify(repo, ["copy", "rm", action.id], poke) };
     case "spawn": {
       const files = await Promise.all(action.files.map(pastedFile));
+      // New slice is a slice: its own worktree under a name verify picks, never the integration checkout.
       const out = parseJson(
         await verify(
           repo,
           [
             "spawn",
             "--json",
+            "--auto-slice",
             ...(action.provider ? ["--provider", action.provider] : []),
             ...(action.model ? ["--model", action.model] : []),
             ...(action.thinking ? ["--thinking", action.thinking] : []),
@@ -172,6 +174,12 @@ export async function act({ repo, action }: RpcInput<typeof boardAct>) {
         ),
         message: "",
       };
+    case "resume-slice":
+      await verify(repo, ["resume-slice", "--", action.id, action.pane], {
+        poke: true,
+        timeoutMs: 240_000,
+      });
+      return { pane: action.pane, message: "" };
     case "chat": {
       // `verify send` steers a Paseo agent (`paseo send`) or types into a Herdr terminal (`hc send`).
       await verify(repo, ["send", "--json", action.pane, "--", action.text], {

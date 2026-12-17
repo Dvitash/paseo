@@ -4130,7 +4130,7 @@ def rework_agent(sdir: Path | None, repo: str, sid: str, since: float) -> str | 
 # into _media/.thumbs once, byte for byte (native resolution, no re-encode).
 LIVE_TAIL = 2 << 20
 LIVE_CACHE = HOME / ".cache" / "verify" / "live"
-LIVE_FORMAT = 15
+LIVE_FORMAT = 16
 LIVE_TAIL_KEEP_S = 600          # the board watcher drops a followed transcript (LiveTail) unread this long
 LIVE_THUMB_KEEP_S = 3 * 86400   # unreferenced live-* images older than this are pruned
 LIVE_THUMB_PRUNE_S = 3600       # at most one prune per repo per this
@@ -4481,6 +4481,7 @@ class LiveParse:
 
     def __init__(self, path: Path) -> None:
         self.turn_at, self.busy = None, False  # turn_state, folded
+        self.completed_at = None
         self.title = transcript_title(path)
         self.calls: dict = {}  # tool call id -> the call, until its result
         self.steps: list[dict] = []
@@ -4542,6 +4543,10 @@ class LiveParse:
             self.trim()
         if turn_done(o):
             self.turn_at, self.busy = None, False
+            if kind == "message":
+                self.completed_at = at if msg.get("stopReason") == "stop" else None
+            elif (o.get("data") or {}).get("kind") != "normal":
+                self.completed_at = None
             self.intent = None
             self.asks.clear()
             self.waits.clear()
@@ -4554,6 +4559,7 @@ class LiveParse:
         elif is_prompt(o) or (kind == "message" and (
                 role == "toolResult" or (role == "assistant" and msg.get("stopReason") == "toolUse"))):
             self.turn_at, self.busy = self.turn_at or at, True
+            self.completed_at = None
         if kind == "title_change" and o.get("title"):
             self.title = o["title"]
         elif kind == "custom" and o.get("customType") == "tool_execution_start":
@@ -4688,6 +4694,7 @@ class LiveParse:
                 "chat": [dict(x) for x in self.chat[-LIVE_CHAT:]],
                 "ask": list(asks.values())[-1] if busy and asks else None,
                 "waits": bool(busy and self.waits), "heard_at": self.heard,
+                "completed_at": self.completed_at,
                 "acts": [list(r) for r in self.acts[-LIVE_ACTS:]], "prompts": self.prompts[-LIVE_ACTS:],
                 "ends": self.ends[-LIVE_ACTS:], "shots": list(self.shots), "last_intent": self.last_intent}
 
@@ -4861,6 +4868,7 @@ def live_view(repo: str, path: Path, source: str, name: str | None, running: boo
             "steps": [{"ago": ago(x["at"]), "tool": x["tool"], "text": x["text"]} for x in p["steps"]],
             "said": p["said"], "images": images, "chat": chat, "waits": bool(busy and p.get("waits")),
             "heard_s": ago(p.get("heard_at")),
+            **({"completed_at": p["completed_at"]} if p.get("completed_at") else {}),
             "ask": {"text": ask["text"], "body": ask.get("body"), "options": ask.get("options") or [],
                     "ago": ago(ask["at"]), "pane": pane} if ask else None,
             **({"trace": trace} if trace else {}),
@@ -5336,6 +5344,18 @@ def effective_slices(repo: str, board: dict, with_live: bool = False) -> list[di
             v["paseo_managed"] = True
             if not managed.get("archivedAt"):
                 v["owner_pane"] = managed["id"]
+                if (v["status"] == s.get("status") == "working" and not v.get("ask")
+                        and not s.get("merged") and s.get("notify") != "pending"
+                        and managed.get("lastStatus") == "idle" and not recovery_pending(managed)
+                        and managed["labels"].get("verify_repo") == repo
+                        and managed["labels"].get("verify_role") in ("slice", "spawn", "resume")
+                        and owner and str(owner) == s.get("session") and lv and not lv["busy"]):
+                    # Only a clean final reply qualifies. An idle daemon record
+                    # alone can also mean a cancellation or a paused turn.
+                    own = lv if lv["file"] == str(owner) else live_view(repo, owner, "session", None, False, managed["id"])
+                    if (own and own.get("completed_at", 0) > s.get("resumed_reply", 0)
+                            and not waits_for_jobs(own) and not background_agents(owner)):
+                        v["needs_attention"] = True
                 if recovery := managed.get("crashRecovery"):
                     v["recovery"] = recovery
                     if recovery["status"] == "exhausted" and v["status"] == "working":
@@ -6266,28 +6286,68 @@ def slice_agents(repo: str):
             yield labels["verify_slice"], aid, rec
 
 
+def session_owners(repo: str, sid: str, session: str) -> list[tuple[str, dict]]:
+    """The active Paseo agents (id, record) that own slice `sid` by the board's
+    owner `session`: the slice's own agent, or the spawn that took it over,
+    which has no slice label. Match the record's live OMP handle or, after a
+    provider switch, the session it kept. Repo and role must match exactly."""
+    out = []
+    for aid, rec in paseo_agents().items():
+        labels = rec["labels"]
+        role = labels.get("verify_role")
+        if labels.get("verify_repo") != repo or role not in ("slice", "spawn") or rec.get("archivedAt"):
+            continue
+        if role == "slice" and labels.get("verify_slice") != sid:
+            continue
+        if role == "spawn" and labels.get("verify_slice") not in (None, "", sid):
+            continue
+        handle = (rec.get("persistence") or {}).get("nativeHandle")
+        if (rec.get("provider") == "omp" and handle == session) or \
+                (rec.get("provider") != "omp"
+                 and any(isinstance(x, dict) and x.get("nativeHandle") == session
+                         for x in rec.get("previousSessions") or [])):
+            out.append((aid, rec))
+    return out
+
+
 def cmd_hub_models(args) -> None:
     repo, cwd = ctx(args)
     if not args.slice:
         data = paseo_request(action="catalog", cwd=str(repo_main(repo, cwd) or cwd), provider=args.provider)
     else:
-        agents = list(slice_agents(repo))
-        matches = [aid for sid, aid, _ in agents if sid == args.slice]
-        if not matches:
-            from difflib import get_close_matches
-            names = get_close_matches(args.slice, sorted({sid for sid, _, _ in agents}))
-            hint = f" Closest active IDs: {', '.join(names)}." if names else " Check hub_board for active IDs."
-            die(f"{repo}/{args.slice!r}: no active Paseo slice agent. Retry with an exact slice ID.{hint}")
-        if len(matches) != 1:
-            die(f"{repo}/{args.slice}: expected one active Paseo slice agent, found {len(matches)}")
+        board = load(repo)
+        card = (find(board, args.slice) if board else None) or {"id": args.slice}
+        owners = session_owners(repo, args.slice, card["session"]) if card.get("session") else []
+        if card.get("session"):
+            # The board's owner session is authoritative, even for a spawn: with
+            # none or several matching agents, never fall back to a label.
+            if len(owners) != 1:
+                die(f"{repo}/{args.slice}: expected one active Paseo owner of the board session, found {len(owners)}")
+            matches, role = [owners[0][0]], owners[0][1]["labels"]["verify_role"]
+        else:
+            agents = list(slice_agents(repo))
+            matches, role = [aid for sid, aid, _ in agents if sid == args.slice], "slice"
+            if not matches:
+                from difflib import get_close_matches
+                names = get_close_matches(args.slice, sorted({sid for sid, _, _ in agents}))
+                hint = f" Closest active IDs: {', '.join(names)}." if names else " Check hub_board for active IDs."
+                die(f"{repo}/{args.slice!r}: no active Paseo slice agent. Retry with an exact slice ID.{hint}")
+            if len(matches) != 1:
+                die(f"{repo}/{args.slice}: expected one active Paseo slice agent, found {len(matches)}")
         if args.provider or args.model or args.thinking or args.prompt:
-            board = load(repo)
-            card = (find(board, args.slice) if board else None) or {"id": args.slice}
             guard_hub_write(repo, card)
+            if owners:
+                # guard_hub_write sees only an agent's live OMP handle; apply its
+                # stop protections to this exact owner, including a previous-session match.
+                rec = owners[0][1]
+                stopped = card.get("status") == "working" and rec.get("lastStatus") in ("closed", "idle", "error")
+                if rec.get("archivedAt") or recovery_pending(rec) or (os.environ.get("VERIFY_HUB") and stopped):
+                    die(f"{args.slice}: this Paseo agent is stopped or recovering. Leave it to the user.")
             if card.get("notify") == "pending" and (card.get("notify_kind") or "approve") == "approve":
                 die(f"{args.slice} has an approval waiting for its owner session; message it after that")
-        data = paseo_request(action="sliceSettings", agentId=matches[0], repo=repo, slice=args.slice,
-                             provider=args.provider, model=args.model, thinking=args.thinking, prompt=args.prompt)
+        data = paseo_request(action="sliceSettings", agentId=matches[0], repo=repo, slice=args.slice, role=role,
+                             session=card.get("session"), provider=args.provider, model=args.model,
+                             thinking=args.thinking, prompt=args.prompt)
     print(json.dumps(data, separators=(",", ":")))
 
 
@@ -6844,6 +6904,30 @@ def close_retired() -> list[str]:
     return out
 
 
+def cmd_resume_slice(args) -> None:
+    """A board click continues the same idle owner, never a replacement."""
+    if os.environ.get("VERIFY_HUB") or os.environ.get("PASEO_AGENT_ID"):
+        die("Only the user may resume an idle slice in Paseo.")
+    repo, cwd = ctx(args)
+    with locked(repo, cwd) as board:
+        card = existing(board, args.slice)
+        view = next((v for v in effective_slices(repo, board, with_live=True) if v["id"] == args.slice), None)
+        if not view or not view.get("needs_attention") or view.get("owner_pane") != args.pane:
+            die("The slice or its owner changed. Refresh the board.")
+        owner = paseo_review_owner(repo, card)
+        if owner != args.pane:
+            die("The slice has a different owner. Refresh the board.")
+        reply = live_view(repo, Path(card["session"]), "session", None, False, owner)
+        if not reply or not reply.get("completed_at"):
+            die("The session is no longer idle.")
+        wt = resolve_worktree(board, repo, args.slice, card.get("worktree"))
+        send_paseo(owner, f"Resume slice {args.slice} in {wt or 'its existing worktree'}, not in the integration "
+                          f"checkout. Run `verify checked {args.slice} -- <check command>` on the committed work, "
+                          f"then post `verify ready {args.slice}`. If blocked, run "
+                          f"`verify status {args.slice} blocked --note 'reason'`. Do not push or land.")
+        card["resumed_reply"] = reply["completed_at"]
+
+
 def cmd_msg(args) -> None:
     """Queue a message from the board for the slice's agent without changing
     its status; the owner session's verify-notify claims it (`notify-claim`,
@@ -7158,8 +7242,61 @@ def self_command(*args: str) -> list[str]:
 
 
 SLICE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+AUTO_SLICE_STEM = 40
 CREATING_NOTE = "Creating the slice's worktree."
 SPAWN_TOOLS = ("verify_capture",)
+SPAWN_FETCH_TIMEOUT_S = 120
+
+
+def auto_slice_name(repo: str, checkout: Path, board: dict, title: str) -> str:
+    """`spawn --auto-slice`'s slice name: the title's words in lower case,
+    joined by hyphens (at most AUTO_SLICE_STEM characters), with -2, -3, ...
+    after them when a card on the board, a branch (local or on a remote) or a
+    slice worktree directory already has that name."""
+    words = re.findall(r"[a-z0-9]+", title.lower())
+    stem = words[0][:AUTO_SLICE_STEM] if words else "slice"
+    for word in words[1:]:
+        if len(stem) + 1 + len(word) > AUTO_SLICE_STEM:
+            break
+        stem = f"{stem}-{word}"
+    taken = {s["id"] for s in board["slices"]}
+    for ref in (git(checkout, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes") or "").splitlines():
+        parts = ref.split("/", 3)
+        taken.add(parts[2] if parts[1] == "heads" else parts[-1])
+    roots = {WORKTREES / repo, HOME / "worktrees" / checkout.name}
+    name, n = stem, 1
+    while name in taken or any((root / name).exists() for root in roots):
+        n += 1
+        name = f"{stem}-{n}"
+    return name
+
+
+def fresh_spawn_base(checkout: Path) -> tuple[str | None, dict | None]:
+    """The base of a spawned slice given no --base: origin/<the integration
+    checkout's branch>, fetched now, when origin has a copy of that branch
+    (a remote-tracking ref). (None, None) leaves slice_start's own default,
+    the local branch: a local-only repo, a branch never pushed, a detached
+    checkout. A failed fetch is a failed slice_start report: a slice cut from
+    a stale tip would miss what other sessions pushed."""
+    branch = git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if not branch or git(checkout, "remote", "get-url", "origin") is None:
+        return None, None
+    if git(checkout, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}") is None:
+        return None, None
+    print(f"Fetching origin {branch}...", file=sys.stderr, flush=True)
+    try:
+        r = subprocess.run(["git", "-C", str(checkout), "fetch", "--quiet", "origin",
+                            f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+                           capture_output=True, text=True, errors="replace", timeout=SPAWN_FETCH_TIMEOUT_S,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        error = None if r.returncode == 0 else (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        error = str(e)
+    if error:
+        return None, {"status": "failed", "error": {"code": "fetch_failed", "message": (
+            f"git fetch origin {branch} failed ({error}); the slice was not cut from a stale base. "
+            f"Pass --base {branch} to start from the local branch.")}}
+    return f"origin/{branch}", None
 
 
 def slice_cli() -> list[str]:
@@ -7263,7 +7400,7 @@ def cmd_spawn(args) -> None:
                                                          checkout, prompt, files)
     elif args.provider not in (None, "omp") or (args.thinking and args.thinking not in OMP_THINKING):
         die("This backend only supports OMP and its thinking levels")
-    if args.slice:
+    if args.slice or args.auto_slice:
         spawn_slice(args, repo, checkout, title, prompt, files)
         return
     where = (f"This terminal's directory, {checkout}, is the main checkout: never edit or build there. "
@@ -7305,11 +7442,14 @@ def cmd_spawn(args) -> None:
 def spawn_slice(args, repo: str, checkout: Path, title: str, prompt: str, files: list[str]) -> None:
     """`spawn --slice`: put the slice's card on the board (working, with a
     note while its worktree is made) and open the tab that makes it. The
-    card is the only board item for the spawn; spawns.json is not used."""
+    card is the only board item for the spawn; spawns.json is not used.
+    `--auto-slice` names it under the board's lock (auto_slice_name)."""
     sid = args.slice
-    if not SLICE_NAME.match(sid):
+    if sid and not SLICE_NAME.match(sid):
         die(f"slice name {sid!r} must be 1-48 of a-z, 0-9, _ and -, starting with a letter or digit")
     with locked(repo, checkout) as board:
+        if not sid:
+            sid = auto_slice_name(repo, checkout, board, title)
         old = find(board, sid)
         if old and not failed_spawn(old):
             die(f"slice {sid} is on the {repo} board already; pick another name")
@@ -7502,6 +7642,8 @@ def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
     out.append("Before posting, compare every requested outcome and correction with the committed work. "
                "Inspect the actual proof, including the requested states. Fix gaps before submitting. "
                "Report actual results and limitations in --note. Only the user reviews Ready cards.")
+    out.append(f"Do not stop at a commit. If you cannot submit the card, run `verify status {sid} blocked "
+               "--note 'reason'` with the specific blocker before ending your turn.")
     out += ["", "Call shapes (generated from the tools; no --help needed):", *tool_schemas(project)]
     decisions = notes_section(repo, "Decisions")
     if decisions:
@@ -7554,7 +7696,10 @@ def cmd_spawn_run(args) -> None:
     os.environ.pop("PI_SESSION_FILE", None)
     sid = args.slice
     project = (load(repo) or {}).get("kind") == "project"
-    report = run_slice_start(checkout, sid, args, project)
+    failed = None
+    if not args.base:
+        args.base, failed = fresh_spawn_base(checkout)
+    report = failed or run_slice_start(checkout, sid, args, project)
     wt = report.get("worktree")
     made = report.get("status") in ("ready", "studio_failed") and bool(wt) and os.path.isdir(wt)
     err = report.get("error") or {}
@@ -9429,6 +9574,8 @@ def digest_slice(v: dict, counts: dict | None = None, me: str | None = None) -> 
         out.append(f"  Paseo crash at {recovery['at']}: {recovery['reason']}; "
                    f"recovery {recovery['status']} ({recovery['attempts']}/2 attempts). "
                    "Do not restart, message or replace the agent to retry. Only the user may override recovery.")
+    if v.get("needs_attention"):
+        out.append("  Needs attention: the owner finished without submitting. Only the user can click Resume on the card.")
     if v.get("closed"):
         out.append(f"  session: closed {ago_text(v['closed']['ago'])}; {v['closed']['how']}. "
                    + ("The board is restoring it, and it goes on with that turn." if v.get("reopen")
@@ -11414,6 +11561,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help='print {"ok": true, "slice": ..., "text": ...}')
     p.set_defaults(fn=cmd_pick_answer)
 
+    p = sub.add_parser("resume-slice", help="continue an unfinished idle Paseo slice at the user's request")
+    p.add_argument("slice")
+    p.add_argument("pane")
+    p.set_defaults(fn=cmd_resume_slice)
+
     p = sub.add_parser("msg", help="queue a message from the board for the slice's agent (status unchanged)")
     p.add_argument("slice")
     p.add_argument("text")
@@ -11428,9 +11580,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="attach this file (an image) to the first message, as omp's @PATH (repeatable)")
     p.add_argument("--pane", type=parse_pane, help="the board's pane (a Tern block id, or an hc terminal such as t7): "
                    "the tab opens in its session and the view stays on it")
-    p.add_argument("--slice", help="make this slice first (worktree and card), then start the agent in its worktree; "
-                                   "a card whose slice_start failed is made again")
-    p.add_argument("--base", help="(--slice) the ref the slice branches from (default: the main branch)")
+    named = p.add_mutually_exclusive_group()
+    named.add_argument("--slice", help="make this slice first (worktree and card), then start the agent in its "
+                                       "worktree; a card whose slice_start failed is made again")
+    named.add_argument("--auto-slice", action="store_true",
+                       help="as --slice, under a new name made from the title (the board's New slice); without "
+                            "either, the agent starts in the integration checkout (an orchestrator's question)")
+    p.add_argument("--base", help="(--slice) the ref the slice branches from (default: origin's copy of the "
+                                  "integration branch, fetched first, else the local branch)")
     p.add_argument("--studio", action=argparse.BooleanOptionalAction, default=False,
                    help="(--slice) the slice is expected to need Studio; no Studio starts before the agent, which "
                         "claims one when a check needs it (default: no)")
@@ -11527,7 +11684,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("spawn-run", help="(spawn --slice's tab command) make the slice, then exec omp in its worktree")
     p.add_argument("--brief", help="a file holding the first message (brief_file)")
     p.add_argument("--slice", required=True)
-    p.add_argument("--base")
+    p.add_argument("--base", help="the ref to branch from; without it, origin's integration branch fetched now "
+                                  "(a failed fetch fails the slice), else the local branch")
     p.add_argument("--studio", action="store_true")
     p.add_argument("--ui", action="store_true")
     p.add_argument("--file", action="append")

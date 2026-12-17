@@ -72,22 +72,32 @@ function settings(a) {
 
 export async function sliceSettings(client, input) {
   const { agentId, repo, slice, provider, model, thinking, prompt } = input;
-  async function read() {
+  // A slice agent carries the slice label. A spawn that owns the slice has no
+  // slice label: the board names it by the owner session, which the caller
+  // matched against the daemon's records (including sessions kept across a
+  // provider switch). An OMP spawn's live handle must still be that session.
+  const role = input.role ?? "slice";
+  if (role !== "slice" && role !== "spawn") throw new Error("Unknown Paseo owner role " + role);
+  async function read(first = false) {
     const a = (await client.fetchAgent(agentId))?.agent;
     const tags = a?.labels;
     if (
       !a ||
       a.archivedAt ||
       tags?.verify !== "1" ||
-      tags.verify_role !== "slice" ||
+      tags.verify_role !== role ||
       tags.verify_repo !== repo ||
-      tags.verify_slice !== slice
+      (role === "slice" ? tags.verify_slice !== slice : tags.verify_slice && tags.verify_slice !== slice) ||
+      (role === "spawn" &&
+        first &&
+        a.provider === "omp" &&
+        (!input.session || a.persistence?.nativeHandle !== input.session))
     ) {
-      throw new Error("No matching active Paseo slice agent");
+      throw new Error("No matching active Paseo " + role + " agent");
     }
     return a;
   }
-  const before = await read();
+  const before = await read(true);
   if (!provider && !model && !thinking && !prompt) return settings(before);
   const switching = provider && provider !== before.provider;
   const target = provider || before.provider;

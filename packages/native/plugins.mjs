@@ -21,8 +21,10 @@ import {
   hubPane,
   inPlay,
   isAgent,
+  needsResume,
   oneLine,
   openSlices,
+  resumePane,
   sectionOf,
   sections,
   slicePane,
@@ -56,7 +58,8 @@ const agent = (pane) => (isAgent(pane) ? pane : null);
 const stateRank = { stalled: 0, needs: 1, working: 2, idle: 3 };
 
 // Open cards by where they wait, one bucket each: an asking card counts as an
-// ask, not as work. Asks also count the orchestrator's and spawned agents'.
+// ask, not as work, and a stopped one that needs Resume as blocked. Asks also
+// count the orchestrator's and spawned agents'.
 export function sliceCounts(board) {
   const counts = {
     working: 0,
@@ -68,7 +71,8 @@ export function sliceCounts(board) {
   };
   for (const slice of openSlices(board)) {
     const section = sectionOf(slice);
-    if (section in counts) counts[section]++;
+    if (section === "attention") counts.blocked++;
+    else if (section in counts) counts[section]++;
   }
   return counts;
 }
@@ -273,6 +277,8 @@ function boardEvent({ boards, now }, focus) {
       ready: s.status === "ready",
       working: s.status === "working",
       checking: s.status === "checking",
+      needsAttention: needsResume(s),
+      resumePane: resumePane(s),
       trace: sliceTrace(s),
       ask: oneLine(
         s.ask?.text || s.ask?.body || s.live?.ask?.text || s.live?.ask?.body

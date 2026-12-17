@@ -76,6 +76,7 @@ export const ActOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("approve"), id: z.string() }),
   z.object({ op: z.literal("feedback"), id: z.string(), note: z.string() }),
   z.object({ op: z.literal("spawn-done"), id: z.string() }),
+  z.object({ op: z.literal("resume-slice"), id: z.string(), pane: z.string().min(1) }),
   z.object({ op: z.literal("peek"), id: z.string() }),
   z.object({
     op: z.literal("pick-answer"),

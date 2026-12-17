@@ -520,7 +520,7 @@ function GameView({ b }: { b: BoardData }) {
           <View key={g.id} style={{ gap: 8 }}>
             <SectionTitle title={SECTION_TITLES[g.id]} count={g.slices.length} />
             {g.slices.map((sl) =>
-              g.id === "working" ? (
+              g.id === "working" || g.id === "attention" ? (
                 <WorkingCard key={sl.id} b={b} sl={sl} />
               ) : (
                 <SliceCard key={sl.id} b={b} sl={sl} />

@@ -53,12 +53,114 @@ class HubModel(unittest.TestCase):
                                          provider="omp", model="vendor/model", thinking="high", prompt="Continue")
         agents = [("mastery-reloads", "a", {})]
         with mock.patch.object(verify, "slice_agents", return_value=agents), \
+             mock.patch.object(verify, "load", return_value=None), \
              mock.patch.object(verify, "paseo_request") as request, \
              mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             with self.assertRaises(SystemExit):
                 verify.cmd_hub_models(args)
             self.assertIn("Closest active IDs: mastery-reloads.", err.getvalue())
             request.assert_not_called()
+
+    def run_models(self, records, card, **settings):
+        """cmd_hub_models for slice `lane` against these daemon records and board card."""
+        verify = load_verify()
+        args = verify.argparse.Namespace(**{"repo": "demo", "cwd": None, "slice": "lane", "provider": None,
+                                            "model": None, "thinking": None, "prompt": None, **settings})
+        board = {"slices": [{"id": "lane", **card}]}
+        with mock.patch.object(verify, "paseo_agents", return_value=records), \
+             mock.patch.object(verify, "load", return_value=board), \
+             mock.patch.object(verify, "guard_hub_write") as guard, \
+             mock.patch.object(verify, "paseo_request", return_value={}) as request, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err, mock.patch("sys.stdout", new_callable=io.StringIO):
+            try:
+                verify.cmd_hub_models(args)
+            except SystemExit:
+                pass
+        return request, guard, err.getvalue()
+
+    @staticmethod
+    def record(role, repo="demo", slice=None, provider="omp", handle="/s/owner.jsonl", **extra):
+        labels = {"verify": "1", "verify_role": role, "verify_repo": repo, **({"verify_slice": slice} if slice else {})}
+        return {"labels": labels, "provider": provider, "persistence": {"nativeHandle": handle}, **extra}
+
+    def test_spawn_owning_the_slice_by_session_is_found_without_a_slice_label(self):
+        records = {"spawn": self.record("spawn"), "other": self.record("slice", slice="other")}
+        request, _, _ = self.run_models(records, {"session": "/s/owner.jsonl"})
+        self.assertEqual({k: request.call_args.kwargs[k] for k in ("agentId", "role", "session")},
+                         {"agentId": "spawn", "role": "spawn", "session": "/s/owner.jsonl"})
+
+    def test_a_spawn_switched_off_omp_is_found_by_the_session_it_kept(self):
+        kept = {"previousSessions": [{"provider": "omp", "nativeHandle": "/s/owner.jsonl"}]}
+        request, _, _ = self.run_models({"spawn": self.record("spawn", provider="codex", handle="thread", **kept)},
+                                        {"session": "/s/owner.jsonl"})
+        self.assertEqual(request.call_args.kwargs["agentId"], "spawn")
+
+    def test_only_an_exact_repo_role_and_session_owner_is_used(self):
+        card = {"session": "/s/owner.jsonl"}
+        for label, rec in {
+            "another repo": self.record("spawn", repo="other"),
+            "a hub": self.record("hub"),
+            "another session": self.record("spawn", handle="/s/else.jsonl"),
+            "archived": self.record("spawn", archivedAt="2026-12-01T00:00:00Z"),
+            "another slice's agent": self.record("slice", slice="other"),
+            "a native spawn without that session": self.record("spawn", provider="codex"),
+        }.items():
+            with self.subTest(label):
+                request, _, err = self.run_models({"x": rec}, card)
+                request.assert_not_called()
+                self.assertIn("found 0", err)
+
+    def test_two_owners_of_one_session_are_refused(self):
+        records = {"a": self.record("spawn"), "b": self.record("slice", slice="lane")}
+        request, _, err = self.run_models(records, {"session": "/s/owner.jsonl"})
+        request.assert_not_called()
+        self.assertIn("found 2", err)
+
+    def test_a_spawn_owned_write_keeps_every_write_protection(self):
+        records = {"spawn": self.record("spawn")}
+        card = {"session": "/s/owner.jsonl", "notify": "pending"}
+        request, guard, err = self.run_models(records, card, model="m")
+        guard.assert_called_once()
+        request.assert_not_called()
+        self.assertIn("approval waiting", err)
+        recovering = {"spawn": self.record("spawn", crashRecovery={"status": "pending"})}
+        request, _, err = self.run_models(recovering, {"session": "/s/owner.jsonl"}, prompt="Continue")
+        request.assert_not_called()
+        self.assertIn("recovering", err)
+        request, _, _ = self.run_models(records, {"session": "/s/owner.jsonl"}, model="m")
+        self.assertEqual(request.call_args.kwargs["role"], "spawn")
+
+    def test_a_card_session_nobody_owns_fails_closed_despite_a_slice_label(self):
+        records = {"agent": self.record("slice", slice="lane", handle="/s/else.jsonl")}
+        for settings in ({}, {"model": "m"}):
+            request, guard, err = self.run_models(records, {"session": "/s/owner.jsonl"}, **settings)
+            request.assert_not_called()
+            guard.assert_not_called()
+            self.assertIn("found 0", err)
+
+    def test_a_card_without_a_session_still_uses_its_slice_label(self):
+        records = {"agent": self.record("slice", slice="lane", handle="/s/else.jsonl")}
+        request, _, _ = self.run_models(records, {})
+        self.assertEqual((request.call_args.kwargs["agentId"], request.call_args.kwargs["role"]), ("agent", "slice"))
+
+    def test_a_previous_session_match_keeps_the_stop_protections_on_writes(self):
+        kept = {"previousSessions": [{"provider": "omp", "nativeHandle": "/s/owner.jsonl"}]}
+        card = {"session": "/s/owner.jsonl", "status": "working"}
+        for label, extra, hub in (("idle", {"lastStatus": "idle"}, "1"), ("closed", {"lastStatus": "closed"}, "1"),
+                                  ("recovering", {"crashRecovery": {"status": "checking"}}, None)):
+            with self.subTest(label), mock.patch.dict(os.environ, {"VERIFY_HUB": hub} if hub else {}):
+                rec = self.record("spawn", provider="codex", handle="thread", **kept, **extra)
+                request, _, err = self.run_models({"spawn": rec}, card, model="m")
+                request.assert_not_called()
+                self.assertIn("stopped or recovering", err)
+        with mock.patch.dict(os.environ, {"VERIFY_HUB": "1"}):
+            rec = self.record("spawn", provider="codex", handle="thread", lastStatus="running", **kept)
+            request, _, _ = self.run_models({"spawn": rec}, card, model="m")
+            request.assert_called_once()
+            # Inspecting an idle owner stays allowed.
+            rec["lastStatus"] = "idle"
+            request, _, _ = self.run_models({"spawn": rec}, card)
+            request.assert_called_once()
 
 
 class Trace(unittest.TestCase):
@@ -1013,7 +1115,7 @@ class Tabs(Hub):
         (folder / f"{aid}.json").write_text(json.dumps(record))
         return aid
 
-    def ready_for_feedback(self, session=True):
+    def setup_paseo_send(self):
         self.env["TMPDIR"] = str(self.home)
         self.env.pop("VERIFY_HUB", None)
         cli = self.home / "bin" / "no-live-daemon"
@@ -1025,6 +1127,9 @@ class Tabs(Hub):
             'prompt = Path(args[args.index("--prompt-file") + 1]).read_text()\n'
             'with (home / "sent").open("a") as log: print(json.dumps([args[:-2], prompt]), file=log)\n')
         cli.chmod(0o755)
+
+    def ready_for_feedback(self, session=True):
+        self.setup_paseo_send()
         if session:
             self.verify("start", "a", "--title", "Door", "--worktree", str(self.main))
             self.verify("checked", "a", "--", "git", "diff", "--check", "HEAD")
@@ -1165,6 +1270,55 @@ class Tabs(Hub):
         events = json.loads(self.verify("recovery-events").stdout)
         self.assertEqual({e["id"] for e in events}, {"one", "hub"})
         self.assertFalse(any(e.get("hub") for e in events))
+
+    def test_idle_spawn_needs_user_attention_and_resumes_once_per_reply(self):
+        self.setup_paseo_send()
+        aid = self.paseo_record(1, "spawn", persistence={"nativeHandle": str(self.session)})
+        self.verify("start", "a", "--title", "Door")
+        self.write(self.session, [msg("user", "Fix it", 50), *Trace.call("commit", "eval", 30, 25, 20),
+                                  {"type": "custom", "customType": "session_exit", "timestamp": iso(19),
+                                   "data": {"kind": "normal"}}], append=True)
+        a = self.slices()["a"]
+        self.assertEqual((a["needs_attention"], a["owner_pane"], a["stale"]), (True, aid, False))
+        self.assertIn("Needs attention", self.verify("hub-digest").stdout)
+        resume = ("resume-slice", "a", aid)
+        self.env["VERIFY_HUB"] = "demo"
+        for args in [resume, ("msg", "a", "continue")]:
+            self.assertNotEqual(self.verify(*args, check=False).returncode, 0)
+        self.env.pop("VERIFY_HUB")
+        self.assertNotEqual(self.verify("resume-slice", "a", "wrong", check=False).returncode, 0)
+        (self.home / "reject").touch()
+        self.assertIn("send rejected", self.verify(*resume, check=False).stderr)
+        (self.home / "reject").unlink()
+        self.verify(*resume)
+        self.assertNotIn("needs_attention", self.slices()["a"])
+        self.assertNotEqual(self.verify(*resume, check=False).returncode, 0)
+        [(args, prompt)] = [json.loads(line) for line in (self.home / "sent").read_text().splitlines()]
+        self.assertEqual(args, ["send", aid, "--no-wait", "--behavior", "steer"])
+        self.assertIn("verify ready", prompt)
+        self.write(self.session, [msg("user", prompt, 10), *Trace.call("check", "bash", 7, 6, 5)], append=True)
+        self.assertTrue(self.slices()["a"]["needs_attention"])
+        self.verify("status", "a", "blocked", "--note", "Need access")
+        self.assertNotIn("needs_attention", self.slices()["a"])
+        self.assertNotEqual(self.verify(*resume, check=False).returncode, 0)
+
+    def test_paseo_attention_excludes_pauses_and_recovery(self):
+        self.setup_paseo_send()
+        handle = {"nativeHandle": str(self.session)}
+        aid = self.paseo_record(1, "slice", persistence=handle)
+        self.verify("start", "a", "--title", "Door")
+        self.write(self.session, [msg("user", "Build", 30), *Trace.call("commit", "eval", 25, 22, 20)], append=True)
+        for attrs in ({"lastStatus": "running"}, {"lastStatus": "closed"}, {"archivedAt": iso(1)},
+                      *({"crashRecovery": {"status": status, "attempts": 1, "reason": "exit"}}
+                        for status in ("pending", "checking", "exhausted"))):
+            self.paseo_record(1, "slice", persistence=handle, **attrs)
+            self.assertNotIn("needs_attention", self.slices()["a"])
+            self.assertNotEqual(self.verify("resume-slice", "a", aid, check=False).returncode, 0)
+        self.paseo_record(1, "slice", persistence=handle)
+        self.write(self.session, [msg("user", "Again", 10), msg("assistant", [], 5, stopReason="aborted")], append=True)
+        self.assertNotIn("needs_attention", self.slices()["a"])
+        self.assertNotEqual(self.verify("resume-slice", "a", aid, check=False).returncode, 0)
+        self.assertFalse((self.home / "sent").exists())
 
     def test_paseo_exhaustion_is_visible_but_not_a_hub_retry_and_user_stops_stay_stopped(self):
         crash = {"id": "one", "at": iso(5), "status": "exhausted", "reason": "SIGTERM", "attempts": 2}
