@@ -221,6 +221,7 @@ colors! {
     HOVER hover = 0x202322,
     SELECTED selected = 0x272a29,
     PANEL panel = 0x1e2120,
+    COMPOSER composer = 0x303030,
     BUBBLE bubble = 0x434645,
     RED red = 0xc64f43,
     FIELD field = 0x262a29,

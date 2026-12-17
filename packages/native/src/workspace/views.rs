@@ -320,14 +320,7 @@ impl Workspace {
                                     .child(icon("chevron-down", 12.)),
                             ),
                     )
-                    .child(view.composer.clone())
-                    .child(
-                        h_flex().px(space_px(16.)).child(
-                            pill("import-session", "import", "Import session").on_click(
-                                cx.listener(|s, _, w, c| s.sidebar_action("import", w, c)),
-                            ),
-                        ),
-                    ),
+                    .child(view.composer.clone()),
             )
     }
 
@@ -339,23 +332,7 @@ impl Workspace {
                 .children(self.queue_track(id, &view.tracks.queue, cx))
                 .children(self.composer_tracks(id, &view.tracks, cx))
         } else {
-            body.child(timeline).child(
-                h_flex()
-                    .w_full()
-                    .px(space_px(16.))
-                    .pb(space_px(10.))
-                    .justify_center()
-                    .child(
-                        h_flex().w_full().max_w(px(820.)).child(
-                            pill("import-session", "import", "Import session")
-                                .text_size(text_px(12.))
-                                .bg(rgb(PANEL()))
-                                .on_click(
-                                    cx.listener(|s, _, w, c| s.sidebar_action("import", w, c)),
-                                ),
-                        ),
-                    ),
-            )
+            body.child(timeline)
         };
         body.child(div().w_full().flex_none().child(view.composer.clone()))
     }

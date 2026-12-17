@@ -36,15 +36,15 @@ use crate::bridge::Sender;
 use crate::chat::Chat;
 use crate::preview::{IMAGE_LIMIT, Preview};
 use crate::style::{
-    ACCENT, AMBER, BG, BLUE, BORDER, BUBBLE, DANGER, DIM, FG, GREEN, HOVER, LINE, PANEL, SELECTED,
-    SIDE, SOFT, icon, provider_icon, px, radius_px, space_px, spinner, text_px,
+    ACCENT, AMBER, BG, BLUE, BORDER, BUBBLE, COMPOSER, DANGER, DIM, FG, GREEN, HOVER, LINE,
+    SELECTED, SIDE, SOFT, icon, provider_icon, px, radius_px, space_px, spinner, text_px,
 };
 
 gpui::actions!(paseo, [OpenModelPicker]);
 
-const PLACEHOLDER: &str = "Message the agent, tag @files, or use /commands and /skills";
-const MAX_WIDTH: f32 = 820.;
-const TEXT_SIZE: f32 = 16.;
+const PLACEHOLDER: &str = "Type / for commands";
+const MAX_WIDTH: f32 = 768.;
+const TEXT_SIZE: f32 = 15.;
 const ROW_HEIGHT: f32 = 36.;
 // omp's TUI window: a second Escape within it opens rewind, and Escapes
 // within it after opening don't close the picker straight away.
@@ -772,7 +772,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).auto_grow(2, 8));
+        let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 8));
         // Preedit changes notify the editor without emitting InputEvent::Change.
         cx.observe_in(&input, window, |this, input, window, cx| {
             this.composing = input.update(cx, |i, c| i.marked_text_range(window, c).is_some());
@@ -1152,6 +1152,7 @@ impl Composer {
 }
 
 impl PickerHost for Composer {
+    const COMPACT: bool = true;
     fn menus(&self) -> &ModelPicker {
         &self.menus
     }
@@ -1220,6 +1221,7 @@ impl PickerHost for Composer {
 // The host owns its form state and decides how to apply a pick. Model discovery,
 // focus, keyboard handling and rendering are identical for chat and New slice.
 pub(crate) trait PickerHost: Sized + 'static {
+    const COMPACT: bool = false;
     fn menus(&self) -> &ModelPicker;
     fn menus_mut(&mut self) -> &mut ModelPicker;
     fn selection(&self) -> &ModelSelection;
@@ -1749,10 +1751,22 @@ pub(crate) trait PickerHost: Sized + 'static {
             _ => width >= 480.,
         };
         let show_icon = !show_label
-            || menu != Menu::Model
-            || self.model().is_some()
-            || self.selection().model.is_some();
+            || menu == Menu::Mode
+            || (!Self::COMPACT
+                && (menu != Menu::Model
+                    || self.model().is_some()
+                    || self.selection().model.is_some()));
+        let show_chevron = if Self::COMPACT {
+            show_label && menu == Menu::Model
+        } else {
+            width >= 480.
+        };
         let button = control(id, hint)
+            .when(Self::COMPACT, |el| {
+                el.text_size(text_px(13.))
+                    .px(space_px(4.))
+                    .when(menu == Menu::Model, |el| el.text_color(rgb(FG())))
+            })
             .min_w(px(28.))
             .max_w(px(if menu == Menu::Model { 265. } else { 180. }))
             .when(!show_label, |el| el.w(px(28.)).px_0())
@@ -1761,7 +1775,9 @@ pub(crate) trait PickerHost: Sized + 'static {
             .when(show_label, |el| {
                 el.child(div().min_w_0().truncate().child(label.to_owned()))
             })
-            .when(width >= 480., |el| el.child(icon("chevron-down", 14.)))
+            .when(show_chevron, |el| {
+                el.child(icon("chevron-down", if Self::COMPACT { 12. } else { 14. }))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener({
@@ -2209,8 +2225,7 @@ impl Composer {
             .flex_none()
             .px_0()
             .when(active, |el| el.bg(rgb(GREEN())))
-            .when(command == "voice.enable", |el| el.bg(rgb(BUBBLE())))
-            .child(icon(glyph, 16.).text_color(rgb(if active { FG() } else { SOFT() })))
+            .child(icon(glyph, 18.).text_color(rgb(FG())))
             .on_click(cx.listener(move |s, _, _, c| {
                 if matches!(command, "voice.start" | "voice.enable") {
                     s.notice = None;
@@ -2595,7 +2610,8 @@ impl Render for Composer {
         if len == 0 {
             // The stock placeholder is shaped as one unwrapped line. A separate
             // layer lets long predictions and the prompt wrap in narrow splits.
-            let hint = !focused && prediction.is_none() && self.width >= 360.;
+            let hint =
+                !focused && prediction.is_none() && self.width >= 480. && !self.steering.waiting();
             let prompt: SharedString = prediction
                 .map(|(ix, _)| self.agent.predictions[ix].clone().into())
                 .unwrap_or_else(|| {
@@ -2619,7 +2635,7 @@ impl Render for Composer {
                             div()
                                 .flex_none()
                                 .text_size(text_px(12.))
-                                .line_height(text_px(16.))
+                                .line_height(text_px(22.))
                                 .child("Ctrl+L to focus"),
                         )
                     }),
@@ -2652,16 +2668,17 @@ impl Render for Composer {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space_px(10.))
-            .rounded(radius_px(16.))
+            .gap(space_px(8.))
+            .rounded(radius_px(14.))
             .border_1()
             .border_color(rgb(if focused || self.menus.is_open() {
                 BUBBLE()
             } else {
                 BORDER()
             }))
-            .bg(rgb(PANEL()))
-            .p(space_px(10.))
+            .bg(rgb(COMPOSER()))
+            .px(space_px(7.))
+            .py(space_px(7.))
             .text_color(rgb(FG()))
             .drag_over::<ExternalPaths>(|el, _, _, _| {
                 el.bg(rgb(HOVER())).border_color(rgb(ACCENT()))
@@ -2763,10 +2780,9 @@ impl Render for Composer {
             );
         }
         let editing = div()
-            .w_full()
-            .min_h(px(56.))
-            .px(space_px(6.))
-            .pt(space_px(4.))
+            .flex_1()
+            .min_w_0()
+            .py(space_px(3.))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -2775,21 +2791,60 @@ impl Render for Composer {
                 }),
             )
             .child(editor);
-        let mut bar = div()
-            .relative()
-            .flex()
+        let row = h_flex()
             .w_full()
-            .items_center()
-            .gap(space_px(4.))
+            .items_end()
+            .gap(space_px(7.))
             .child(
                 control("attach", "Attach files · drop or paste here")
                     .w(px(28.))
                     .px_0()
                     .flex_none()
-                    .child(icon("plus", 16.))
+                    .text_color(rgb(FG()))
+                    .child(icon("plus", 20.))
                     .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
             )
-            .map(|bar| self.model_buttons(bar, self.width, window, cx))
+            .child(editing);
+        let folder = Path::new(&self.cwd)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(if self.cwd.is_empty() {
+                "No folder"
+            } else {
+                &self.cwd
+            })
+            .to_owned();
+        let cwd = self.cwd.clone();
+        let mut bar = h_flex()
+            .relative()
+            .w_full()
+            .px(space_px(7.))
+            .gap(space_px(4.))
+            .when(self.width >= 390., |el| {
+                el.child(
+                    h_flex()
+                        .id("composer-folder")
+                        .min_w_0()
+                        .max_w(px(180.))
+                        .gap(space_px(6.))
+                        .pl(space_px(7.))
+                        .text_size(text_px(13.))
+                        .text_color(rgb(FG()))
+                        .child(icon("folder", 15.))
+                        .child(div().min_w_0().truncate().child(folder))
+                        .tooltip(move |w, c| Tooltip::new(cwd.clone()).build(w, c)),
+                )
+            })
+            .when(self.draft, |el| {
+                el.child(
+                    control("import-session", "Import session")
+                        .flex_none()
+                        .text_size(text_px(13.))
+                        .child(icon("import", 15.))
+                        .when(self.width >= 560., |el| el.child("Import session"))
+                        .on_click(cx.listener(|s, _, w, c| s.import_session(w, c))),
+                )
+            })
             .when(has_mode, |bar| {
                 bar.child(self.menu_button(Menu::Mode, mode_label, self.width, window, cx))
             })
@@ -2828,20 +2883,21 @@ impl Render for Composer {
         if !self.draft && self.width >= 480. {
             bar = bar.child(self.context_meter());
         }
-        bar = match self.audio.as_str() {
-            "voice" => bar.child(self.audio_button(
+        bar = self.model_buttons(bar, self.width, window, cx);
+        let mut row = match self.audio.as_str() {
+            "voice" => row.child(self.audio_button(
                 "voice.disable",
                 "audio-lines",
                 "Disable voice mode",
                 cx,
             )),
-            "recording" => bar
+            "recording" => row
                 .child(self.audio_button("voice.cancel", "x", "Cancel dictation", cx))
                 .child(self.audio_button("voice.finish", "check", "Finish dictation", cx)),
             "processing" => {
-                bar.child(self.audio_button("voice.cancel", "x", "Cancel transcription", cx))
+                row.child(self.audio_button("voice.cancel", "x", "Cancel transcription", cx))
             }
-            _ => bar
+            _ => row
                 .child(self.audio_button("voice.start", "mic", "Start dictation", cx))
                 .when(
                     !self.draft && !ready && !running && self.pending.is_none(),
@@ -2856,7 +2912,7 @@ impl Render for Composer {
                 ),
         };
         if running {
-            bar = bar.child(
+            row = row.child(
                 div()
                     .id("stop")
                     .flex_none()
@@ -2875,7 +2931,7 @@ impl Render for Composer {
                     })),
             );
         }
-        if !self.draft && self.audio == "idle" {
+        if !self.draft && ready {
             bar = bar.child(
                 control("queue", "Queue after the current turn · Ctrl+Enter")
                     .flex_none()
@@ -2884,15 +2940,12 @@ impl Render for Composer {
                         el.child("Queue").text_size(text_px(13.))
                     })
                     .when(self.width < 620., |el| el.w(px(28.)).px_0())
-                    .when(!ready, |el| el.cursor_default().text_color(rgb(DIM())))
-                    .when(ready, |el| {
-                        el.bg(rgb(SELECTED()))
-                            .text_color(rgb(ACCENT()))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.focus(window, cx);
-                                this.submit(true, window, cx);
-                            }))
-                    }),
+                    .bg(rgb(SELECTED()))
+                    .text_color(rgb(ACCENT()))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus(window, cx);
+                        this.submit(true, window, cx);
+                    })),
             );
         }
         // A steer joins the running turn (blue); an empty Enter over a waiting
@@ -2900,11 +2953,7 @@ impl Render for Composer {
         let force = self.can_force(cx);
         let steer = ready && self.steerable();
         let live = ready || force;
-        if (self.draft && self.audio == "idle")
-            || live
-            || self.pending.is_some()
-            || self.steering.forcing.is_some()
-        {
+        if live || self.pending.is_some() || self.steering.forcing.is_some() {
             let hint = if force || self.steering.forcing.is_some() {
                 "Interrupt the turn and send the steer now (Enter)"
             } else if steer {
@@ -2912,7 +2961,7 @@ impl Render for Composer {
             } else {
                 "Send (Enter) · Shift+Enter for a new line"
             };
-            bar = bar.child(
+            row = row.child(
                 div()
                     .id("send")
                     .flex()
@@ -2927,8 +2976,6 @@ impl Render for Composer {
                         BLUE()
                     } else if ready {
                         GREEN()
-                    } else if self.draft {
-                        0x204b38
                     } else {
                         BUBBLE()
                     }))
@@ -2987,8 +3034,16 @@ impl Render for Composer {
             .w_full()
             .min_w_0()
             .px(space_px(16.))
-            .pb(space_px(16.))
-            .child(body.child(editing).child(bar))
+            .pb(space_px(4.))
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(MAX_WIDTH))
+                    .min_w_0()
+                    .gap(space_px(6.))
+                    .child(body.child(row))
+                    .child(bar),
+            )
             .on_children_prepainted(move |children, window, _| {
                 let width = children[0].size.width / px(1.);
                 if width != previous_width {
