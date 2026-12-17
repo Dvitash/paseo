@@ -27,8 +27,8 @@ use std::{
 const BOARD: &str = "verify-board";
 const STATS: &str = "machine-stats";
 use crate::style::{
-    self, ACCENT, BLUE, DANGER, GOLD as AMBER, GREEN, RED, SOFT as MUTED, px, radius_px, space_px,
-    text_px,
+    self, ACCENT as GREEN, BLUE, GOLD as AMBER, ROSE as RED, SOFT as MUTED, px, radius_px,
+    space_px, text_px,
 };
 
 pub enum PluginAction {
@@ -153,7 +153,7 @@ fn yes(v: &Value) -> bool {
 fn tone(status: &str) -> u32 {
     match status {
         "working" | "running" | "landing" => BLUE(),
-        "checking" => style::VIOLET(),
+        "checking" => 0xc4abed,
         "approved" | "landed" | "ready" | "success" => GREEN(),
         "needs" | "asking" | "blocked" => AMBER(),
         "stalled" | "failed" | "error" => RED(),
@@ -169,11 +169,11 @@ fn row() -> Div {
 fn card() -> Div {
     col()
         .flex_none()
-        .rounded(radius_px(14.))
+        .rounded_lg()
         .border_1()
         .border_color(rgb(style::LINE()))
         .bg(rgb(style::PANEL()))
-        .p(space_px(14.))
+        .p_3()
 }
 fn hint(label: impl Into<SharedString>) -> Div {
     div()
@@ -188,14 +188,12 @@ fn title(label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 fn badge(label: &str) -> Div {
-    let color = tone(label);
     hint(label.to_owned())
-        .text_color(rgb(color))
-        .font_weight(FontWeight::MEDIUM)
-        .px(space_px(8.))
-        .py(space_px(1.))
-        .rounded_full()
-        .bg(rgba((color << 8) | 0x1f))
+        .text_color(rgb(tone(label)))
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .bg(rgb(style::SIDE()))
 }
 fn progress(todo: &Value) -> Option<Div> {
     let total = count(&todo["total"]);
@@ -213,7 +211,7 @@ fn progress(todo: &Value) -> Option<Div> {
                 div()
                     .flex_1()
                     .max_w(px(320.))
-                    .child(gauge(done as f64 / total as f64, ACCENT())),
+                    .child(gauge(done as f64 / total as f64, GREEN())),
             ),
     )
 }
@@ -224,21 +222,11 @@ fn button_face(id: SharedString, label: SharedString) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap_1()
-        .min_h(px(28.))
-        .rounded_full()
-        .px(space_px(12.))
-        .text_size(text_px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .bg(rgb(style::FIELD()))
+        .rounded_md()
+        .py_1()
+        .px_2()
+        .bg(rgb(style::SELECTED()))
         .child(label)
-}
-
-/// The one filled action of a surface: inverse text on the primary fill.
-fn primary(face: Stateful<Div>) -> Stateful<Div> {
-    face.bg(rgb(style::FG()))
-        .text_color(rgb(style::SIDE()))
-        .font_weight(FontWeight::SEMIBOLD)
-        .hover(|s| s.opacity(0.86))
 }
 
 fn button(
@@ -262,19 +250,19 @@ fn link(cx: &Context<Plugins>, label: &str, url: &str) -> Option<Stateful<Div>> 
     let url = url.to_owned();
     Some(
         button(cx, label.to_owned(), move |_, _, cx| cx.open_url(&url))
-            .text_color(rgb(ACCENT()))
+            .text_color(rgb(BLUE()))
             .child(Icon::new(IconName::ExternalLink)),
     )
 }
 fn gauge(ratio: f64, color: u32) -> Div {
     div()
         .w_full()
-        .h(px(5.))
-        .rounded_full()
-        .bg(rgb(style::FIELD()))
+        .h_1()
+        .rounded_md()
+        .bg(rgb(style::BUBBLE()))
         .child(
             div()
-                .rounded_full()
+                .rounded_md()
                 .h_full()
                 .w(relative(ratio.clamp(0., 1.) as f32))
                 .bg(rgb(color)),
@@ -956,7 +944,7 @@ impl Plugins {
                                 .send(json!({"type":"plugin.allow", "key":key, "allow":!allowed}));
                         },
                     )
-                    .text_color(rgb(if allowed { MUTED() } else { ACCENT() })),
+                    .text_color(rgb(if allowed { MUTED() } else { BLUE() })),
                 );
             }
             view = view.child(
@@ -996,7 +984,7 @@ impl Plugins {
                 button(cx, "Chat", move |_, _, cx| {
                     cx.emit(PluginAction::OpenAgent(agent.clone()))
                 })
-                .text_color(rgb(ACCENT())),
+                .text_color(rgb(BLUE())),
             );
         } else if !busy && let Some(pane) = worker["pane"].as_str() {
             let pane = pane.to_owned();
@@ -1050,13 +1038,12 @@ impl Plugins {
             .id(label.clone())
             .flex()
             .items_center()
-            .gap(space_px(6.))
+            .gap(space_px(5.))
             .max_w_full()
-            .h(px(30.))
-            .px(space_px(10.))
-            .rounded(radius_px(10.))
-            .text_size(text_px(13.))
-            .font_weight(FontWeight::MEDIUM)
+            .h(px(28.))
+            .px(space_px(6.))
+            .rounded_md()
+            .text_size(text_px(12.))
             .text_color(rgb(MUTED()))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(style::SELECTED())).text_color(rgb(style::FG())))
@@ -1115,7 +1102,7 @@ impl Plugins {
             SharedString::new(text(&action["label"])),
         );
         if let Some(timer) = self.view.quick_runs.get(id) {
-            return face.child(timer.clone()).text_color(rgb(ACCENT()));
+            return face.child(timer.clone()).text_color(rgb(BLUE()));
         }
 
         let choices = list(&action["choices"]);
@@ -1139,7 +1126,7 @@ impl Plugins {
                             cx.stop_propagation();
                             s.run_quick(&key, Some(&value), cx);
                         })
-                        .bg(rgb(style::PANEL())),
+                        .bg(rgb(style::SIDE())),
                     );
                 }
             }
@@ -1167,7 +1154,7 @@ impl Plugins {
             .text_color(rgb(color))
             .child(style::icon(glyph, 15.).text_color(rgb(color)));
         if color == GREEN() {
-            item = item.bg(rgba((color << 8) | 0x1f));
+            item = item.bg(rgb(0x20382d));
         }
         if let Some(seconds) = run["runtime"]
             .as_f64()
@@ -1272,18 +1259,20 @@ impl Plugins {
                 )),
             );
         }
-        let new_slice = primary(
-            Self::project_control(
-                cx,
-                style::icon("plus", 16.).text_color(rgb(style::SIDE())),
-                "New slice",
-                |s, w, cx| s.open_slice_prompt(PromptKind::Spawn, w, cx),
-            )
-            .flex_none()
-            .h(px(34.))
-            .px(space_px(14.))
-            .rounded_full(),
-        );
+        let new_slice = Self::project_control(
+            cx,
+            style::icon("plus", 16.).text_color(rgb(style::SIDE())),
+            "New slice",
+            |s, w, cx| s.open_slice_prompt(PromptKind::Spawn, w, cx),
+        )
+        .flex_none()
+        .h(px(32.))
+        .px_3()
+        .text_size(text_px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(rgb(GREEN()))
+        .text_color(rgb(style::SIDE()))
+        .hover(|s| s.bg(rgb(0x94d6b1)).text_color(rgb(style::SIDE())));
         let width = self.project_width;
         let owner = cx.weak_entity();
         let mut view = col()
@@ -1426,14 +1415,11 @@ impl Plugins {
                         },
                     )
                     .flex_none()
-                    .h(px(40.))
-                    .px_3()
+                    .h(px(36.))
+                    .px_2()
                     .gap_2()
-                    .rounded(radius_px(12.))
-                    .border_1()
-                    .border_color(rgb(style::LINE()))
                     .bg(rgb(style::PANEL()))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(text_px(13.))
                     .text_color(rgb(style::FG()))
                     .child(div().flex_1())
@@ -1453,11 +1439,11 @@ impl Plugins {
                         .child(title(text(&group["title"]).to_owned()))
                         .child(
                             hint(list(&group["slices"]).len().to_string())
-                                .px(space_px(8.))
+                                .px_2()
                                 .rounded_full()
                                 .bg(rgb(style::SELECTED())),
                         )
-                        .child(div().h(px(1.)).flex_1().bg(rgb(style::LINE()))),
+                        .child(div().h(px(1.)).flex_1().bg(rgb(style::BORDER()))),
                 );
             }
             for slice in list(&group["slices"]) {
@@ -1476,7 +1462,7 @@ impl Plugins {
         let top = row()
             .child(badge(state))
             .child(div().flex_1())
-            .child(hint(text(&sl["updated"]).to_owned()).text_color(rgb(style::DIM())));
+            .child(hint(text(&sl["updated"]).to_owned()));
         let branch = sl["branch"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -1490,10 +1476,10 @@ impl Plugins {
         let mut item = card()
             .p_4()
             .gap_3()
-            .rounded(radius_px(16.))
-            .border_color(rgba((tone(state) << 8) | 0x4d))
+            .border_l_2()
+            .border_color(rgba((tone(state) << 8) | 0x58))
             .when(self.highlight.as_deref() == Some(id), |d| {
-                d.border_2().border_color(rgb(ACCENT()))
+                d.border_2().border_color(rgb(BLUE()))
             })
             .child(
                 col()
@@ -1501,7 +1487,7 @@ impl Plugins {
                     .child(top)
                     .child(
                         title(text(&sl["title"]).to_owned())
-                            .text_size(text_px(17.))
+                            .text_size(text_px(16.))
                             .w_full()
                             .min_w_0(),
                     )
@@ -1524,8 +1510,7 @@ impl Plugins {
             item = item.child(
                 div()
                     .id("review-summary")
-                    .text_size(text_px(14.))
-                    .line_height(text_px(20.))
+                    .line_height(text_px(19.))
                     .line_clamp(2)
                     .text_color(rgb(color))
                     .child(summary.clone())
@@ -1561,7 +1546,7 @@ impl Plugins {
                 ),
             );
         }
-        let mut buttons = row().pt_3().border_t_1().border_color(rgb(style::LINE()));
+        let mut buttons = row().pt_3().border_t_1().border_color(rgb(style::BORDER()));
         for action in list(&sl["actions"]) {
             buttons = buttons.child(self.quick_button(action, cx));
         }
@@ -1571,7 +1556,7 @@ impl Plugins {
                 button(cx, "Chat", move |_, _, cx| {
                     cx.emit(PluginAction::OpenAgent(agent.clone()))
                 })
-                .text_color(rgb(ACCENT())),
+                .text_color(rgb(BLUE())),
             );
         }
         if !busy && !sl["pick"].is_null() {
@@ -1622,23 +1607,24 @@ impl Plugins {
                     s.open_slice_prompt(PromptKind::Feedback(feedback_id.clone()), w, cx);
                 }))
                 .child(
-                    primary(
-                        button(cx, label, move |s, _, _| {
-                            s.act(json!({"op":"approve","id":approve_id}));
+                    button(cx, label, move |s, _, _| {
+                        s.act(json!({"op":"approve","id":approve_id}));
+                    })
+                    .when(stack > 0, |button| {
+                        let dependencies = list(&sl["stacked"])
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        button.tooltip(move |w, cx| {
+                            Tooltip::new(format!("Also lands {dependencies}")).build(w, cx)
                         })
-                        .when(stack > 0, |button| {
-                            let dependencies = list(&sl["stacked"])
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            button.tooltip(move |w, cx| {
-                                Tooltip::new(format!("Also lands {dependencies}")).build(w, cx)
-                            })
-                        })
-                        .px(space_px(14.)),
-                    )
-                    .child(style::icon("check", 15.).text_color(rgb(style::SIDE()))),
+                    })
+                    .px_3()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(style::GREEN()))
+                    .hover(|d| d.bg(rgb(0x258656)))
+                    .child(style::icon("check", 15.).text_color(rgb(style::FG()))),
                 );
         }
         item.children(self.view.timelines.slot(sl, cx))
@@ -1668,7 +1654,7 @@ impl Plugins {
                     .w(px(181.))
                     .child(hint(text(&metric[0]).to_owned()))
                     .child(title(text(&metric[1]).to_owned()).text_size(text_px(20.)))
-                    .child(gauge(ratio, if ratio > 0.9 { AMBER() } else { ACCENT() }))
+                    .child(gauge(ratio, if ratio > 0.9 { AMBER() } else { BLUE() }))
                     .child(hint(text(&metric[2]).to_owned())),
             );
         }
@@ -1678,7 +1664,7 @@ impl Plugins {
             cores = cores.child(
                 div()
                     .w(px(24.))
-                    .child(gauge(core.as_f64().unwrap_or_default(), ACCENT())),
+                    .child(gauge(core.as_f64().unwrap_or_default(), GREEN())),
             );
         }
         view = view.child(cores).child(title("OMP usage · remaining"));
@@ -1709,11 +1695,11 @@ impl Plugins {
                     .child(gauge(
                         left,
                         if left < 0.1 {
-                            DANGER()
+                            RED()
                         } else if left < 0.3 {
                             AMBER()
                         } else {
-                            ACCENT()
+                            GREEN()
                         },
                     ));
             }
@@ -1726,15 +1712,11 @@ impl Plugins {
                     .child(title(format!("{} processes", count(&stats["count"]))))
                     .child(
                         button(cx, "CPU", |s, _, _| s.show_memory = false)
-                            .when(!self.show_memory, |d| {
-                                d.bg(rgb(style::SELECTED())).text_color(rgb(ACCENT()))
-                            }),
+                            .when(!self.show_memory, |d| d.text_color(rgb(BLUE()))),
                     )
                     .child(
                         button(cx, "Memory", |s, _, _| s.show_memory = true)
-                            .when(self.show_memory, |d| {
-                                d.bg(rgb(style::SELECTED())).text_color(rgb(ACCENT()))
-                            }),
+                            .when(self.show_memory, |d| d.text_color(rgb(BLUE()))),
                     ),
             );
             for group in list(&stats[if self.show_memory { "memory" } else { "cpu" }]) {
@@ -1807,8 +1789,8 @@ impl Plugins {
         if let Some(files) = &form.files {
             view = view.child(
                 div()
-                    .bg(rgb(style::FIELD()))
-                    .rounded(radius_px(10.))
+                    .bg(rgb(style::BG()))
+                    .rounded_md()
                     .p_3()
                     .child(files.update(cx, |f, c| f.field(busy, None, c))),
             );
@@ -1826,7 +1808,8 @@ impl Plugins {
         // The draft stays while its outcome is unknown; Cancel discards it.
         let mut controls = row();
         if !busy {
-            controls = controls.child(primary(button(cx, submit, |s, _, cx| s.submit(cx))));
+            controls = controls
+                .child(button(cx, submit, |s, _, cx| s.submit(cx)).text_color(rgb(GREEN())));
         }
         if sent.is_none_or(|a| a.state != Outcome::Sending) {
             controls = controls.child(button(cx, "Cancel", |s, _, _| s.clear_dialog()));
@@ -1885,7 +1868,7 @@ impl Render for Plugins {
             .gap_0()
             .bg(rgb(style::BG()))
             .text_color(rgb(style::FG()))
-            .text_size(text_px(14.));
+            .text_size(text_px(13.));
         if self.page != "board" || !self.enabled(BOARD) {
             let mut tools = row()
                 .px_3()
@@ -1967,9 +1950,8 @@ impl Render for Plugins {
                 .when(key == "projects", |d| {
                     d.track_scroll(&self.cache.library_scroll)
                 })
-                .px(space_px(16.))
-                .py(space_px(14.))
-                .child(style::reveal(key, body)),
+                .p_3()
+                .child(body),
         )
     }
 }

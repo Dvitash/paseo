@@ -9,8 +9,10 @@ fn spawn_button(glyph: &'static str, hint: &'static str) -> Stateful<Div> {
         .size(px(26.))
         .flex_none()
         .justify_center()
-        .rounded_full()
-        .bg(rgb(FIELD()))
+        .rounded(radius_px(5.))
+        .border_1()
+        .border_color(rgb(BORDER()))
+        .bg(rgb(PANEL()))
         .tooltip(move |w, c| Tooltip::new(hint).build(w, c))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(SELECTED())))
@@ -112,12 +114,11 @@ impl Workspace {
             .child(
                 h_flex()
                     .flex_none()
-                    .pl(space_px(20.))
-                    .pr(space_px(12.))
-                    .h(px(42.))
-                    .text_size(text_px(13.))
-                    .text_color(rgb(DIM()))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Terminals"))
+                    .px(space_px(11.))
+                    .pt(space_px(9.))
+                    .pb(space_px(6.))
+                    .text_size(text_px(12.5))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("TERMINALS"))
                     .when(count > 0, |s| {
                         s.child(div().ml(space_px(6.)).child(count.to_string()))
                     })
@@ -140,9 +141,9 @@ impl Workspace {
             .when(count == 0, |s| {
                 s.child(
                     div()
-                        .px(space_px(20.))
+                        .px(space_px(16.))
                         .py(space_px(6.))
-                        .text_size(text_px(13.))
+                        .text_size(text_px(14.))
                         .child(if !self.connected {
                             "Waiting for the daemon"
                         } else if !self.board_allowed {
@@ -204,14 +205,14 @@ impl Workspace {
             .id(("adhoc", ix))
             .w_full()
             .min_w_0()
-            .h(px(34.))
+            .h(px(32.))
             .overflow_hidden()
             .pl(space_px(11. + 14. * depth.saturating_sub(1) as f32))
             .pr(space_px(10.))
-            .gap(space_px(11.))
-            .rounded(radius_px(11.))
+            .gap(space_px(9.))
+            .rounded(radius_px(6.))
             .cursor_pointer()
-            .text_size(text_px(14.))
+            .text_size(text_px(15.))
             .text_color(rgb(FG()))
             .when(active, |s| {
                 s.bg(rgb(SELECTED())).font_weight(FontWeight::SEMIBOLD)
@@ -273,7 +274,7 @@ impl Workspace {
         };
         div()
             .w_full()
-            .px(space_px(10.))
+            .px(space_px(7.))
             .pb(space_px(2.))
             .child(row)
             .into_any_element()

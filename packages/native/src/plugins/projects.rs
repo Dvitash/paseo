@@ -175,14 +175,7 @@ impl Overview {
 }
 
 fn tint(project: &Value) -> u32 {
-    let colors = [
-        style::SUCCESS(),
-        BLUE(),
-        AMBER(),
-        style::VIOLET(),
-        style::ROSE(),
-        style::CYAN(),
-    ];
+    let colors = [GREEN(), BLUE(), AMBER(), 0xc4abed, 0xe79a8b, 0x75cece];
     colors[text(&project["name"])
         .bytes()
         .map(usize::from)
@@ -205,11 +198,7 @@ pub(super) fn status(project: &Value) -> Div {
         .gap_1()
         .items_center()
         .child(div().size(px(6.)).bg(rgb(color)).rounded_full())
-        .child(
-            hint(label)
-                .text_color(rgb(color))
-                .font_weight(FontWeight::MEDIUM),
-        )
+        .child(hint(label).text_color(rgb(color)))
 }
 
 /// One capture of a card: a screenshot or a video clip.
@@ -309,9 +298,8 @@ impl Plugins {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(radius_px(10.))
+                    .px_1()
+                    .rounded_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(style::SELECTED())))
                     .child(
@@ -328,7 +316,7 @@ impl Plugins {
                     .child(
                         div()
                             .text_color(rgb(color))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .child(result.to_owned()),
                     )
                     .child(
@@ -396,7 +384,7 @@ impl Plugins {
                     .gap_1()
                     .pl_3()
                     .border_l_2()
-                    .border_color(rgba((AMBER() << 8) | 0x99))
+                    .border_color(rgb(AMBER()))
                     .child(
                         row()
                             .gap_1()
@@ -464,7 +452,7 @@ impl Plugins {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(radius_px(10.))
+                        .rounded_md()
                         .border_1()
                         .border_color(rgb(style::LINE()))
                         .child(hint(if slot == "review-before" {
@@ -508,28 +496,24 @@ impl Plugins {
                     format!("All projects  {}", projects.len()),
                     |s, _, _| s.needs_only = false,
                 )
-                .when(!self.needs_only, |d| {
-                    d.bg(rgb(style::SELECTED())).text_color(rgb(style::FG()))
-                })
-                .when(self.needs_only, |d| d.text_color(rgb(MUTED()))),
+                .when(!self.needs_only, |d| d.bg(rgb(style::BUBBLE()))),
             )
             .child(
                 button(cx, format!("Needs you  {needs}"), |s, _, _| {
                     s.needs_only = true
                 })
                 .when(self.needs_only, |d| {
-                    d.bg(rgba((AMBER() << 8) | 0x2b)).text_color(rgb(AMBER()))
-                })
-                .when(!self.needs_only, |d| d.text_color(rgb(MUTED()))),
+                    d.bg(rgb(0x473923)).text_color(rgb(AMBER()))
+                }),
             )
             .child(div().flex_1())
             .when(!self.needs_only, |d| {
                 let mut views = div()
                     .flex()
                     .items_center()
-                    .rounded_full()
+                    .rounded_md()
                     .p(space_px(2.))
-                    .bg(rgb(style::FIELD()));
+                    .bg(rgb(style::SIDE()));
                 for (mode, glyph, label) in
                     [(false, "grid-2x2", "Grid"), (true, "list", "Compact list")]
                 {
@@ -537,17 +521,13 @@ impl Plugins {
                         div()
                             .id(glyph)
                             .size(px(28.))
-                            .rounded_full()
+                            .rounded_md()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .when(mode == compact, |el| {
-                                el.bg(rgb(style::PANEL()))
-                                    .border_1()
-                                    .border_color(rgb(style::LINE()))
-                            })
-                            .hover(|s| s.bg(rgb(style::BUBBLE())))
+                            .when(mode == compact, |el| el.bg(rgb(style::BUBBLE())))
+                            .hover(|s| s.bg(rgb(style::SELECTED())))
                             .child(style::icon(glyph, 16.).text_color(rgb(if mode == compact {
                                 style::FG()
                             } else {
@@ -641,8 +621,8 @@ impl Plugins {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_color(rgb(ACCENT()))
-                        .child(style::icon("bot", 15.).text_color(rgb(ACCENT())))
+                        .text_color(rgb(GREEN()))
+                        .child(style::icon("bot", 15.).text_color(rgb(GREEN())))
                         .child(format!(
                             "{active} active agent{}",
                             if active == 1 { "" } else { "s" }
@@ -657,12 +637,12 @@ impl Plugins {
             .flex()
             .min_w_0()
             .overflow_hidden()
-            .rounded(radius_px(14.))
+            .rounded(radius_px(10.))
             .border_1()
-            .border_color(rgb(style::LINE()))
+            .border_color(rgb(style::BORDER()))
             .bg(rgb(style::PANEL()))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(style::HOVER())).border_color(rgb(style::BORDER())))
+            .hover(|s| s.bg(rgb(style::SELECTED())).border_color(rgb(style::DIM())))
             .on_click(cx.listener(move |s, _, _, c| {
                 s.navigate("board", Some(repo.clone()), c);
                 c.notify();
@@ -811,12 +791,12 @@ impl Plugins {
                     .min_w_0()
                     .cursor_pointer()
                     .justify_between()
-                    .border_color(if attention > 0 {
-                        rgba((AMBER() << 8) | 0x66)
+                    .border_color(rgb(if attention > 0 {
+                        0x5b4932
                     } else {
-                        rgb(style::LINE())
-                    })
-                    .hover(|s| s.bg(rgb(style::HOVER())).border_color(rgb(style::BORDER())))
+                        style::BORDER()
+                    }))
+                    .hover(|s| s.bg(rgb(style::SELECTED())).border_color(rgb(style::DIM())))
                     .child(
                         div()
                             .flex()

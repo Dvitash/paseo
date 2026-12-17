@@ -1,8 +1,8 @@
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AssetSource, Div, IntoElement, Pixels, Result,
-    SharedString, Styled, Svg, Window, div, ease_out_quint, pulsating_between, rgb, rgba, svg,
+    Animation, AnimationExt, AnyElement, App, AssetSource, IntoElement, Pixels, Result,
+    SharedString, Styled, Svg, Window, div, pulsating_between, rgb, rgba, svg,
 };
-use gpui_component::{Theme, ThemeMode};
+use gpui_component::Theme;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use std::{
     borrow::Cow,
@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     sync::{
         LazyLock, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -33,19 +33,6 @@ pub(crate) fn configure_motion(window: &Window) {
 
 pub(crate) fn software_rendering() -> bool {
     SOFTWARE_RENDERING.get()
-}
-
-pub(crate) fn reveal(id: &'static str, element: Div) -> AnyElement {
-    if software_rendering() {
-        return element.into_any_element();
-    }
-    element
-        .with_animation(
-            id,
-            Animation::new(Duration::from_millis(165)).with_easing(ease_out_quint()),
-            |el, t| el.opacity(0.4 + 0.6 * t).top(px(6. * (1. - t))),
-        )
-        .into_any_element()
 }
 
 pub(crate) fn spinner(id: &'static str, size: f32, color: u32) -> AnyElement {
@@ -182,6 +169,7 @@ impl<'de> Deserialize<'de> for Rgba {
 }
 
 // Each token is a function so design.json can change it while Paseo runs.
+// Defaults follow the dark tint in packages/app/src/styles/theme.ts.
 macro_rules! colors {
     ($($name:ident $key:ident = $default:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -221,30 +209,30 @@ macro_rules! colors {
 }
 
 colors! {
-    BG bg = 0x101113,
-    SIDE side = 0x16171a,
-    LINE line = 0x26282d,
-    BORDER border = 0x373a41,
-    FG fg = 0xf6f7f9,
-    SOFT soft = 0xb1b5bf,
-    DIM dim = 0x9096a3,
-    ACCENT accent = 0x65afff,
-    GREEN green = 0x51d69a,
-    HOVER hover = 0x202226,
-    SELECTED selected = 0x2c2f35,
-    PANEL panel = 0x1b1d21,
-    BUBBLE bubble = 0x25282e,
-    RED red = 0xff7c83,
-    FIELD field = 0x222429,
-    AMBER amber = 0xf6b55c,
-    GOLD gold = 0xffce67,
-    BLUE blue = 0x7ebaff,
-    ROSE rose = 0xff91ad,
-    CYAN cyan = 0x58d2de,
-    VIOLET violet = 0xb9a2ff,
-    SUCCESS success = 0x49d491,
-    WARNING warning = 0xf5b254,
-    DANGER danger = 0xff8282,
+    BG bg = 0x181b1a,
+    SIDE side = 0x141716,
+    LINE line = 0x252b2a,
+    BORDER border = 0x2f3534,
+    FG fg = 0xfafafa,
+    SOFT soft = 0xa1a5a4,
+    DIM dim = 0x717574,
+    ACCENT accent = 0x7ccba0,
+    GREEN green = 0x20744a,
+    HOVER hover = 0x202322,
+    SELECTED selected = 0x272a29,
+    PANEL panel = 0x1e2120,
+    BUBBLE bubble = 0x434645,
+    RED red = 0xc64f43,
+    FIELD field = 0x262a29,
+    AMBER amber = 0xeabe7f,
+    GOLD gold = 0xf2c178,
+    BLUE blue = 0x8ab4e8,
+    ROSE rose = 0xff9299,
+    CYAN cyan = 0x72d4e4,
+    VIOLET violet = 0xbb9af7,
+    SUCCESS success = 0x6cb17b,
+    WARNING warning = 0xc09664,
+    DANGER danger = 0xd8847b,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -319,18 +307,18 @@ struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
-            selection: Rgba(0x489aff54),
+            selection: Rgba(0xffffff33),
             scrollbar_thumb: Rgba(0xffffff30),
             scrollbar_thumb_hover: Rgba(0xffffff50),
-            radius: 10.,
-            radius_lg: 16.,
+            radius: 6.,
+            radius_lg: 8.,
             shadow: true,
         }
     }
 }
 
 const PALETTE: [u32; 16] = [
-    0x101113, 0xe07070, 0x5dba80, 0xd4a44a, 0x6a9de0, 0xb07ad0, 0x4aabb8, 0xd4d4d8, 0x747c7a,
+    0x141716, 0xe07070, 0x5dba80, 0xd4a44a, 0x6a9de0, 0xb07ad0, 0x4aabb8, 0xd4d4d8, 0x747c7a,
     0xe89090, 0x7ecf9a, 0xe0be6e, 0x8ab4e8, 0xc49ae0, 0x6ec2cc, 0xf0f0f2,
 ];
 
@@ -362,52 +350,12 @@ static ANSI: [AtomicU32; 16] = {
 };
 static TERMINAL_SIZE: Live = Live::new(16.);
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Palette {
-    colors: Colors,
-    selection: Rgba,
-    scrollbar_thumb: Rgba,
-    scrollbar_thumb_hover: Rgba,
-    palette: [Rgb; 16],
-}
-
-// Older custom design files have only a dark palette.
-static DEFAULT_LIGHT: LazyLock<Palette> = LazyLock::new(|| {
-    Design::parse(include_str!("../design.json"))
-        .expect("bundled design")
-        .light
-        .expect("bundled light palette")
-});
-static LIGHT: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn is_light() -> bool {
-    LIGHT.load(Relaxed)
-}
-
-pub(crate) fn set_light(light: bool, cx: &mut App) {
-    if LIGHT.swap(light, Relaxed) == light {
-        return;
-    }
-    let mode = if light {
-        ThemeMode::Light
-    } else {
-        ThemeMode::Dark
-    };
-    Theme::change(mode, None, cx);
-    DESIGN.read().unwrap().store_palette();
-    EPOCH.fetch_add(1, Relaxed);
-    apply_theme(Theme::global_mut(cx));
-    cx.refresh_windows();
-}
-
 /// The contents of design.json. Missing keys keep their defaults, unknown keys
 /// are rejected so a typo never silently does nothing.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Design {
     colors: Colors,
-    light: Option<Palette>,
     fonts: Fonts,
     scale: Scale,
     controls: Controls,
@@ -438,33 +386,15 @@ impl Design {
         Ok(design)
     }
 
-    fn palette(&self) -> Palette {
-        if is_light() {
-            return self.light.unwrap_or_else(|| *DEFAULT_LIGHT);
-        }
-        Palette {
-            colors: self.colors,
-            selection: self.controls.selection,
-            scrollbar_thumb: self.controls.scrollbar_thumb,
-            scrollbar_thumb_hover: self.controls.scrollbar_thumb_hover,
-            palette: self.terminal.palette,
-        }
-    }
-
-    fn store_palette(&self) {
-        let palette = self.palette();
-        palette.colors.store();
-        for (slot, color) in ANSI.iter().zip(palette.palette) {
-            slot.store(color.0, Relaxed);
-        }
-    }
-
     fn store(&self) {
-        self.store_palette();
+        self.colors.store();
         SCALE.ui.set(self.scale.ui);
         SCALE.text.set(self.scale.text);
         SCALE.spacing.set(self.scale.spacing);
         SCALE.radius.set(self.scale.radius);
+        for (slot, color) in ANSI.iter().zip(self.terminal.palette) {
+            slot.store(color.0, Relaxed);
+        }
         TERMINAL_SIZE.set(self.terminal.font_size);
         let family = self.fonts.mono.trim();
         *MONO.write().unwrap() = if family.is_empty() {
@@ -566,17 +496,16 @@ fn apply_theme(theme: &mut Theme) {
     theme.input = rgb(BORDER()).into();
     theme.muted = rgb(PANEL()).into();
     theme.muted_foreground = rgb(DIM()).into();
-    theme.popover = rgb(PANEL()).into();
+    theme.popover = rgb(SELECTED()).into();
     theme.popover_foreground = rgb(FG()).into();
     theme.accent = rgb(HOVER()).into();
     theme.accent_foreground = rgb(FG()).into();
-    theme.primary = rgb(FG()).into();
-    theme.primary_foreground = rgb(BG()).into();
-    theme.ring = rgb(ACCENT()).into();
-    let palette = design.palette();
-    theme.selection = rgba(palette.selection.0).into();
-    theme.scrollbar_thumb = rgba(palette.scrollbar_thumb.0).into();
-    theme.scrollbar_thumb_hover = rgba(palette.scrollbar_thumb_hover.0).into();
+    theme.primary = rgb(GREEN()).into();
+    theme.primary_foreground = rgb(FG()).into();
+    theme.ring = rgb(BUBBLE()).into();
+    theme.selection = rgba(design.controls.selection.0).into();
+    theme.scrollbar_thumb = rgba(design.controls.scrollbar_thumb.0).into();
+    theme.scrollbar_thumb_hover = rgba(design.controls.scrollbar_thumb_hover.0).into();
 }
 
 fn install(design: Design) -> bool {

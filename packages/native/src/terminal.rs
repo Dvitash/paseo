@@ -567,7 +567,7 @@ impl Render for Terminal {
                         .px(space_px(10.))
                         .py(space_px(5.))
                         .text_size(text_px(13.))
-                        .text_color(rgb(if self.retry { style::AMBER() } else { FG() }))
+                        .text_color(rgb(if self.retry { 0xffb27c } else { FG() }))
                         .child(label),
                 )
             })

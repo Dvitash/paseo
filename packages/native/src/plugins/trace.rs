@@ -1,4 +1,4 @@
-use super::{AMBER, BLUE, DANGER, MUTED, Plugins, list, style, text};
+use super::{AMBER, BLUE, GREEN, MUTED, Plugins, RED, list, style, text};
 use crate::style::px;
 use gpui::{prelude::*, *};
 use serde_json::Value;
@@ -9,7 +9,7 @@ use std::{
 
 const LANES: [(&str, fn() -> u32); 6] = [
     ("read", MUTED),
-    ("edit", style::SUCCESS),
+    ("edit", GREEN),
     ("bash", AMBER),
     ("studio", BLUE),
     ("agent", style::VIOLET),
@@ -45,8 +45,7 @@ impl Render for Project {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&plugins.view.scroll)
-                    .px(style::space_px(16.))
-                    .py(style::space_px(14.))
+                    .p_3()
                     .child(plugins.project(cx))
             })
             .expect("project belongs to the plugins view")
@@ -287,7 +286,7 @@ impl Chart {
                     b,
                     y,
                     px(BAR),
-                    if call.failed { DANGER() } else { color },
+                    if call.failed { RED() } else { color },
                     if call.end.is_none() { 0.7 } else { 0.54 },
                 );
                 let space = b - a - px(6.);

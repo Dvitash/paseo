@@ -119,13 +119,7 @@ impl RenderOnce for Card {
         let figure = self.0;
         // Scope Chromium to the visible card, never the transcript cache. A streaming
         // continuation after the fence keeps its page and selections intact.
-        // SVG figures bake the palette into their page; a theme switch rebuilds them.
-        let epoch = if figure.svg {
-            style::epoch() as usize
-        } else {
-            0
-        };
-        let state = window.use_keyed_state((figure.source.clone(), epoch), cx, |_, cx| View {
+        let state = window.use_keyed_state(figure.source.clone(), cx, |_, cx| View {
             page: (INLINE_PAGES.get() < 2).then(|| {
                 let page = Story::visual(figure.html(), cx);
                 INLINE_PAGES.set(INLINE_PAGES.get() + 1);
@@ -172,8 +166,8 @@ impl RenderOnce for Card {
                         .rounded_md()
                         .px_3()
                         .py_2()
-                        .bg(rgb(FIELD()))
-                        .hover(|s| s.bg(rgb(SELECTED())))
+                        .bg(rgb(SELECTED()))
+                        .hover(|s| s.bg(rgb(HOVER())))
                         .child("Open visual")
                         .on_click(move |_, w, cx| open(w, cx)),
                 );
@@ -187,9 +181,9 @@ impl RenderOnce for Card {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(radius_px(12.))
+            .rounded(radius_px(10.))
             .border_1()
-            .border_color(rgb(LINE()))
+            .border_color(rgb(BORDER()))
             .bg(rgb(PANEL()))
             .child(
                 div()
@@ -198,10 +192,8 @@ impl RenderOnce for Card {
                     .gap(space_px(8.))
                     .pl_3()
                     .pr_2()
-                    .h(px(34.))
+                    .h(px(32.))
                     .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(LINE()))
                     .text_size(text_px(13.))
                     .text_color(rgb(MUTED()))
                     .child(icon("chart-column", 15.).text_color(rgb(ACCENT())))

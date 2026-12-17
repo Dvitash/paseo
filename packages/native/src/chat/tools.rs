@@ -12,12 +12,6 @@ pub(super) struct State {
     write: Option<Box<WritePreview>>,
 }
 
-impl State {
-    pub(super) fn clear_preview(&mut self) {
-        self.write = None;
-    }
-}
-
 // A write's visible tail moves as lines arrive. Keep the text and its byte
 // ranges together until the next colored tail is ready, even across row updates.
 #[derive(Default)]
@@ -41,9 +35,8 @@ impl WritePreview {
         let key = key.clone();
         let text = text.clone();
         let language = language.clone();
-        let light = crate::style::is_light();
         let job = cx.background_spawn(async move {
-            let spans = syntax_spans(&text, &language, light);
+            let spans = syntax_spans(&text, &language);
             (
                 RichText {
                     text,
@@ -202,7 +195,6 @@ impl Chip {
         }
     }
 
-    // A neutral chip; only the glyph and label carry the status color.
     fn render(&self) -> Div {
         div()
             .flex_none()
@@ -210,16 +202,13 @@ impl Chip {
             .items_center()
             .gap(space_px(4.))
             .rounded_full()
-            .h(px(20.))
-            .when_else(
-                self.label.is_empty(),
-                |el| el.px(space_px(3.)),
-                |el| el.px(space_px(8.)).bg(rgb(FIELD())),
-            )
+            .px(space_px(7.))
+            .h(px(18.))
+            .bg(gpui::rgba((self.color << 8) | 0x20))
             .text_color(rgb(self.color))
             .text_size(text_px(12.))
             .line_height(text_px(18.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .map(|el| match self.icon {
                 "" => el,
                 "loader-circle" => el.child(crate::style::spinner("running", 13., self.color)),
@@ -699,11 +688,11 @@ fn inset() -> Div {
     div()
         .w_full()
         .min_w_0()
-        .rounded(radius_px(8.))
+        .rounded(radius_px(6.))
         .overflow_hidden()
-        .bg(rgb(FIELD()))
-        .px(space_px(12.))
-        .py(space_px(9.))
+        .bg(gpui::rgba(0x00000047))
+        .px(space_px(10.))
+        .py(space_px(8.))
 }
 
 fn with_copy(content: Div, source: &SharedString) -> Div {
@@ -744,7 +733,7 @@ impl Card {
         } else if self.chip.color == RED() {
             RED()
         } else {
-            DIM()
+            MUTED()
         };
         let elapsed = if msg.running() {
             row.tools
@@ -764,12 +753,11 @@ impl Card {
             .min_w_0()
             .gap(space_px(8.))
             .px(space_px(12.))
-            .min_h(px(36.))
-            .py(space_px(7.))
+            .py(space_px(6.))
             .text_size(text_px(13.))
             .line_height(text_px(20.))
             .text_color(rgb(MUTED()))
-            .child(icon(self.icon, 15.).flex_none().text_color(rgb(color)))
+            .child(icon(self.icon, 14.).text_color(rgb(color)))
             .child(
                 div()
                     .flex_none()
@@ -805,7 +793,6 @@ impl Card {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(rgb(DIM()))
                                 .child(self.folder.clone()),
                         )
                     }),
@@ -819,39 +806,23 @@ impl Card {
                         .justify_end()
                         .font_family(mono())
                         .text_size(text_px(12.))
-                        .text_color(rgb(DIM()))
                         .child(time),
                 )
             })
             .child(self.chip.render())
             .when(has_body, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER())))
-                    .child(
-                        icon(
-                            if open {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            14.,
-                        )
-                        .flex_none()
-                        .text_color(rgb(DIM())),
-                    )
+                    .hover(|s| s.bg(rgb(SELECTED())))
+                    .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
                     .on_click(cx.listener(move |chat, _, _, cx| {
                         toggle(chat, &toggle_key, index, false, open, cx)
                     }))
             });
-        // A raised card with a hairline edge; its body sits below a divider.
         let frame = div()
             .w_full()
             .min_w_0()
-            .my(space_px(4.))
-            .rounded(radius_px(10.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(LINE()))
+            .my(space_px(5.))
+            .rounded(radius_px(8.))
             .bg(rgb(PANEL()))
             .flex()
             .flex_col()
@@ -866,10 +837,8 @@ impl Card {
             .min_w_0()
             .gap(space_px(8.))
             .px(space_px(12.))
-            .pt(space_px(10.))
-            .pb(space_px(12.))
-            .border_t_1()
-            .border_color(rgb(LINE()))
+            .pt(space_px(4.))
+            .pb(space_px(10.))
             .text_size(text_px(12.))
             .line_height(text_px(18.))
             .text_color(rgb(INK()));
@@ -879,15 +848,15 @@ impl Card {
             body = body
                 .child(
                     div()
-                        .h(px(4.))
+                        .h(px(3.))
                         .w_full()
                         .rounded_full()
-                        .bg(rgb(FIELD()))
+                        .bg(rgb(BORDER()))
                         .child(
                             div()
                                 .h_full()
                                 .w(relative(done as f32 / total.max(1) as f32))
-                                .bg(rgb(ACCENT()))
+                                .bg(rgb(GREEN()))
                                 .rounded_full(),
                         ),
                 )
@@ -895,7 +864,7 @@ impl Card {
                     let glyph = if *completed {
                         icon("circle-check", 15.).text_color(rgb(GREEN()))
                     } else {
-                        icon("circle", 15.).text_color(rgb(DIM()))
+                        icon("square", 15.)
                     };
                     let mut label = StyledText::new(text.clone());
                     if *completed {
@@ -1004,7 +973,7 @@ impl Card {
                     div()
                         .id(("more", index))
                         .cursor_pointer()
-                        .text_color(rgb(ACCENT()))
+                        .text_color(rgb(MUTED()))
                         .hover(|s| s.text_color(rgb(INK())))
                         .child(label)
                         .on_click(cx.listener(move |chat, _, _, cx| {

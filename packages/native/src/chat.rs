@@ -1,7 +1,6 @@
 use crate::bridge::Sender;
 use crate::style::{
-    ACCENT, BORDER, BUBBLE, DIM, FG as INK, FIELD, HOVER, LINE, PANEL, RED, SELECTED,
-    SOFT as MUTED, icon,
+    ACCENT, BORDER, BUBBLE, FG as INK, HOVER, LINE, PANEL, RED, SELECTED, SOFT as MUTED, icon,
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
@@ -36,7 +35,9 @@ mod shell;
 mod tools;
 mod visual;
 
-use crate::style::{self, AMBER, GREEN, mono, px, radius_px, space_px, text_px};
+use crate::style::{
+    self, ACCENT as BLUE, ACCENT as GREEN, AMBER, mono, px, radius_px, space_px, text_px,
+};
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or_default()
@@ -1020,15 +1021,11 @@ impl Chat {
         bar.child(
             div()
                 .id("older")
-                .flex()
-                .items_center()
-                .gap(space_px(6.))
-                .h(px(28.))
-                .px(space_px(12.))
-                .rounded_full()
-                .text_size(text_px(13.))
-                .text_color(rgb(if self.fetching { DIM() } else { ACCENT() }))
-                .when(!self.fetching, |el| el.child(icon("arrow-up", 13.)))
+                .rounded_md()
+                .px_3()
+                .py_1()
+                .text_size(text_px(12.))
+                .text_color(rgb(BLUE()))
                 .child(if self.fetching {
                     "Loading earlier messages…"
                 } else {
@@ -1036,7 +1033,7 @@ impl Chat {
                 })
                 .when(!self.fetching, |el| {
                     el.cursor_pointer()
-                        .hover(|s| s.bg(rgb(HOVER())))
+                        .hover(|s| s.bg(rgb(PANEL())))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.fetching = true;
                             this.sender.send(json!({"type":"older", "id":this.id}));
@@ -1065,50 +1062,38 @@ impl Chat {
                         .id(SharedString::new(format!("question-{qi}-{oi}")))
                         .flex()
                         .items_start()
-                        .gap(space_px(10.))
-                        .rounded(radius_px(10.))
+                        .gap(space_px(8.))
+                        .rounded(radius_px(6.))
                         .border_1()
                         .border_color(rgb(if picked { ACCENT() } else { BORDER() }))
                         .when(picked, |el| el.bg(rgb(SELECTED())))
                         .px(space_px(12.))
-                        .py(space_px(9.))
-                        .child(
-                            div()
-                                .mt(px(3.))
-                                .text_color(rgb(if picked { ACCENT() } else { DIM() }))
-                                .child(match (multi, picked) {
-                                    (true, true) => icon("check", 14.),
-                                    (true, false) => icon("square", 14.),
-                                    (false, true) => icon("circle-dot", 14.),
-                                    (false, false) => icon("circle", 14.),
-                                }),
-                        )
+                        .py(space_px(8.))
+                        .child(div().mt(px(3.)).child(match (multi, picked) {
+                            (true, true) => icon("check", 14.),
+                            (true, false) => icon("square", 14.),
+                            (false, true) => icon("circle-dot", 14.),
+                            (false, false) => icon("circle", 14.),
+                        }))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(space_px(2.))
                                 .child(
                                     div()
                                         .text_color(rgb(INK()))
-                                        .font_weight(FontWeight::MEDIUM)
                                         .child(SharedString::new(field(option, "label"))),
                                 )
                                 .when(!description.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .text_size(text_px(13.))
-                                            .line_height(text_px(19.))
-                                            .child(SharedString::new(description)),
-                                    )
+                                    el.child(SharedString::new(description))
                                 }),
                         )
                         .when(busy, |el| el.opacity(0.55))
                         .when(!busy, |el| {
                             el.cursor_pointer()
-                                .hover(|s| s.bg(rgb(if picked { SELECTED() } else { HOVER() })))
+                                .hover(|s| s.bg(rgb(SELECTED())))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !this.picks.remove(&(qi, oi)) {
                                         if !multi {
@@ -1129,9 +1114,7 @@ impl Chat {
                     .gap(space_px(8.))
                     .child(
                         div()
-                            .text_size(text_px(15.))
                             .text_color(rgb(INK()))
-                            .font_weight(FontWeight::SEMIBOLD)
                             .child(SharedString::new(field(question, "question"))),
                     )
                     .when(!options.is_empty(), |el| el.child(list))
@@ -1141,8 +1124,8 @@ impl Chat {
                                 .appearance(false)
                                 .text_color(rgb(INK()))
                                 .text_size(text_px(14.))
-                                .bg(rgb(FIELD()))
-                                .rounded(radius_px(10.))
+                                .bg(rgb(SELECTED()))
+                                .rounded(radius_px(6.))
                                 .border_1()
                                 .border_color(rgb(BORDER()))
                                 .px(space_px(12.))
@@ -1292,42 +1275,31 @@ impl Chat {
             };
             let unanswered = allow && !questions.is_empty() && submit.is_none();
             let busy = busy || unanswered;
-            let primary = action["variant"] == "primary";
             div()
                 .id(SharedString::new(format!("permission-action-{index}")))
                 .flex()
                 .items_center()
-                .gap(space_px(6.))
-                .rounded(radius_px(8.))
-                .px(space_px(14.))
-                .min_h(px(32.))
-                .font_weight(FontWeight::MEDIUM)
-                .map(|el| {
-                    // The primary choice is the inverse of the page; the rest stay quiet.
-                    if primary {
-                        el.bg(rgb(INK())).text_color(rgb(style::SIDE()))
-                    } else {
-                        el.border_1()
-                            .border_color(rgb(BORDER()))
-                            .text_color(rgb(INK()))
-                    }
-                })
+                .gap(space_px(8.))
+                .rounded(radius_px(6.))
+                .border_1()
+                .border_color(rgb(BORDER()))
+                .px(space_px(12.))
+                .min_h(px(34.))
+                .text_color(rgb(if action["variant"] == "primary" {
+                    INK()
+                } else {
+                    MUTED()
+                }))
                 .child(if allow && action["dismiss"] != true {
                     icon("check", 14.)
                 } else {
                     icon("x", 14.)
                 })
                 .child(SharedString::new(field(action, "label")))
-                .when(busy, |el| el.opacity(0.5))
+                .when(busy, |el| el.opacity(0.55))
                 .when(!busy, |el| {
                     el.cursor_pointer()
-                        .hover(move |s| {
-                            if primary {
-                                s.opacity(0.88)
-                            } else {
-                                s.bg(rgb(HOVER()))
-                            }
-                        })
+                        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(INK())))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.answering.is_some()
                                 || !this.requests.iter().any(|r| field(r, "id") == key.as_str())
@@ -1348,38 +1320,29 @@ impl Chat {
                 })
         });
         div()
-            .mt(space_px(16.))
-            .p(space_px(16.))
+            .mt(space_px(12.))
+            .p(space_px(12.))
             .w_full()
             .min_w_0()
-            .rounded(radius_px(14.))
+            .rounded(radius_px(8.))
             .border_1()
-            .border_color(rgb(BORDER()))
+            .border_color(rgb(LINE()))
             .bg(rgb(PANEL()))
-            .shadow_sm()
             .flex()
             .flex_col()
-            .gap(space_px(10.))
+            .gap(space_px(8.))
             .text_size(text_px(14.))
             .line_height(text_px(21.))
             .text_color(rgb(MUTED()))
             .children(body)
             .when(questions.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space_px(8.))
-                        .text_size(text_px(15.))
-                        .text_color(rgb(INK()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon("shield-check", 16.).text_color(rgb(ACCENT())))
-                        .child(SharedString::new(if title.is_empty() {
-                            "Permission required"
-                        } else {
-                            title
-                        })),
-                )
+                el.child(div().text_color(rgb(INK())).child(SharedString::new(
+                    if title.is_empty() {
+                        "Permission required"
+                    } else {
+                        title
+                    },
+                )))
             })
             .when(!description.is_empty(), |el| {
                 el.child(SharedString::new(description))
@@ -1387,21 +1350,23 @@ impl Chat {
             .when(!detail.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_size(text_px(12.))
-                        .line_height(text_px(16.))
-                        .text_color(rgb(DIM()))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
+                        .pl(space_px(12.))
+                        .border_b_1()
+                        .border_color(rgb(LINE()))
                         .child("Input"),
                 )
                 .child(
                     div()
                         .id("permission-detail")
+                        .mt(space_px(8.))
                         .max_h(px(200.))
                         .overflow_y_scroll()
-                        .bg(rgb(FIELD()))
-                        .rounded(radius_px(8.))
-                        .px(space_px(12.))
-                        .py(space_px(10.))
+                        .bg(rgb(SELECTED()))
+                        .rounded(radius_px(4.))
+                        .p(space_px(12.))
                         .font_family(mono())
                         .text_color(rgb(INK()))
                         .text_size(text_px(12.))
@@ -1418,24 +1383,11 @@ impl Chat {
                     .flex_wrap()
                     .items_center()
                     .gap(space_px(8.))
-                    .pt(space_px(2.))
                     .children(buttons)
                     .when(self.requests.len() > 1, |el| {
-                        el.child(
-                            div()
-                                .text_size(text_px(13.))
-                                .text_color(rgb(DIM()))
-                                .child(format!("{} requests", self.requests.len())),
-                        )
+                        el.child(format!("{} requests", self.requests.len()))
                     })
-                    .when(busy, |el| {
-                        el.child(
-                            div()
-                                .text_size(text_px(13.))
-                                .text_color(rgb(DIM()))
-                                .child("Sending…"),
-                        )
-                    }),
+                    .when(busy, |el| el.child("Sending…")),
             )
     }
 
@@ -1483,7 +1435,7 @@ impl Chat {
         let mut bar = footer_bar();
         if msg.kind == "assistant" {
             bar = bar
-                .child(self.copy(key.clone(), cx).ml(space_px(-6.)))
+                .child(self.copy(key.clone(), cx).ml(space_px(-4.)))
                 .child(self.fork(Some(msg.end), cx));
         }
         if !msg.metrics.is_empty() {
@@ -1504,7 +1456,7 @@ impl Chat {
                                 .gap(space_px(8.))
                                 .text_size(text_px(13.))
                                 .text_color(rgb(INK()))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Turn stats"));
+                                .child("Turn stats");
                             if let Some(chat) = chat.upgrade()
                                 && let Some(row) = chat.read(cx).timeline.rows.get(&id)
                             {
@@ -1567,46 +1519,29 @@ impl Chat {
                 if fold.first == index {
                     let id = key.clone();
                     column = column.child(
-                        div().flex().py(space_px(4.)).child(
-                            div()
-                                .id("summary")
-                                .h(px(30.))
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(space_px(8.))
-                                .ml(space_px(-10.))
-                                .px(space_px(10.))
-                                .rounded(radius_px(8.))
-                                .text_size(text_px(14.))
-                                .text_color(rgb(MUTED()))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(INK())))
-                                .child(icon("list-tree", 14.))
-                                .child(div().min_w_0().truncate().child(fold.label.clone()))
-                                .child(
-                                    icon(
-                                        if nested {
-                                            "chevron-down"
-                                        } else {
-                                            "chevron-right"
-                                        },
-                                        14.,
-                                    )
-                                    .text_color(rgb(DIM())),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let Some(row) = this.timeline.rows.get_mut(&id) else {
-                                        return;
-                                    };
-                                    row.show_work = !row.show_work;
-                                    let Some(fold) = this.timeline.folds.get(&row.msg.turn) else {
-                                        return;
-                                    };
-                                    this.timeline.invalidate_work(fold.first..fold.reply);
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .id("summary")
+                            .h(px(36.))
+                            .flex()
+                            .items_center()
+                            .gap(space_px(8.))
+                            .text_size(text_px(14.))
+                            .text_color(rgb(MUTED()))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(INK())))
+                            .child(icon("list-tree", 14.))
+                            .child(fold.label.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(row) = this.timeline.rows.get_mut(&id) else {
+                                    return;
+                                };
+                                row.show_work = !row.show_work;
+                                let Some(fold) = this.timeline.folds.get(&row.msg.turn) else {
+                                    return;
+                                };
+                                this.timeline.invalidate_work(fold.first..fold.reply);
+                                cx.notify();
+                            })),
                     );
                 }
                 if !nested {
@@ -1643,85 +1578,38 @@ impl Chat {
                             _ => "Preview file".into(),
                         };
                         let reference = file.clone();
-                        strip = strip.child(
-                            div()
-                                .id(("attachment", ix))
-                                .h(px(60.))
-                                .w(px(206.))
-                                .flex_shrink()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(space_px(10.))
-                                .px(space_px(12.))
-                                .bg(rgb(PANEL()))
-                                .border_1()
-                                .border_color(rgb(LINE()))
-                                .rounded(radius_px(12.))
-                                .child(icon("file", 18.).flex_none().text_color(rgb(DIM())))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(space_px(2.))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(text_px(13.))
-                                                .line_height(text_px(18.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child(name),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(text_px(12.))
-                                                .line_height(text_px(16.))
-                                                .text_color(rgb(DIM()))
-                                                .child(label),
-                                        ),
-                                )
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(HOVER())))
+                        strip=strip.child(div().id(("attachment",ix)).h(px(64.)).w(px(206.)).flex().flex_col().justify_center().px_3().bg(rgb(PANEL())).rounded_lg()
+                            .child(div().truncate().text_size(text_px(13.)).child(name))
+                            .child(div().truncate().text_size(text_px(12.)).text_color(rgb(MUTED())).child(label))
+                            .cursor_pointer().hover(|s|s.bg(rgb(HOVER())))
                             .on_click(cx.listener(move|s,_,_,c|{
                                 let id=field(&reference,"id");
                                 if matches!(s.files.get(id),Some(FileView::Loading)){return;}
                                 s.files.insert(id.into(),FileView::Loading);
                                 s.sender.send(json!({"type":"attachment.fetch","id":s.id,"key":id,"file":reference}));
                                 c.notify();
-                            })),
-                        );
+                            })));
                     }
-                    column = column.child(strip.pl(space_px(48.)));
+                    column = column.child(strip);
                 }
-                // Prompts sit right of a reading gutter so a turn's start is
-                // visible at a glance, even in narrow panes.
                 column = column.child(
                     div()
                         .w_full()
                         .flex()
                         .flex_col()
                         .items_end()
-                        .pl(space_px(48.))
-                        .pt(space_px(8.))
-                        .pb(space_px(8.))
+                        .pb(space_px(14.))
                         .when(!row.msg.text.is_empty(), |s| {
                             s.child(
                                 div()
                                     .min_w_0()
                                     .max_w_full()
                                     .bg(rgb(BUBBLE()))
-                                    .border_1()
-                                    .border_color(rgb(LINE()))
-                                    .rounded(radius_px(18.))
-                                    .rounded_tr(radius_px(6.))
-                                    .px(space_px(16.))
-                                    .py(space_px(10.))
+                                    .rounded(radius_px(16.))
+                                    .rounded_tr(radius_px(2.))
+                                    .p(space_px(16.))
                                     .text_size(text_px(15.))
                                     .line_height(text_px(21.))
-                                    .text_color(rgb(INK()))
                                     .when_else(
                                         row.msg.parts.is_empty(),
                                         |d| d.child(row.msg.text.clone()),
@@ -1741,22 +1629,24 @@ impl Chat {
                         })
                         .child(
                             div()
-                                .mt(space_px(4.))
-                                .h(px(26.))
+                                .mt(space_px(8.))
+                                .h(px(24.))
                                 .flex()
                                 .items_center()
-                                .gap(space_px(4.))
-                                .text_size(text_px(12.))
-                                .line_height(text_px(18.))
-                                .text_color(rgb(DIM()))
+                                .gap(space_px(8.))
+                                .text_size(text_px(13.))
+                                .line_height(text_px(20.))
+                                .text_color(rgb(MUTED()))
                                 .child(row.msg.time.clone())
-                                .child(self.copy(key.clone(), cx).mr(space_px(-6.))),
+                                .child(self.copy(key.clone(), cx).mr(space_px(-4.))),
                         ),
                 );
             } else {
                 let body = self.message(&key, cx);
                 column = column.child(body.when(nested, |el| {
-                    el.border_l_2().border_color(rgb(LINE())).pl(space_px(16.))
+                    el.border_l_1()
+                        .border_color(rgb(BORDER()))
+                        .pl(space_px(16.))
                 }));
             }
             if finished {
@@ -1836,7 +1726,14 @@ impl Chat {
             .min_w_0()
             .flex()
             .flex_col()
-            .pt(space_px(if card { 6. } else { 12. }))
+            .when(card && open, |el| {
+                el.bg(rgb(PANEL()))
+                    .border_1()
+                    .border_color(rgb(LINE()))
+                    .rounded(radius_px(8.))
+                    .overflow_hidden()
+            })
+            .when(!card, |el| el.pt(space_px(12.)))
             .when(system, |el| {
                 el.text_color(rgb(if msg.status == "error" {
                     RED()
@@ -1855,20 +1752,17 @@ impl Chat {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(space_px(14.))
+                    .gap(space_px(12.))
                     .cursor_text()
                     .when(card, |el| {
-                        // A quiet rail instead of a card: reasoning reads as an aside.
-                        el.mt(space_px(4.))
-                            .border_l_2()
+                        el.border_t_1()
                             .border_color(rgb(LINE()))
-                            .pl(space_px(14.))
-                            .py(space_px(2.))
+                            .p(space_px(12.))
                             .gap(space_px(8.))
                             .text_size(text_px(14.))
                             .line_height(text_px(21.))
-                            .text_color(rgb(MUTED()))
                     })
+                    .when(msg.kind == "thought", |el| el.text_color(rgb(MUTED())))
                     .children(
                         document
                             .blocks
@@ -1895,28 +1789,28 @@ fn wrap_column(column: Div) -> Div {
 fn footer_bar() -> Div {
     div()
         .w_full()
-        .mt(space_px(16.))
-        .h(px(26.))
+        .mt(space_px(20.))
+        .h(px(24.))
         .flex()
         .items_center()
-        .gap(space_px(6.))
-        .text_size(text_px(12.))
-        .line_height(text_px(18.))
-        .text_color(rgb(DIM()))
+        .gap(space_px(8.))
+        .text_size(text_px(13.))
+        .line_height(text_px(20.))
+        .text_color(rgb(MUTED()))
 }
 
 fn action(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(26.))
+        .size(px(22.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(radius_px(7.))
+        .rounded(radius_px(6.))
         .cursor_pointer()
-        .text_color(rgb(DIM()))
-        .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(INK())))
+        .text_color(rgb(MUTED()))
+        .hover(|s| s.bg(rgb(SELECTED())).text_color(rgb(INK())))
 }
 
 fn summarize_work<'a>(messages: impl Iterator<Item = &'a Message>) -> Option<SharedString> {
@@ -2028,16 +1922,16 @@ impl Chat {
                         .rounded_full()
                         .h(px(2.))
                         .w(px(width))
-                        .bg(if !prompt {
-                            rgb(BORDER()).into()
+                        .bg(rgb(if !prompt {
+                            BORDER()
                         } else if current {
-                            rgb(ACCENT()).into()
+                            0x60a5fa
                         } else {
-                            gpui::Hsla::from(rgb(ACCENT())).opacity(0.5)
-                        })
+                            0x7295bc
+                        }))
                         .group_hover("mark", |s| {
                             s.w(px(width + 4.))
-                                .bg(rgb(if prompt { ACCENT() } else { MUTED() }))
+                                .bg(rgb(if prompt { 0x3b82f6 } else { MUTED() }))
                         }),
                 )
                 .when(prompt, |el| {
@@ -2106,12 +2000,10 @@ impl Render for Chat {
         };
         // A full-width chat can change type size without changing list width.
         // A design reload also changes spacing and the colors parsed into documents.
-        // A light/dark switch bumps the layout epoch too: drop every cached color.
         let layout = style::layout();
         if self.measured != layout {
             for row in self.timeline.rows.values_mut() {
                 row.document = None;
-                row.tools.clear_preview();
             }
             let mut anchor = state.logical_scroll_top();
             anchor.offset_in_item *= layout.scale / self.measured.scale;
@@ -2221,36 +2113,30 @@ impl Render for Chat {
             .when(!following && !self.timeline.order.is_empty(), |el| {
                 el.child(
                     div()
+                        .id("latest")
                         .absolute()
                         .bottom(px(16.))
                         .left(relative(0.5))
-                        .ml(px(-17.))
-                        .child(style::reveal(
-                            "latest-reveal",
-                            div().relative().child(
-                                div()
-                                    .id("latest")
-                                    .size(px(34.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(rgb(PANEL()))
-                                    .border_1()
-                                    .border_color(rgb(BORDER()))
-                                    .rounded_full()
-                                    .shadow_md()
-                                    .cursor_pointer()
-                                    .text_color(rgb(MUTED()))
-                                    .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(INK())))
-                                    .child(icon("arrow-down", 16.))
-                                    .tooltip(|w, cx| Tooltip::new("Scroll to bottom").build(w, cx))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.timeline.latest();
-                                        this.scrollbar.update(cx, scrollbar::ChatScrollbar::flash);
-                                        cx.notify();
-                                    })),
-                            ),
-                        )),
+                        .ml(space_px(-16.))
+                        .size(px(32.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(PANEL()))
+                        .border_1()
+                        .border_color(rgb(BORDER()))
+                        .rounded_full()
+                        .shadow_sm()
+                        .cursor_pointer()
+                        .text_color(rgb(INK()))
+                        .hover(|s| s.bg(rgb(SELECTED())))
+                        .child(icon("arrow-down", 16.))
+                        .tooltip(|w, cx| Tooltip::new("Scroll to bottom").build(w, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.timeline.latest();
+                            this.scrollbar.update(cx, scrollbar::ChatScrollbar::flash);
+                            cx.notify();
+                        })),
                 )
             })
     }
@@ -2267,15 +2153,14 @@ pub(crate) fn duration(ms: f64) -> String {
 }
 
 fn thought_header(key: SharedString, open: bool, cx: &mut Context<Chat>) -> impl IntoElement {
-    let toggle = div()
+    div()
         .id("toggle")
         .flex()
         .items_center()
         .gap(space_px(8.))
-        .h(px(30.))
-        .ml(space_px(-10.))
-        .px(space_px(10.))
-        .rounded(radius_px(8.))
+        .w_full()
+        .when(open, |el| el.px(space_px(12.)))
+        .min_h(px(36.))
         .cursor_pointer()
         .text_size(text_px(14.))
         .line_height(text_px(20.))
@@ -2283,17 +2168,7 @@ fn thought_header(key: SharedString, open: bool, cx: &mut Context<Chat>) -> impl
         .hover(|s| s.bg(rgb(HOVER())).text_color(rgb(INK())))
         .child(icon("brain", 14.))
         .child("Thinking")
-        .child(
-            icon(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                14.,
-            )
-            .text_color(rgb(DIM())),
-        )
+        .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
         .on_click(cx.listener(move |chat, _, _, cx| {
             if let Some(row) = chat.timeline.rows.get_mut(&key) {
                 row.expanded = Some(!open);
@@ -2304,8 +2179,7 @@ fn thought_header(key: SharedString, open: bool, cx: &mut Context<Chat>) -> impl
                 chat.timeline.invalidate(index);
                 cx.notify();
             }
-        }));
-    div().flex().child(toggle)
+        }))
 }
 
 type Spans = Vec<(Range<usize>, HighlightStyle)>;
@@ -2336,7 +2210,7 @@ impl RichText {
         let text = match range {
             Some(range) => {
                 let marked = HighlightStyle {
-                    background_color: Some(rgba((ACCENT() << 8) | 0x48).into()),
+                    background_color: Some(rgba(0x4f8cff66).into()),
                     ..Default::default()
                 };
                 let spans: Vec<_> =
@@ -2468,21 +2342,19 @@ impl Block {
                 })
                 .when(*quote, |el| {
                     el.border_l_2()
-                        .border_color(rgb(BORDER()))
-                        .pl(space_px(14.))
+                        .border_color(rgb(BLUE()))
+                        .pl_3()
                         .text_color(rgb(MUTED()))
                 })
                 .when(*heading > 0, |el| {
                     let size = match heading {
-                        1 => 21.,
-                        2 => 18.,
-                        _ => 16.,
+                        1 => 20.,
+                        2 => 17.,
+                        _ => 15.,
                     };
                     el.text_size(text_px(size))
-                        .line_height(text_px(size + 7.))
+                        .line_height(text_px(size + 6.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK()))
-                        .when(*heading <= 2, |el| el.pt(space_px(6.)))
                 })
                 .child(body.render((index, 0), selection, cx))
                 .into_any_element(),
@@ -2495,72 +2367,58 @@ impl Block {
                 .id(("code", index))
                 .w_full()
                 .min_w_0()
-                .rounded(radius_px(10.))
+                .rounded_md()
                 .overflow_hidden()
-                .border_1()
-                .border_color(rgb(LINE()))
-                .bg(rgb(PANEL()))
+                .bg(rgb(SELECTED()))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .h(px(30.))
-                        .pl(space_px(12.))
-                        .pr(space_px(6.))
-                        .border_b_1()
-                        .border_color(rgb(LINE()))
-                        .text_size(text_px(12.))
-                        .line_height(text_px(16.))
-                        .text_color(rgb(DIM()))
+                        .pl_3()
+                        .pr_1()
+                        .py(space_px(2.))
+                        .bg(rgb(PANEL()))
+                        .text_size(text_px(11.))
+                        .text_color(rgb(MUTED()))
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                         .child(Clipboard::new("copy-code").value(source.clone())),
                 )
                 .child(
                     div()
-                        .px(space_px(12.))
-                        .py(space_px(10.))
+                        .p_2()
                         .w_full()
                         .font_family(mono())
-                        .text_size(text_px(13.))
-                        .line_height(text_px(20.))
+                        .text_size(text_px(12.))
+                        .line_height(text_px(18.))
                         .text_color(rgb(INK()))
                         .child(body.render((index, 0), selection, cx)),
                 )
                 .into_any_element(),
-            Self::Rule => div()
-                .my(space_px(4.))
-                .h_px()
-                .w_full()
-                .bg(rgb(LINE()))
-                .into_any_element(),
+            Self::Rule => div().h_px().w_full().bg(rgb(LINE())).into_any_element(),
             Self::Table(rows) => div()
                 .id(("table", index))
                 .overflow_x_scroll()
                 .w_full()
                 .border_1()
                 .border_color(rgb(LINE()))
-                .rounded(radius_px(10.))
+                .rounded_md()
                 .children(rows.iter().enumerate().map(|(i, row)| {
                     div()
                         .id(i)
                         .flex()
                         .min_w(px(108. * row.len() as f32))
                         .text_size(text_px(13.))
-                        .line_height(text_px(19.))
                         .when(i == 0, |el| {
-                            el.bg(rgb(FIELD()))
-                                .text_color(rgb(INK()))
-                                .font_weight(FontWeight::SEMIBOLD)
+                            el.bg(rgb(PANEL())).font_weight(FontWeight::SEMIBOLD)
                         })
                         .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE())))
                         .children(row.iter().enumerate().map(|(j, cell)| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px(space_px(10.))
-                                .py(space_px(6.))
-                                .child(cell.render((index, i * 64 + j + 1), selection, cx))
+                            div().flex_1().min_w_0().px_2().py_1().child(cell.render(
+                                (index, i * 64 + j + 1),
+                                selection,
+                                cx,
+                            ))
                         }))
                 }))
                 .into_any_element(),
@@ -2610,10 +2468,9 @@ impl Document {
         if jobs.is_empty() {
             return;
         }
-        let light = style::is_light();
         let task = cx.background_spawn(async move {
             jobs.into_iter()
-                .map(|(i, text, lang)| (i, syntax_spans(&text, &lang, light)))
+                .map(|(i, text, lang)| (i, syntax_spans(&text, &lang)))
                 .collect::<Vec<_>>()
         });
         self.highlight_task = Some(cx.spawn(async move |this, cx| {
@@ -2666,9 +2523,7 @@ impl Document {
     }
 }
 
-/// Syntax colors for the page's theme. Callers read `style::is_light` on the UI
-/// thread so a highlight finishing after a theme switch is dropped with its document.
-fn syntax_spans(text: &str, language: &str, light: bool) -> Spans {
+fn syntax_spans(text: &str, language: &str) -> Spans {
     static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
     static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
     let token = match language {
@@ -2681,12 +2536,7 @@ fn syntax_spans(text: &str, language: &str, light: bool) -> Spans {
     let Some(syntax) = SYNTAXES.find_syntax_by_token(token) else {
         return vec![];
     };
-    let theme = if light {
-        "InspiredGitHub"
-    } else {
-        "base16-ocean.dark"
-    };
-    let mut highlighter = HighlightLines::new(syntax, &THEMES.themes[theme]);
+    let mut highlighter = HighlightLines::new(syntax, &THEMES.themes["base16-ocean.dark"]);
     let mut spans = Vec::new();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
@@ -2720,15 +2570,15 @@ fn diff_spans(text: &str) -> Spans {
             || line.starts_with("--- ")
             || line.starts_with("+++ ")
         {
-            Some(foreground(ACCENT()))
+            Some(foreground(BLUE()))
         } else if line.starts_with('+') {
             Some(HighlightStyle {
-                background_color: Some(rgba((GREEN() << 8) | 0x1c).into()),
+                background_color: Some(rgb(0x14352d).into()),
                 ..foreground(GREEN())
             })
         } else if line.starts_with('-') {
             Some(HighlightStyle {
-                background_color: Some(rgba((RED() << 8) | 0x1c).into()),
+                background_color: Some(rgb(0x3b232b).into()),
                 ..foreground(RED())
             })
         } else {
@@ -2788,10 +2638,10 @@ fn parse_markdown(text: &str, allow_visuals: bool) -> Document {
             }
             Event::Start(Tag::Item) => {
                 if let Some(Some(number)) = lists.last_mut() {
-                    line.push(&format!("{number}.  "), foreground(MUTED()));
+                    line.push(&format!("{number}.  "), foreground(BLUE()));
                     *number += 1;
                 } else {
-                    line.push("•  ", foreground(DIM()));
+                    line.push("•  ", foreground(BLUE()));
                 }
             }
             Event::Start(Tag::TableHead | Tag::TableRow) => table.push(Vec::new()),
@@ -2871,7 +2721,7 @@ fn parse_markdown(text: &str, allow_visuals: bool) -> Document {
                         if dest_url.starts_with("https://") || dest_url.starts_with("http://") =>
                     {
                         link = Some((line.text.len(), SharedString::new(dest_url.as_ref())));
-                        style.color = Some(rgb(ACCENT()).into());
+                        style.color = Some(rgb(BLUE()).into());
                     }
                     _ => {}
                 }
@@ -2890,7 +2740,7 @@ fn parse_markdown(text: &str, allow_visuals: bool) -> Document {
             Event::Code(s) => line.push(
                 &s,
                 HighlightStyle {
-                    background_color: Some(rgb(SELECTED()).into()),
+                    background_color: Some(rgb(BORDER()).into()),
                     color: Some(rgb(INK()).into()),
                     ..style
                 },
@@ -2898,7 +2748,7 @@ fn parse_markdown(text: &str, allow_visuals: bool) -> Document {
             Event::SoftBreak | Event::HardBreak => line.text.push('\n'),
             Event::Rule => doc.blocks.push(Block::Rule),
             Event::TaskListMarker(done) => {
-                line.push(if done { "[x] " } else { "[ ] " }, foreground(DIM()))
+                line.push(if done { "[x] " } else { "[ ] " }, foreground(MUTED()))
             }
             _ => {}
         }

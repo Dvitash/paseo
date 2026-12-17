@@ -72,7 +72,7 @@ impl Plugins {
                     )
                     .rounded_full()
                     .px_3()
-                    .bg(rgb(style::FIELD()))
+                    .bg(rgb(style::SELECTED()))
                     .when_some(duration_label(clip), |d, duration| d.child(hint(duration))),
                 ),
             );
@@ -95,8 +95,8 @@ impl Plugins {
                         )
                         .rounded_full()
                         .px_3()
-                        .bg(rgb(style::FIELD()))
-                        .text_color(rgb(ACCENT())),
+                        .bg(rgb(style::SELECTED()))
+                        .text_color(rgb(BLUE())),
                     ),
                 );
             } else if let Some(link) = link(cx, label, url) {
@@ -196,7 +196,7 @@ impl Plugins {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .bg(rgb(style::FIELD()));
+            .bg(rgb(style::SIDE()));
         if let Some(image) = self.projects.thumbnail(path) {
             frame = frame.child(image.object_fit(ObjectFit::Contain));
         } else if video.is_none() {
@@ -220,7 +220,7 @@ impl Plugins {
                                 .rounded_full()
                                 .p_3()
                                 .bg(rgba(0x000000bb))
-                                .child(style::icon("play", 20.).text_color(rgb(0xffffff))),
+                                .child(style::icon("play", 20.)),
                         ),
                 )
                 .when_some(duration_label(clip), |d, duration| {
@@ -232,7 +232,6 @@ impl Plugins {
                             .rounded_sm()
                             .px_1()
                             .bg(rgba(0x000000cc))
-                            .text_color(rgb(0xffffff))
                             .text_size(text_px(12.))
                             .child(duration),
                     )
@@ -242,12 +241,12 @@ impl Plugins {
             .id(("card-media", index))
             .gap_0()
             .overflow_hidden()
-            .rounded(radius_px(12.))
+            .rounded_md()
             .cursor_pointer()
             .border_1()
             .border_color(rgb(style::LINE()))
-            .bg(rgb(style::PANEL()))
-            .hover(|d| d.border_color(rgb(ACCENT())).bg(rgb(style::HOVER())))
+            .bg(rgb(style::SIDE()))
+            .hover(|d| d.border_color(rgb(BLUE())).bg(rgb(style::SELECTED())))
             .child(frame)
             .child(
                 div()
