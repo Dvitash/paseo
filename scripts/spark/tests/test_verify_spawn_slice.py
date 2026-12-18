@@ -197,6 +197,13 @@ class SpawnSlice(unittest.TestCase):
         start = self.starts()[-1]
         self.assertEqual(start[start.index("--base") + 1], "main")
 
+    def test_the_brief_is_the_task_slice_start_ranks_its_package_for(self):
+        self.spawn_run("rope")
+        start = self.starts()[-1]
+        brief = Path(start[start.index("--task-file") + 1])
+        self.assertEqual(brief.parent.name, "briefs")
+        self.assertEqual(brief.suffix, ".md")
+
     def test_a_local_only_repo_keeps_slice_starts_default(self):
         self.spawn_run("rope")
         self.assertNotIn("--base", self.starts()[-1])

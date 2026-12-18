@@ -7207,6 +7207,9 @@ def preload_ranges(worktree: Path, files: list[str]) -> list[str]:
     return out
 
 
+TASK_PACKAGE_HEADING = "\n# Task package\n"
+
+
 def preload_look_context(worktree: Path, text: str, max_lines: int = 120) -> str:
     """A brief section with `look` output (anchored `[path#TAG]` rows) for
     the symbols and files the brief names, so the slice can edit them
@@ -7518,6 +7521,11 @@ def run_slice_start(checkout: Path, sid: str, args, project: bool) -> dict:
     cmd = [*slice_cli(), "start", "--json", "--integration", str(checkout), "--slice", sid,
            *(["--base", args.base] if args.base else []), *(["--studio"] if args.studio and not project else []),
            *(["--ui"] if args.ui else [])]
+    brief = getattr(args, "brief", None)
+    if brief and Path(brief).is_file():
+        # The brief is the task: slice_start embeds the function bodies, callers, tests and command
+        # signatures it points at in brief_header (its `# Task package`), which spawn_footer appends.
+        cmd += ["--task-file", brief]
     print(f"Making slice {sid} in {checkout}...", file=sys.stderr, flush=True)
     try:
         r = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, cwd=checkout, timeout=1800)
@@ -7726,7 +7734,9 @@ def cmd_spawn_run(args) -> None:
         return
     head = f"{prompt}\n\n" if prompt else ""
     message = f"{head}(Started from the verify board for {repo}.)\n\n{spawn_footer(repo, checkout, report, project)}"
-    preload = preload_look_context(Path(wt), prompt) if prompt else ""
+    # slice_start's task package already holds the bodies of the symbols the brief names (with callers and tests).
+    packaged = TASK_PACKAGE_HEADING in (report.get("brief_header") or "")
+    preload = preload_look_context(Path(wt), prompt) if prompt and not packaged else ""
     if preload:
         message += f"\n\n{preload}"
     sdir = session_dir(str(checkout))
