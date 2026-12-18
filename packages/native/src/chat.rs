@@ -1087,7 +1087,11 @@ impl Chat {
                                         .child(SharedString::new(field(option, "label"))),
                                 )
                                 .when(!description.is_empty(), |el| {
-                                    el.child(SharedString::new(description))
+                                    el.child(markdown_inline(
+                                        description,
+                                        "option-text",
+                                        qi * 64 + oi,
+                                    ))
                                 }),
                         )
                         .when(busy, |el| el.opacity(0.55))
@@ -1112,11 +1116,11 @@ impl Chat {
                     .flex()
                     .flex_col()
                     .gap(space_px(8.))
-                    .child(
-                        div()
-                            .text_color(rgb(INK()))
-                            .child(SharedString::new(field(question, "question"))),
-                    )
+                    .child(div().text_color(rgb(INK())).child(markdown_inline(
+                        field(question, "question"),
+                        "question-text",
+                        qi,
+                    )))
                     .when(!options.is_empty(), |el| el.child(list))
                     .children(self.answer_inputs.get(qi).cloned().flatten().map(|state| {
                         Styled::h(
@@ -2594,6 +2598,26 @@ fn diff_spans(text: &str) -> Spans {
 
 fn markdown(text: &str) -> Document {
     parse_markdown(text, false)
+}
+
+/// Markdown prose outside the timeline (question forms): styled, with clickable links, no selection.
+fn markdown_inline(text: &str, id: &'static str, slot: usize) -> Div {
+    let mut column = div().flex().flex_col().gap(space_px(6.));
+    for (i, block) in markdown(text).blocks.into_iter().enumerate() {
+        let Block::Prose { body, .. } = block else {
+            continue;
+        };
+        let styled = StyledText::new(body.text.clone()).with_highlights(body.spans.iter().cloned());
+        column = column.child(if body.links.is_empty() {
+            styled.into_any_element()
+        } else {
+            let (ranges, urls): (Vec<_>, Vec<_>) = body.links.iter().cloned().unzip();
+            InteractiveText::new((id, slot * 64 + i), styled)
+                .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
+                .into_any_element()
+        });
+    }
+    column
 }
 
 fn parse_markdown(text: &str, allow_visuals: bool) -> Document {
