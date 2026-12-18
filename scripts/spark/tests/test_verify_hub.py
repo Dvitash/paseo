@@ -727,7 +727,9 @@ class Tabs(Hub):
                     check = brief.index("verify checked rope --summary -- lune run tools/check")
                     self.assertLess(draft, commit)
                     self.assertLess(commit, check)
-                    self.assertLess(check, brief.index("verify ready rope"))
+                    # The slice posts with one submit that runs the gate as its final check.
+                    self.assertLess(check, brief.index('verify submit rope -c "..." --test "..." -- lune run tools/check`'))
+                    self.assertNotIn("verify ready", brief)
                     self.assertNotRegex(brief, r"\bgit\s+(?:add|commit)\b")
 
     def test_spawn_footer_defaults_to_scoped_check_only_without_a_gate_and_with_protocol(self):
@@ -745,15 +747,18 @@ class Tabs(Hub):
 
         brief = footer(base)
         for part in ("`verify checked rope --summary -- check --changed`", "-- check --suite NAME`",
-                     "-- check --full`", "Exit 4 means nothing ran", "final full check"):
+                     "Exit 4 means nothing ran", '`verify submit rope -c "..." --test "..."`',
+                     "full final check, `check --full`", "rerun the same command", "never drop one"):
             self.assertIn(part, brief)
         self.assertNotIn("COMMAND [ARGS...]", brief)
         gated = footer({**base, "check": ["lune", "run", "tools/check"]})
         self.assertIn("verify checked rope --summary -- lune run tools/check", gated)
+        self.assertIn('`verify submit rope -c "..." --test "..." -- lune run tools/check`', gated)
         self.assertNotIn("check --changed", gated)
         for label, text in (("project", footer(base, project=True)), ("missing", footer(base, installed=False))):
             with self.subTest(label):
-                self.assertIn("-- COMMAND [ARGS...]", text)
+                self.assertIn("verify checked rope --summary -- COMMAND [ARGS...]", text)
+                self.assertIn('verify submit rope -c "..." --test "..." -- COMMAND [ARGS...]', text)
                 self.assertNotIn("check --changed", text)
         config = wt / "check.toml"
         config.write_text('[check]\ncommand = ["custom"]\n')
@@ -781,11 +786,12 @@ class Tabs(Hub):
         brief = Path(omp["argv"][-2].removeprefix("@")).read_text()
         self.assertTrue(brief.startswith("Add a rope\n\n(Started from the verify board for demo.)"))
         for part in (f"Slice `rope` exists", f"Its worktree is {wt}", "cwd is that worktree", "Branch rope, from main at abc1234.",
-                     'verify_capture {"worktree"?: string}', "verify ready [SLICE] [--title TITLE]", "- Ropes are blue.",
+                     'verify_capture {"worktree"?: string}', "verify submit [SLICE] [--title TITLE]", "[-- COMMAND...]",
+                     "- Ropes are blue.", "`preview TARGET`",
                      'studio claim "<reason>"', "run `studio release` before committing",
                      # slice_start's check command goes into the one check line, run with --summary.
                      "run `verify checked rope --summary -- lune run tools/check` in your worktree",
-                     "Do not pipe it into `tail` or `head`", "`slice-sync overlap`",
+                     "Do not pipe verify into `tail` or `head`", "`slice-sync overlap`",
                      "Never push the branch, open a PR or merge it yourself"):
             self.assertIn(part, brief)
         for stale in ("ensure_worktree_studio", "playtest_probe", "| tail"):
@@ -1181,7 +1187,7 @@ class Tabs(Hub):
         self.assertEqual(args, ["send", owner, "--no-wait", "--behavior", "steer"])
         self.assertIn(note, prompt)
         self.assertIn(str(self.main), prompt)
-        self.assertIn("verify ready", prompt)
+        self.assertIn("verify submit a", prompt)
         self.assertEqual(json.loads(self.verify("notify-claim", "--session-file", str(self.session)).stdout), [])
 
     def test_feedback_reaches_a_native_chat_but_chat_bookkeeping_does_not_send_again(self):
@@ -1295,7 +1301,7 @@ class Tabs(Hub):
         self.assertNotEqual(self.verify(*resume, check=False).returncode, 0)
         [(args, prompt)] = [json.loads(line) for line in (self.home / "sent").read_text().splitlines()]
         self.assertEqual(args, ["send", aid, "--no-wait", "--behavior", "steer"])
-        self.assertIn("verify ready", prompt)
+        self.assertIn("verify submit a", prompt)
         self.write(self.session, [msg("user", prompt, 10), *Trace.call("check", "bash", 7, 6, 5)], append=True)
         self.assertTrue(self.slices()["a"]["needs_attention"])
         self.verify("status", "a", "blocked", "--note", "Need access")

@@ -389,14 +389,14 @@ def feedback(repo: str, s: dict, text: str | None) -> None:
     if st["status"] not in ("archived", "missing"):
         usable(repo, tid)
         send(tid, f"{request}\n\nMake the changes{where}, commit, and post the slice again with "
-                  f"`verify ready {sid}` for review.")
+                  f"`verify submit {sid}` and the same final check for review.")
         return
     wt = s.get("worktree")
     if not wt or not os.path.isdir(wt):
         V.die(f"{sid}: its T3 thread is gone and so is its worktree. Nothing was sent.")
     prompt = (f"{request}\n\nThe agent that built this slice is gone, so you take it over. You are in its "
               f"worktree, {wt}. Make the changes, commit on its branch, and post it again with "
-              f"`verify ready {sid}` for review (that makes you its owner).\n\n{rules(repo, sid)}")
+              f"`verify submit {sid}` for review (that makes you its owner).\n\n{rules(repo, sid)}")
     s["t3"] = launch(repo, Path(wt), s.get("title") or sid, prompt, role="slice", slice=sid)
 
 
@@ -463,10 +463,13 @@ def rules(repo: str, sid: str) -> str:
     """How a T3 slice agent works with the board (its brief's end)."""
     out = [f"Never push the branch, open a PR or merge it: `{sid}` lands only after the user approves its card. "
            "Commit on the slice branch with git, only your slice's changes.",
-           f"After committing, run `verify checked {sid} --summary -- COMMAND` with the project's relevant tests "
-           "or build (no pipe into tail or head; it prints failures, the log and the real exit code).",
-           f"Post with `verify ready {sid} --change \"...\" --test \"...\"` plus `--shot PATH` of the result or "
-           "`--no-media REASON`. Report blockers with `verify status blocked --note \"...\"`.",
+           f"While iterating, after a commit run `verify checked {sid} --summary -- COMMAND` with the project's "
+           "relevant tests or build (no pipe into tail or head; it prints failures, the log and the real exit code).",
+           f"Post with one command: `verify submit {sid} --change \"...\" --test \"...\" -- COMMAND` with the "
+           "project's full final tests or build as COMMAND, plus `--shot PATH` of the result or `--no-media REASON`. "
+           "It skips a check that already passed on the commit; after a failure, fix it and rerun the same command "
+           "(passed stages are kept). Run any other gate the task names with verify checked first. Report blockers "
+           "with `verify status blocked --note \"...\"`.",
            "Stop only processes you started, by PID."]
     if shutil.which("slice-sync"):
         out.append("Other slices run at the same time: before editing shared modules and before posting, run "

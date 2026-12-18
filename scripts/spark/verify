@@ -86,14 +86,19 @@ command's own exit code (no `| tail` needed; a pipe would hide the failure).
 request before posting. `ready` checks the commit, conflicts and required media
 locally. No model reviews the card or wakes the orchestrator.
 
-`verify submit SLICE` goes from a commit to a Ready card in one command:
-validate (revision, wording, conflicts, media needs), check (`check --changed`,
-or the command after --; skipped only when that same command already passed on
-the revision), capture (`--capture COMMAND` printing JSON proof of fresh
-media, or `--reuse-report PATH`), validate the results and post with the usual
-ready options. Media not written by this run counts only from a verify_capture
-report with provenance that its proof_check accepts (inputs, media hashes,
-renderer versions, no fatal findings); `"reused": true` alone is refused.
+`verify submit SLICE` goes from a commit to a Ready card in one command, and is
+the default way a worker posts:
+validate (revision, wording, conflicts, media needs), check (the full final
+`check --full`, or the command after --; skipped only when that same command,
+or for the default any full `check` run, already passed on the revision, also
+through `verify checked`; `check --changed` never stands in for it), capture
+(`--capture COMMAND` printing JSON proof of fresh media, or `--reuse-report
+PATH`; with neither and no media flags, the newest captures that verify_capture
+or `preview` saved under _media/<slice>/ and that proof_check still accepts),
+validate the results and post with the usual ready options. Media not written
+by this run counts only from a verify_capture report with provenance that its
+proof_check accepts (inputs, media hashes, renderer versions, no fatal
+findings); `"reused": true` alone is refused.
 Stages that passed on the revision are kept in _media/.submit/<slice>.json, so
 after a failure the same command resumes at the failed stage; a new commit,
 feedback or --restart reruns them. `verify
@@ -1517,8 +1522,13 @@ def cmd_checked(args) -> None:
         sys.exit(code)
 
 
-DEFAULT_CHECK = ["check", "--changed"]
+# Submit's check is the repo's full final check (check reuses each suite whose
+# inputs are unchanged, so it costs little after `check --changed` passed).
+DEFAULT_CHECK = ["check", "--full"]
+FULL_CHECKS = (["check"], ["check", "--full"])
 SUBMIT_STAGES = ("validate", "check", "capture", "results", "submit")
+# Saved captures a submit picks up on its own: shots and videos, newest first.
+AUTO_MEDIA_MAX = 6
 
 
 class StageFailed(Exception):
@@ -1556,7 +1566,9 @@ def cmd_submit(args) -> None:
     the committed slice. Each stage that passed for this revision is kept in
     _media/.submit/<slice>.json, so a rerun after a failure resumes at the
     failed stage; a new commit, feedback or --restart starts over. Every
-    stage fails closed: nothing is posted unless all of them pass."""
+    stage fails closed: nothing is posted unless all of them pass. With no
+    capture and no media given, the slice's saved verify_capture and preview
+    captures that proof_check still accepts are the capture."""
     lib = spark_lib()
     repo, cwd = ctx(args)
     sid = slice_id(args, repo, cwd)
@@ -1566,6 +1578,10 @@ def cmd_submit(args) -> None:
     if args.capture is not None and not capture:
         die("--capture needs a command")
     check_cmd = list(args.command or DEFAULT_CHECK)
+    # Checks that stand for check_cmd when they passed on the revision: the
+    # same command, and for the default any full run of `check`.
+    check_labels = {shlex.join(c) for c in [check_cmd, *([] if args.command else FULL_CHECKS)]}
+    given_media = bool(args.shot or args.video or args.audio or any(args.story or []) or args.no_media is not None)
     state_file = lib.state_path(board_path(repo).parent / ".submit", sid)
     state_file.parent.mkdir(parents=True, exist_ok=True)
     lock = open(state_file.with_suffix(".lock"), "w")
@@ -1577,7 +1593,7 @@ def cmd_submit(args) -> None:
     stages: list[dict] = []
     media: list[dict] = []
     logs: list[str] = []
-    st: dict = {"tip": None, "wt": None, "state": {}, "changed": False}
+    st: dict = {"tip": None, "wt": None, "state": {}, "changed": False, "reports": []}
 
     def say(line: str) -> None:
         if not args.json:
@@ -1613,7 +1629,9 @@ def cmd_submit(args) -> None:
         problem = merge_problem(board, wt, tip)
         if problem:
             die(problem)
-        if not capture and not args.reuse_report and args.no_media is None:
+        if not capture and not args.reuse_report and not given_media:
+            st["reports"] = lib.capture_reports(board_path(repo).parent / wt.name, wt)
+        if not capture and not args.reuse_report and args.no_media is None and not st["reports"]:
             check_media(args, repo, cwd, sid)
         st["tip"], st["wt"] = tip, wt
         state = lib.load_state(state_file)
@@ -1627,19 +1645,21 @@ def cmd_submit(args) -> None:
         return "passed", f"{tip[:10]} committed, wording ok, merges cleanly", {}
 
     def check_reused() -> str | None:
-        """How this very check command already passed on this revision, or
-        None. A pass of a different command never stands in for it, and
-        feedback or a later failing check (checked_tip reset) voids it."""
+        """How the check already passed on this revision, or None: this very
+        command, or for the default check any full run of `check`, whether
+        from an earlier submit or `verify checked`. A narrower or different
+        command (`check --changed`) never stands in for it, and feedback or a
+        later failing check (checked_tip reset) voids it."""
         tip, s = st["tip"], card()
         if args.restart or s.get("checked_tip") != tip:
             return None
         prev = st["state"]["stages"].get("check") or {}
-        if prev.get("command") == check_cmd and prev.get("exit_code") == 0:
-            return f"{shlex.join(check_cmd)} (log: {prev.get('log')})"
-        label = shlex.join(check_cmd)  # record_check's label, when not clipped
-        if any(c.get("tip") == tip and c.get("ok") and c.get("label") == label for c in s.get("check_log") or []):
-            return f"{label} (verify checked)"
-        return None
+        if isinstance(prev.get("command"), list) and shlex.join(prev["command"]) in check_labels and prev.get("exit_code") == 0:
+            return f"{shlex.join(prev['command'])} (log: {prev.get('log')})"
+        # record_check's labels, when not clipped
+        label = next((c["label"] for c in reversed(s.get("check_log") or [])
+                      if c.get("tip") == tip and c.get("ok") and c.get("label") in check_labels), None)
+        return f"{label} (verify checked)" if label else None
 
     def check():
         tip, done = st["tip"], st["state"]["stages"]
@@ -1660,25 +1680,76 @@ def cmd_submit(args) -> None:
         save()
         return "passed", f"exit 0 after {run.duration_s:.1f}s: {shlex.join(check_cmd)} (log: {run.log})", rec
 
+    def saved_captures(wt: Path) -> tuple[list[dict], list[str], list[str]]:
+        """The media of the slice's saved captures (st["reports"], newest
+        first) that proof_check accepts for the worktree as it is: one per
+        label, the newest, and at most AUTO_MEDIA_MAX shots and videos.
+        Returns (media, the checked report copies used, refusals)."""
+        found: list[dict] = []
+        used: list[str] = []
+        refused: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for i, path in enumerate(st["reports"], 1):
+            if sum(m["kind"] != "story" for m in found) >= AUTO_MEDIA_MAX:
+                break
+            try:
+                raw = path.read_bytes()
+                proof = json.loads(raw)
+                if not isinstance(proof, dict):
+                    raise lib.ProofError("not a JSON object")
+                if not isinstance(proof.get("worktree"), str) or Path(proof["worktree"]).resolve() != wt.resolve():
+                    raise lib.ProofError("not a capture of this worktree")
+                # Check the bytes parsed here, not a file that may change after.
+                copy = lib.log_path(run_logs(repo), sid, f"saved-{i}").with_suffix(".proof.json")
+                copy.write_bytes(raw)
+                logs.append(str(copy))
+                got = lib.proof_media(dict(proof, reused=True), wt, 0.0, copy)
+            except (OSError, ValueError, lib.ProofError) as exc:
+                refused.append(f"{path.parent.name}: {exc}")
+                continue
+            new = []
+            for m in got:
+                k = (m["kind"], m["path"] if m["kind"] == "story" else m.get("label") or m["path"])
+                if k in seen or (m["kind"] == "story" and args.no_stories):
+                    continue
+                seen.add(k)
+                new.append(m)
+            if new:
+                found += new
+                used.append(str(copy))
+        return found, used, refused
+
     def capture_stage():
         tip, wt, done = st["tip"], st["wt"], st["state"]["stages"]
-        if not capture and not args.reuse_report:
-            return "skipped", "no --capture: media from the command line and the card", {}
-        key = {"command": capture, "reuse_report": args.reuse_report}
+        if not capture and not args.reuse_report and not st["reports"]:
+            why = "media from the command line and the card" if given_media else "no saved capture of this slice"
+            return "skipped", f"no --capture: {why}", {}
+        key = {"command": capture, "reuse_report": args.reuse_report,
+               "saved": [str(p) for p in st["reports"]] if not capture and not args.reuse_report else None}
         feedback = card().get("feedback")
         prev = done.get("capture") or {}
         if (prev.get("status") == "passed" and prev.get("key") == key and prev.get("feedback") == feedback
                 and lib.media_intact(prev.get("media") or [], wt)):
             try:
                 # Provenance-bound media: its inputs may include untracked files, so ask the checker again.
-                if prev.get("proof_report"):
-                    lib.check_provenance(Path(prev["proof_report"]), wt)
+                for report in prev.get("proof_reports") or []:
+                    lib.check_provenance(Path(report), wt)
             except lib.ProofError:
                 pass  # no longer provable: capture again below
             else:
                 media[:] = prev["media"]
                 return "reused", f"{media_count(media)} validated earlier on {tip[:10]}", {"media": media}
         done.pop("capture", None)
+        if key["saved"] is not None:
+            found, used, refused = saved_captures(wt)
+            why = f"; refused {len(refused)}: {clip('; '.join(refused), 400)}" if refused else ""
+            if not found:
+                return "skipped", f"no --capture and no saved capture of this slice still proves {tip[:10]}{why}", {}
+            media[:] = found
+            done["capture"] = {"status": "passed", "at": now_iso(), "key": key, "feedback": feedback, "media": found,
+                               "proof_reports": used}
+            save()
+            return "passed", f"{media_count(found)} from saved captures the proof check accepts{why}", {"media": found}
         rec: dict = {}
         try:
             if capture:
@@ -1719,7 +1790,7 @@ def cmd_submit(args) -> None:
         media[:] = found
         bound = "provenance" in proof or any(m.get("reused") for m in found)
         done["capture"] = {"status": "passed", "at": now_iso(), "key": key, "feedback": feedback, "media": found,
-                           **({"proof_report": str(report)} if bound else {}), **({"log": rec["log"]} if rec else {})}
+                           **({"proof_reports": [str(report)]} if bound else {}), **({"log": rec["log"]} if rec else {})}
         save()
         return "passed", media_count(found) + how, {"media": found, **rec}
 
@@ -6156,8 +6227,8 @@ def send_paseo_feedback(repo: str, card: dict, text: str | None) -> bool:
     where = f" in {card['worktree']}" if card.get("worktree") else ""
     request = f"I asked for changes to {sid} on the verify board" + (f": {text}" if text else ".")
     if owner:
-        send_paseo(owner, f"{request}\n\nMake the changes{where} and post the slice again with `verify ready` for review.",
-                   timeout=20)
+        send_paseo(owner, f"{request}\n\nMake the changes{where}, commit, and post the slice again with "
+                          f"`verify submit {sid}` and the same final check for review.", timeout=20)
         return True
     wt = card.get("worktree")
     integ = ((load(repo) or {}).get("integration") or {}).get("path")
@@ -6169,8 +6240,9 @@ def send_paseo_feedback(repo: str, card: dict, text: str | None) -> bool:
         paseo_review_owner(repo, card)
         return False
     prompt = (f"{request}\n\nNo agent owned this slice, so you take it over. You are in its worktree, {wt}. "
-              f"Make the changes, commit, and post the slice again with `verify ready` for review "
-              f"(`verify ready` makes you its owner).")
+              f"Make the changes, commit, and post the slice again with `verify submit {sid}` for review "
+              f"(add `-- COMMAND` when the project's final check is not `check --full`; submitting makes you "
+              f"its owner).")
     sdir = session_dir(integ)
     sdir.mkdir(parents=True, exist_ok=True)
     paseo_start(Path(wt), card.get("title") or sid, prompt, labels={"role": "slice", "repo": repo, "slice": sid},
@@ -6922,8 +6994,8 @@ def cmd_resume_slice(args) -> None:
             die("The session is no longer idle.")
         wt = resolve_worktree(board, repo, args.slice, card.get("worktree"))
         send_paseo(owner, f"Resume slice {args.slice} in {wt or 'its existing worktree'}, not in the integration "
-                          f"checkout. Run `verify checked {args.slice} -- <check command>` on the committed work, "
-                          f"then post `verify ready {args.slice}`. If blocked, run "
+                          f"checkout. Commit the work, then post it with `verify submit {args.slice}` and its final "
+                          f"check (it keeps checks and stages that already passed on that commit). If blocked, run "
                           f"`verify status {args.slice} blocked --note 'reason'`. Do not push or land.")
         card["resumed_reply"] = reply["completed_at"]
 
@@ -7413,8 +7485,8 @@ def cmd_spawn(args) -> None:
         note = (f"Started from the verify board for {repo}, a project that is not a Roblox game: the "
                 "game-orchestrator skill, Studio and the Roblox skills don't apply. Start your slice with "
                 f"slice_start (no Studio) so the board tracks it. {where} When it's done, commit in the "
-                "worktree and run `verify ready` there with --change and --test, plus --shot of the result "
-                "or --no-media REASON.")
+                "worktree and run `verify submit` there with --change and --test, plus --shot of the result "
+                "or --no-media REASON, and the project's full tests or build after --.")
     else:
         note = (f"Started from the verify board for {repo}. Start your slice with slice_start, "
                 f"as the game-orchestrator skill describes, so the board tracks it. {where}")
@@ -7546,7 +7618,7 @@ def compact_usage(p: argparse.ArgumentParser) -> str:
         if a.help == argparse.SUPPRESS or a.dest in ("help", "repo", "cwd"):
             continue
         if not a.option_strings:
-            bits.append(f"[{a.dest.upper()}]" if a.nargs == "?" else a.dest.upper())
+            bits.append({"?": f"[{a.dest.upper()}]", "*": f"[-- {a.dest.upper()}...]"}.get(a.nargs, a.dest.upper()))
             continue
         flag = max(a.option_strings, key=len)
         many = "..." if isinstance(a, argparse._AppendAction) else ""
@@ -7561,7 +7633,7 @@ def subparser(name: str) -> argparse.ArgumentParser:
 
 def tool_schemas(project: bool) -> list[str]:
     """Compact call schemas for the tools a slice uses, generated by the
-    tools themselves, plus `verify ready`."""
+    tools themselves, plus `verify submit`."""
     lines = []
     if not project:
         try:
@@ -7570,7 +7642,7 @@ def tool_schemas(project: bool) -> list[str]:
         except (OSError, ValueError, subprocess.TimeoutExpired):
             schemas = {}
         lines += [f"{name} {schemas[name]}" for name in SPAWN_TOOLS if name in schemas]
-    lines.append(f"verify ready {compact_usage(subparser('ready'))}")
+    lines.append(f"verify submit {compact_usage(subparser('submit'))}")
     return lines
 
 
@@ -7614,20 +7686,20 @@ def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
                "Review the selection, include only your slice's changes, then run "
                '`await d.commit("subject", ["- body"])` in eval.')
     if scoped:
-        out.append(f"After committing, run `verify checked {sid} --summary -- check --changed` in your worktree: "
-                   "it runs the suites your work can reach, so iterate with it. For one suite use "
-                   f"`verify checked {sid} --summary -- check --suite NAME` (the exact suite name), and when the "
-                   f"task needs the full run use `verify checked {sid} --summary -- check --full`. Exit 4 means "
-                   "nothing ran, which is not a pass: name a suite or run --full instead. This default never "
-                   "replaces a gate the task names, a required build, lint or probe, a final full check or a "
-                   "command the user gave: run those too. Do not pipe it into `tail` or `head`: "
-                   "--summary prints the failure lines, time, log path and the check's real exit code. "
-                   "A new commit requires a fresh check.")
+        out.append(f"While iterating, after a commit run `verify checked {sid} --summary -- check --changed` in your "
+                   "worktree: it runs the suites your work can reach. For one suite use "
+                   f"`verify checked {sid} --summary -- check --suite NAME` (the exact suite name). Exit 4 means "
+                   "nothing ran, which is not a pass: name a suite instead. Do not pipe verify into `tail` or "
+                   "`head`: --summary prints the failure lines, time, log path and the check's real exit code.")
+        final, what = "", ("the full final check, `check --full` (suites whose inputs did not change are reused, "
+                           "so it is quick after `check --changed` passed)")
     else:
-        out.append(f"After committing, run `verify checked {sid} --summary -- {command}` in your worktree. "
-                   "Use the project's relevant tests or build as COMMAND. Do not pipe it into `tail` or `head`: "
-                   "--summary prints the failure lines, time, log path and the check's real exit code. "
-                   "A new commit requires a fresh check.")
+        out.append(f"While iterating, after a commit run `verify checked {sid} --summary -- {command}` in your "
+                   "worktree" + ("" if check else ", with the project's relevant tests or build as COMMAND") +
+                   ". Do not pipe verify into `tail` or `head`: --summary prints the failure lines, time, log path "
+                   "and the check's real exit code.")
+        final = f" -- {command}"
+        what = f"`{command}`" if check else "COMMAND, the project's full relevant tests or build"
     out.append("Other slices run at the same time. Before editing a module others may share, and before posting, "
                "run `slice-sync overlap` in your worktree: it lists the files other open slices also edit and "
                "the lines each one changes. Act only on an OVERLAP or a changed shared interface: agree the lines "
@@ -7636,17 +7708,26 @@ def spawn_footer(repo: str, checkout: Path, report: dict, project: bool) -> str:
                "the card on the board.")
     out.append("Stop only processes you started, by PID. `pkill -f` and `killall` match other slices' processes "
                "and agents too.")
+    out.append(f"Post with one command from the committed worktree: `verify submit {sid} -c \"...\" --test \"...\""
+               f"{final}`. It validates the commit, wording and merge, runs {what} unless it already passed on this "
+               "commit (an earlier submit or verify checked counts), attaches the proof, checks the media the change "
+               "needs and puts the card up. If a stage fails, fix it and rerun the same command: stages that passed "
+               "on this commit are kept, and a new commit or feedback reruns them. Run any other gate the task "
+               "names, a required build, lint or probe, or a command the user gave with `verify checked` before "
+               "submitting; never drop one.")
     if project:
-        out.append(f"Post: after verify checked passes, run `verify ready {sid}` "
-                   "with --change and --test, plus --shot of the result or --no-media REASON. This is a project, "
-                   "not a Roblox game: the game-orchestrator skill, Studio and the Roblox skills don't apply.")
+        out.append("Proof: add --shot of the result, or --no-media REASON when nothing can be seen. This is a "
+                   "project, not a Roblox game: the game-orchestrator skill, Studio and the Roblox skills don't apply.")
     else:
         out.append("Studio: only the slice owner drives Studio. Do the edits and offline checks first. Use "
                    "`studio play` for a headless Rustudio run. Open a live Studio only when a check needs one, "
                    "with `studio claim \"<reason>\"`, and run `studio release` before committing so its "
                    "edits are captured into files.")
-        out.append("Post: after verify checked passes, put the card up with one "
-                   f"verify_capture call that has `board`, or with `verify ready {sid}`.")
+        out.append("Proof: for a visible change, render it first with `preview TARGET` (a story, harness, model "
+                   "path or --play) or a verify_capture call without `board`; submit attaches this slice's newest "
+                   "saved captures whose proof still matches the commit. Or pass --capture \"COMMAND\", "
+                   "--reuse-report PATH, --shot, --story, --video or --audio. Use --no-media REASON only when "
+                   "nothing can be seen or heard; submit refuses UI or sound changes without media.")
     out.append("Before posting, compare every requested outcome and correction with the committed work. "
                "Inspect the actual proof, including the requested states. Fix gaps before submitting. "
                "Report actual results and limitations in --note. Only the user reviews Ready cards.")
@@ -11449,8 +11530,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("command", nargs="*", help="the check, after --: tests, a build, an upload or a render")
     p.set_defaults(fn=cmd_checked)
 
-    p = sub.add_parser("submit", help="one command from commit to Ready: validate, check, capture, validate results, "
-                                      "post; a rerun resumes at the failed stage")
+    p = sub.add_parser("submit", help="one command from commit to Ready: validate, full check, capture (or the slice's "
+                                      "saved captures that still prove it), validate results, post; a rerun resumes "
+                                      "at the failed stage")
     p.add_argument("slice", nargs="?")
     common(p)
     ready_text(p)

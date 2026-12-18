@@ -19,6 +19,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -483,6 +484,63 @@ def media_intact(media: list[dict], worktree: Path) -> bool:
         except OSError:
             return False
     return True
+
+
+# --- saved captures a submit picks up without --capture -------------------------
+# verify_capture and `preview` render into _media/<slice>/capture-<stamp>/.
+# preview writes report.json there; the verify_capture tool writes its report
+# to $TMPDIR/verify_capture-XXXXXX/report.json, whose "dir" names the capture
+# directory. These only find candidates: proof_check decides whether one still
+# proves the revision.
+
+CAPTURE_DIR = re.compile(r"^capture-\d{8}-\d{6}(-\d+)?$")
+AUTO_REPORTS = 6
+TOOL_REPORTS = "verify_capture-"
+
+
+def capture_reports(slice_media: Path, worktree: Path, limit: int = AUTO_REPORTS) -> list[Path]:
+    """The reports of the slice's `limit` newest capture directories, newest
+    first, one per directory: its own report.json, else the newest
+    verify_capture tool report for that directory and worktree."""
+    try:
+        dirs = [(d.stat().st_mtime, d) for d in slice_media.iterdir() if CAPTURE_DIR.match(d.name) and d.is_dir()]
+    except OSError:
+        return []
+    dirs = [d for _, d in sorted(dirs, key=lambda x: x[0], reverse=True)[:limit]]
+    if not dirs:
+        return []
+    root = str(worktree.resolve())
+    missing = {str(d.resolve()) for d in dirs if not (d / "report.json").is_file()}
+    tool: dict[str, tuple[float, Path]] = {}
+    if missing:
+        # A tool report is written after its captures, so older ones can't name these directories.
+        oldest = min(d.stat().st_mtime for d in dirs) - MTIME_SLACK_S
+        try:
+            entries = [e for e in os.scandir(tempfile.gettempdir()) if e.name.startswith(TOOL_REPORTS)]
+        except OSError:
+            entries = []
+        for e in entries:
+            report = Path(e.path, "report.json")
+            try:
+                at = report.stat().st_mtime
+                if at < oldest:
+                    continue
+                data = json.loads(report.read_bytes())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or not isinstance(data.get("dir"), str) or not isinstance(data.get("worktree"), str):
+                continue
+            key = str(Path(data["dir"]).resolve())
+            if key in missing and str(Path(data["worktree"]).resolve()) == root and at > tool.get(key, (0.0,))[0]:
+                tool[key] = (at, report)
+    out = []
+    for d in dirs:
+        key = str(d.resolve())
+        if key not in missing:
+            out.append(d / "report.json")
+        elif key in tool:
+            out.append(tool[key][1])
+    return out
 
 
 # --- resumable submit state ----------------------------------------------------

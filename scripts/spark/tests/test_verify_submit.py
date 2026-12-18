@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -219,6 +220,10 @@ class Flow(unittest.TestCase):
                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         for k in ("PI_SESSION_FILE", "VERIFY_HUB"):
             self.env.pop(k, None)
+        # The verify_capture tool's reports live under $TMPDIR.
+        self.tmpdir = os.path.join(self.home, "tmp")
+        os.makedirs(self.tmpdir)
+        self.env["TMPDIR"] = self.tmpdir
         main = os.path.join(self.home, "Games", "demo")
         os.makedirs(main)
         self.git(main, "init", "-q", "-b", "main")
@@ -428,17 +433,101 @@ class Flow(unittest.TestCase):
         self.assertIn("check", out["recovery"])
         self.assertTrue(all(Path(p).is_file() for p in out["artifacts"]))
 
-    def test_default_check_is_check_changed(self):
+    def fake_check_cli(self) -> dict:
+        """An env whose `check` CLI notes each run's arguments and passes."""
         bin_dir = Path(self.home, "bin")
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         fake = bin_dir / "check"
-        fake.write_text(f"#!{sys.executable}\nimport sys\nopen({os.path.join(self.home, 'check-args')!r}, 'w').write(' '.join(sys.argv[1:]))\n")
+        fake.write_text(f"#!{sys.executable}\nimport sys\nopen({os.path.join(self.home, 'check-args')!r}, 'a')"
+                        ".write(' '.join(sys.argv[1:]) + '\\n')\n")
         fake.chmod(0o755)
-        env = dict(self.env, PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}")
+        return dict(self.env, PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}")
+
+    def check_args(self) -> list[str]:
+        p = Path(self.home, "check-args")
+        return p.read_text().splitlines() if p.exists() else []
+
+    def test_default_check_is_the_full_check(self):
+        env = self.fake_check_cli()
         r = self.verify("submit", "menu", *CARD, "--no-media", "server-only change", env=env, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(Path(self.home, "check-args").read_text(), "--changed")
+        self.assertEqual(self.check_args(), ["--full"])
         self.assertEqual(self.card()["status"], "ready")
+
+    def test_a_scoped_check_never_stands_in_for_the_full_check_but_a_full_run_is_collected(self):
+        env = self.fake_check_cli()
+        self.verify("checked", "menu", "--", "check", "--changed", env=env)
+        submit = ("submit", "menu", *CARD, "--no-media", "server-only change")
+        self.verify("checked", "menu", "--", "check", env=env)
+        r = self.verify(*submit, env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[2/5] check: reused", r.stdout)
+        self.assertIn("check (verify checked)", r.stdout)
+        # check --changed, then the bare full run the submit collected; submit ran nothing itself.
+        self.assertEqual(self.check_args(), ["--changed", ""])
+
+    def saved_capture(self, *, tool_report: bool = False) -> Path:
+        """A verify_capture capture directory of the slice with one shot and a
+        report bound to it: preview's report.json in the directory, or the
+        verify_capture tool's report under $TMPDIR."""
+        folder = self.media / "menu" / "capture-20261217-120000"
+        folder.mkdir(parents=True)
+        shot = folder / "01-shop.png"
+        shot.write_bytes(png())
+        report = {"ok": True, "worktree": self.wt, "dir": str(folder), "provenance": {"version": 1},
+                  "captures": [{"ok": True, "index": 1, "kind": "shot", "label": "Shop", "path": str(shot),
+                                "provenance": {"media_sha256": hashlib.sha256(shot.read_bytes()).hexdigest()}}]}
+        path = Path(self.tmpdir, "verify_capture-abc123", "report.json") if tool_report else folder / "report.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report))
+        return shot
+
+    def ui_commit(self):
+        p = Path(self.wt, "src", "client", "UI", "Shop.luau")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("return {}\n")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "commit", "-q", "-m", "ui")
+
+    def test_saved_captures_the_proof_check_accepts_are_the_proof(self):
+        self.ui_commit()
+        env = dict(self.env, VERIFY_PROOF_CHECK=fake_checker(Path(self.home), "ok"))
+        r = self.verify("submit", "menu", *CARD, "--", *self.check, env=env, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("UI changed", r.stderr, "no media and nothing saved: refused before the check")
+        self.assertEqual(self.runs("check-runs"), 0)
+        for tool_report in (False, True):
+            with self.subTest(tool_report=tool_report):
+                shutil.rmtree(self.media / "menu", ignore_errors=True)
+                shot = self.saved_capture(tool_report=tool_report)
+                r = self.verify("submit", "menu", *CARD, "--restart", "--", *self.check, env=env, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("1 shot from saved captures the proof check accepts", r.stdout)
+                card = self.card()
+                self.assertEqual((card["status"], card["shots"]), ("ready", [str(shot)]))
+                self.assertEqual(json.loads(Path(self.home, "checked").read_text())[1], self.wt)
+                self.verify("feedback", "menu", "Bigger coins")
+
+    def test_saved_captures_that_no_longer_prove_the_commit_are_refused(self):
+        self.ui_commit()
+        self.saved_capture()
+        env = dict(self.env, VERIFY_PROOF_CHECK=fake_checker(Path(self.home), "stale"))
+        r = self.verify("submit", "menu", *CARD, "--", *self.check, env=env, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("capture: skipped: no --capture and no saved capture of this slice still proves", r.stdout)
+        self.assertIn("inputs changed", r.stdout)
+        self.assertIn("UI changed", r.stderr)
+        self.assertNotEqual(self.card()["status"], "ready")
+
+    def test_given_media_or_no_media_skips_saved_captures(self):
+        self.saved_capture()
+        env = dict(self.env, VERIFY_PROOF_CHECK=fake_checker(Path(self.home), "ok"))
+        r = self.verify("submit", "menu", *CARD, "--no-media", "server-only change", "--", *self.check, env=env,
+                        check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("capture: skipped: no --capture: media from the command line", r.stdout)
+        self.assertFalse(self.card().get("shots"))
+        self.assertFalse(Path(self.home, "checked").exists())
 
     def test_uncommitted_work_and_bad_wording_fail_before_any_command(self):
         Path(self.wt, "src", "server", "Spawn.luau").write_text("return 3\n")
